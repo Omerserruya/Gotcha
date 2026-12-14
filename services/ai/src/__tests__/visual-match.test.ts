@@ -136,10 +136,14 @@ describe("runDescribeTick", () => {
     const findMany = vi.fn(async () => [{ tenantId: "T1" }]);
     const rowsFor = vi.fn(async () => []);
     const db = { productIndex: { groupBy: async () => [{ tenantId: "T1" }, { tenantId: "T2" }], findMany: rowsFor }, channelAccount: { findMany } };
-    await runDescribeTick({ db, redis: { get: async () => null, set: async () => "OK" } });
+    const precomputeLines = vi.fn(async () => ({ candidates: 3, made: 3, capped: false }));
+    await runDescribeTick({ db, redis: { get: async () => null, set: async () => "OK" }, precomputeLines });
     expect((findMany.mock.calls[0] as any)[0].where).toMatchObject({ tenantId: { in: ["T1", "T2"] }, channel: { in: ["INSTAGRAM", "MESSENGER", "WHATSAPP"] }, connectionStatus: "CONNECTED" });
     expect(rowsFor).toHaveBeenCalledTimes(1);
     expect((rowsFor.mock.calls[0] as any)[0].where.tenantId).toBe("T1");
+    // Then the cards' button lines, only where channel cards can show (Instagram, Messenger), under the daily cap.
+    expect((findMany.mock.calls[1] as any)[0].where).toMatchObject({ channel: { in: ["INSTAGRAM", "MESSENGER"] }, connectionStatus: "CONNECTED" });
+    expect(precomputeLines).toHaveBeenCalledWith("T1", 500);
   });
 });
 

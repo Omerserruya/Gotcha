@@ -114,3 +114,41 @@ export async function cardButtonLines(tenantId: string, products: CardLineProduc
   }
   return out;
 }
+
+// ─── Made ahead (Supervisor 2026-12-14): the first card already has its line ─────────────────────────────────────
+//
+// The hourly catalogue job (visual-describe) makes the lines of indexed products with a photo, for tenants that can
+// show channel cards (a connected Instagram or Messenger account), so the 1.2 s live wait is only the fallback.
+// Products already cached are skipped; at most CARD_LINE_BATCH per model call, and at most the daily cap of lines per
+// tenant (the describe cap, VISUAL_DESCRIBE_DAILY_CAP), counted in Redis per day.
+
+export const CARD_LINE_BATCH = 20;
+export const CARD_LINE_CHANNELS = ["INSTAGRAM", "MESSENGER"] as const;
+
+export interface PrecomputeResult { candidates: number; made: number; capped: boolean }
+
+export async function precomputeCardLines(tenantId: string, cap: number, deps: CardLineDeps & { now?: () => number } = {}): Promise<PrecomputeResult> {
+  const db = deps.db ?? defaultPrisma;
+  const redis = deps.redis ?? getRedis();
+  const rows: Array<{ productId: string; title: string }> = await db.productIndex.findMany({
+    where: { tenantId, imageUrl: { not: null } },
+    select: { productId: true, title: true },
+    orderBy: { productId: "asc" },
+  });
+  const list = rows.filter((r) => r.productId && String(r.title ?? "").trim()).map((r) => ({ productId: String(r.productId), title: String(r.title).trim() }));
+  const cached = await Promise.all(list.map((p) => Promise.resolve(redis.get(cacheKey(tenantId, p))).catch(() => null)));
+  const todo = list.filter((_, i) => !cached[i]);
+  const day = new Date(deps.now ? deps.now() : Date.now()).toISOString().slice(0, 10);
+  const dayKey = `card:btn:day:${tenantId}:${day}`;
+  let used = Number(await Promise.resolve(redis.get(dayKey)).catch(() => 0)) || 0;
+  let made = 0;
+  for (let i = 0; i < todo.length; i += CARD_LINE_BATCH) {
+    const batch = todo.slice(i, i + CARD_LINE_BATCH);
+    if (used + batch.length > cap) return { candidates: todo.length, made, capped: true };
+    used += batch.length;
+    await Promise.resolve(redis.set(dayKey, String(used), "EX", 2 * 24 * 3600)).catch(() => null);
+    const out = await cardButtonLines(tenantId, batch, deps);
+    made += batch.filter((p) => out.get(p.productId) !== fallbackLine(p.title)).length;
+  }
+  return { candidates: todo.length, made, capped: false };
+}

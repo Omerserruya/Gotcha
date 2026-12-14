@@ -22,6 +22,7 @@
  */
 import crypto from "crypto";
 import { prisma } from "@chatcenter/shared";
+import { precomputeCardLines, CARD_LINE_CHANNELS } from "./card-button-line.service";
 import { getRedis } from "@chatcenter/shared/src/lib/redis";
 import { safeFetchBuffer } from "@chatcenter/shared/src/lib/safe-fetch";
 import { storedUploadName } from "@chatcenter/shared/src/lib/media-url";
@@ -65,6 +66,8 @@ export interface VisualDeps {
   db?: any;
   redis?: any;
   now?: () => number;
+  /** The hourly job's card lines (card-button-line.service); a seam for tests. */
+  precomputeLines?: (tenantId: string, cap: number) => Promise<{ candidates: number; made: number; capped: boolean }>;
 }
 
 const defaultModelCall: ModelCall = async ({ tenantId, model, messages, maxTokens }) => {
@@ -383,6 +386,16 @@ export async function runDescribeTick(deps: VisualDeps = {}): Promise<void> {
     if (r && (r.described || r.failed || r.capped)) {
       console.log(`[visual-describe] tenant=${tenantId} described=${r.described} failed=${r.failed}${r.capped ? " capped" : ""} tokens_in=${r.usage.inputTokens} tokens_out=${r.usage.outputTokens}`);
     }
+  }
+  // The product cards' button lines, made ahead for tenants that can show channel cards (card-button-line.service).
+  const cardTenants: Array<{ tenantId: string }> = await db.channelAccount.findMany({
+    where: { tenantId: { in: indexed.map((r) => r.tenantId) }, channel: { in: [...CARD_LINE_CHANNELS] as any }, isActive: true, connectionStatus: "CONNECTED" },
+    select: { tenantId: true },
+    distinct: ["tenantId"],
+  });
+  for (const { tenantId } of cardTenants) {
+    const r = await (deps.precomputeLines ?? precomputeCardLines)(tenantId, describeDailyCap()).catch((err: any) => { console.warn(`[card-lines] tenant=${tenantId} failed: ${err?.message ?? err}`); return null; });
+    if (r && (r.made || r.capped)) console.log(`[card-lines] tenant=${tenantId} made=${r.made} of=${r.candidates}${r.capped ? " capped" : ""}`);
   }
 }
 

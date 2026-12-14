@@ -80,3 +80,36 @@ describe("★ cardButtonLines", () => {
     expect(none).not.toHaveBeenCalled();
   });
 });
+
+describe("★ precomputeCardLines: the first card already has its line", () => {
+  const indexDb = (rows: Array<{ productId: string; title: string }>, voice: string | null = null) => ({
+    productIndex: { findMany: vi.fn(async () => rows) },
+    businessProfile: { findUnique: vi.fn(async () => ({ observedVoice: voice })) },
+  });
+  const many = (n: number) => Array.from({ length: n }, (_, i) => ({ productId: String(100 + i), title: `מוצר ${i}` }));
+  const echo = vi.fn(async (a: any) => JSON.stringify({ lines: Object.fromEntries(JSON.parse(a.user).products.map((p: any) => [p.id, `שורה ${p.id}`.replace(/\d/g, "")])) }));
+
+  it("uncached products, 20 per call; cached ones skipped; a later card reads the line with no call", async () => {
+    const redis = fakeRedis();
+    const model = vi.fn(async (a: any) => JSON.stringify({ lines: Object.fromEntries(JSON.parse(a.user).products.map((p: any) => [p.id, "שורה יפה"])) }));
+    const { precomputeCardLines } = await import("../services/card-button-line.service");
+    const r = await precomputeCardLines("t1", 500, { redis, db: indexDb(many(25)), model });
+    expect(r).toEqual({ candidates: 25, made: 25, capped: false });
+    expect(model).toHaveBeenCalledTimes(2);
+    const again = await precomputeCardLines("t1", 500, { redis, db: indexDb(many(25)), model });
+    expect(again).toEqual({ candidates: 0, made: 0, capped: false });
+    const live = vi.fn();
+    expect((await cardButtonLines("t1", [many(1)[0]], { redis, db: indexDb([]), model: live as any })).get("100")).toBe("שורה יפה");
+    expect(live).not.toHaveBeenCalled();
+  });
+  it("the daily cap: a batch that would pass it is not made; the count is per tenant and day", async () => {
+    const redis = fakeRedis();
+    const { precomputeCardLines } = await import("../services/card-button-line.service");
+    const r = await precomputeCardLines("t1", 30, { redis, db: indexDb(many(45)), model: echo, now: () => Date.parse("2026-12-14T10:00:00Z") });
+    expect(r).toEqual({ candidates: 45, made: 20, capped: true });
+    expect(redis.m.get("card:btn:day:t1:2026-12-14")).toBe("20");
+    const next = await precomputeCardLines("t1", 30, { redis, db: indexDb(many(45)), model: echo, now: () => Date.parse("2026-12-15T10:00:00Z") });
+    // The next day: the 25 not yet made (20 are cached), all under the cap.
+    expect(next).toEqual({ candidates: 25, made: 25, capped: false });
+  });
+});
