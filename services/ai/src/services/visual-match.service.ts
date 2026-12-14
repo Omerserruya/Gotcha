@@ -34,6 +34,8 @@ import { liveModelOr } from "@chatcenter/shared/src/lib/platform-models";
 
 export const VISUAL_AI_TYPE = "visual_match";
 export const MAX_CANDIDATES = 10;
+/** One fixed seed for every photo-match call: the same picture should get the same answer (Omer 12-14: consistent). */
+export const VISUAL_SEED = 1214;
 export const MATCH_CACHE_S = 7 * 24 * 60 * 60;
 export const IMAGE_FETCH_MS = 6000;
 
@@ -81,7 +83,7 @@ export interface VisualDeps {
 }
 
 const defaultModelCall: ModelCall = async ({ tenantId, model, messages, maxTokens }) => {
-  const r = await generateResponse({ tenantId, model, temperature: 0, maxTokens, responseFormat: { type: "json_object" }, metadata: { type: VISUAL_AI_TYPE }, messages } as any);
+  const r = await generateResponse({ tenantId, model, temperature: 0, seed: VISUAL_SEED, maxTokens, responseFormat: { type: "json_object" }, metadata: { type: VISUAL_AI_TYPE }, messages } as any);
   return { content: r.content, inputTokens: Number(r.usage?.input_tokens ?? 0), outputTokens: Number(r.usage?.output_tokens ?? 0) };
 };
 
@@ -127,6 +129,7 @@ export function imagePart(buf: Buffer | null, detail: "low" | "auto"): { type: "
 
 const DESCRIBE_PROMPT = [
   "You describe the main item for sale in a picture, for matching it to a store's products. Answer ONLY with JSON:",
+  "The main item is the largest, most central, in-focus one (in a worn outfit, the outer or most visible garment). Describe only that item; ignore text, stickers, frames and a phone held in a mirror.",
   '{ "type": string, "colours": [string], "cut": string, "material": string, "details": [string], "textOnItem": string }',
   "- type: what the item is, in 1 to 3 words (dress, sneakers, mixer cover, ring).",
   "- colours: its main colours, most visible first, at most 3.",
@@ -493,7 +496,7 @@ const COMPARE_PROMPT = (n: number, words: { caption?: string | null; text?: stri
   ...(words.caption ? [`The post or story's caption: "${String(words.caption).replace(/\s+/g, " ").slice(0, 300)}"`] : []),
   "Answer ONLY with JSON: { \"pick\": \"C<n>\" or null, \"confidence\": \"high\" | \"medium\" | \"none\", \"alternatives\": [\"C<n>\"], \"reason\": string }",
   "- Ignore what was added on top of the picture: text, stickers, frames, a blurred background, a screenshot's bars.",
-  "- A picture may show several items together (an outfit, a set, a shelf). When the customer's words or the caption name the item (a kind of item, a product name), match that item. When they do not say which item and candidates match different items in the picture, answer medium with those candidates.",
+  "- A picture may show several items together (an outfit, a set, a shelf). When the customer's words or the caption name the item (a kind of item, a product name), match that item. Otherwise match ONLY the main item: the largest, most central, in-focus one (in a worn outfit, the outer or most visible garment). Never pick a smaller or partly hidden item instead; other items are not alternatives.",
   "- high: the item is clearly the same product as one candidate: same type, same colour, AND the telling details (shape, parts, pattern, texture, printed words or numbers, logo) are visible in both and agree. Same type and colour alone is not enough: that is medium.",
   ...(examples.length ? [`  Details this store's descriptions use for these products, for example: ${examples.join(", ")}.`] : []),
   "- medium: it is very likely one of two or three candidates and you cannot tell which; pick the likeliest and list the others in alternatives.",
@@ -633,8 +636,14 @@ export async function matchProductFromImage(
     if (a.conf === "high" && b.conf === "high" && same(a.pick, b.pick) && coloursAgree(desc0, rowsColours.get(a.pick!.productId))) {
       result = { confidence: "high", products: [a.pick!], reason, described: desc0, candidates: shown.length, candidateIds, usage };
     } else if (a.pick || b.pick) {
-      const list: Candidate[] = [];
-      for (const c of [a.pick, b.pick, ...a.alts, ...b.alts]) if (c && !list.some((x) => x.productId === c.productId)) list.push(c);
+      // The same order every time, whichever opinion answered first: a pick counts twice, an alternative once; then
+      // the shortlist's score, then the product id (Omer 12-14: the same top choice first every time).
+      const votes = new Map<string, { c: Candidate; v: number }>();
+      const vote = (c: Candidate | null, v: number) => { if (!c) return; const x = votes.get(c.productId); if (x) x.v += v; else votes.set(c.productId, { c, v }); };
+      vote(a.pick, 2); vote(b.pick, 2);
+      for (const c of a.alts) vote(c, 1);
+      for (const c of b.alts) vote(c, 1);
+      const list: Candidate[] = [...votes.values()].sort((x, y) => y.v - x.v || y.c.score - x.c.score || (x.c.productId < y.c.productId ? -1 : x.c.productId > y.c.productId ? 1 : 0)).map((x) => x.c);
       result = { confidence: "medium", products: list.slice(0, 3), reason: a.pick && b.pick && !same(a.pick, b.pick) ? `opinions differ: ${reason}` : reason, described: desc0, candidates: shown.length, candidateIds, usage };
     } else result = { ...none(reason || "model_none", desc0, shown.length), candidateIds };
     if (cacheKey) await r.set(cacheKey, JSON.stringify({ ...result, usage: { calls: 0, inputTokens: 0, outputTokens: 0, ms: 0 } }), "EX", MATCH_CACHE_S).catch(() => undefined);
