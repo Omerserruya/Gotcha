@@ -3172,6 +3172,30 @@ describe("★ which store product is in her picture: a fixed note, only when the
     expect(ctxOf(d)).toContain("(product id p2)");
     expect(ctxOf(d)).toContain("Ask the customer which one they mean");
   });
+  it("★ medium answered with a bare \"which one?\": the names are added and both are carded (2026-12-14, out-2557)", async () => {
+    const d = photoTurn({ match: vi.fn(async () => result("medium", [["2793", "שמלת לילך שחורה"], ["2557", "שמלת ארינה שחורה"]])) }, "לאיזה מהם התכוונת?");
+    const sendShopifyProducts = vi.fn(async () => ({ ok: true }));
+    (d as any).productTurn = vi.fn(async () => ({ sendShopifyProducts }));
+    const r = await runV3Turn({ ...IN, incomingMessage: "יש את זה?" }, d);
+    expect(r.reply).toBe("לאיזה מהם התכוונת?\n• שמלת לילך שחורה\n• שמלת ארינה שחורה");
+    expect((r.trace as any).mediumNamesAdded).toEqual(["2793", "2557"]);
+    expect((sendShopifyProducts.mock.calls[0] as any)[0].products).toEqual([{ productId: "2793" }, { productId: "2557" }]);
+  });
+  it("medium answered by name: the text stays as written, the cards still come", async () => {
+    const said = "זו שמלת לילך שחורה או שמלת ארינה שחורה?";
+    const d = photoTurn({ match: vi.fn(async () => result("medium", [["2793", "שמלת לילך שחורה"], ["2557", "שמלת ארינה שחורה"]])) }, said);
+    const sendShopifyProducts = vi.fn(async () => ({ ok: true }));
+    (d as any).productTurn = vi.fn(async () => ({ sendShopifyProducts }));
+    const r = await runV3Turn({ ...IN, incomingMessage: "יש את זה?" }, d);
+    expect(r.reply).toBe(said);
+    expect((r.trace as any).mediumNamesAdded).toBeUndefined();
+    expect((sendShopifyProducts.mock.calls[0] as any)[0].products.map((x: any) => x.productId).sort()).toEqual(["2557", "2793"]);
+  });
+  it("high adds nothing: no names list", async () => {
+    const d = photoTurn({ match: vi.fn(async () => result("high", [["p7", "Linen midi dress"]])) }, "באיזו מידה?");
+    const r = await runV3Turn({ ...IN, incomingMessage: "יש את זה?" }, d);
+    expect(r.reply).toBe("באיזו מידה?");
+  });
   it("★ high on a store product: it is read by id and its stock is a source (2026-12-14, ec0e14cc handed over for no stock data)", async () => {
     const match = vi.fn(async () => result("high", [["2544", "בלייזר סלינה בז׳"]]));
     const adapter = vi.fn(async (a: any) => a.toolFunctionName === "woocommerce.get_product" && a.args.product_id === "2544"
@@ -4005,6 +4029,29 @@ describe("★ any owner rule beats the knowledge and the catalogue (2026-12-02, 
     const sent = judge.mock.calls[0][0];
     expect(sent.rules.map((x: any) => x.id)).toEqual(["R1"]);
     expect(sent.incoming).toBe("כמה עולה התקנה?");
+  });
+
+  it("★ the judge starts on the first draft; the reply it judged is the reply sent (Supervisor 12-14, ~3 s after verify)", async () => {
+    const judge = judgeSays([]);
+    const r = await run({ customGuardrails: ["אסור להציע הנחות או קופונים ללקוחות"] }, "המשלוח יוצא תוך שלושה ימי עסקים.", "מתי זה יגיע?", judge);
+    expect(judge).toHaveBeenCalledTimes(1);
+    expect(judge.mock.calls[0][0].reply).toBe(r.reply);
+    expect((r.trace as any).ownerRuleCheck).toMatchObject({ ok: true, early: true });
+  });
+
+  it("★ a draft the checks changed is judged again: the early verdict never stands for another reply", async () => {
+    H.agent = { customGuardrails: ["לא לדבר על עץ"] };
+    // The first draft breaks the rule; the re-asked one does not. Reusing the first verdict would cut the sent reply.
+    const judge = vi.fn(async (i: any) => (/עץ/.test(i.reply) ? { broken: [{ rule: i.rules[0], sentences: [i.reply.trim()], needsPerson: false }] } : { broken: [] }));
+    const d = deps([
+      respond({ reply: "הוא עשוי מעץ מלא.", claims: [{ kind: "material", value: "עץ", sourceId: "P1" }] }),
+      respond({ reply: "הבסיס עשוי מפרספקס שקוף.", claims: [{ kind: "material", value: "פרספקס", sourceId: "P1" }] }, "r2"),
+    ], { ruleCheck: judge });
+    const r = await runV3Turn(say("המשטח עשוי מעץ?"), d);
+    H.agent = {};
+    expect(r.reply).toBe("הבסיס עשוי מפרספקס שקוף.");
+    expect(judge.mock.calls.map((c: any) => c[0].reply)).toEqual(["הוא עשוי מעץ מלא.", "הבסיס עשוי מפרספקס שקוף."]);
+    expect((r.trace as any).ownerRuleCheck).toMatchObject({ ok: true, early: false });
   });
 
   it("Alea with digits: the price check holds it first and the judge is not asked", async () => {
