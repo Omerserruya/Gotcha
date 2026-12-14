@@ -34,6 +34,8 @@ vi.mock("@chatcenter/shared", async () => {
   };
 });
 vi.mock("../workers/outgoing.worker", () => ({ processOutgoingMessage: vi.fn() }));
+const CC = vi.hoisted(() => ({ sent: [] as any[] }));
+vi.mock("../workers/channel-cards", async (orig) => ({ ...(await orig<any>()), sendChannelCards: vi.fn(async (job: any, rowId: string, cards: any[]) => { CC.sent.push({ channel: job.channel, recipient: job.recipientExternalId, rowId, cards }); return "sent"; }) }));
 
 import { processV3Reply, alertV3SendFailed, markV3NotSent, writeV3Cards, pendingCards } from "../workers/v3-outbox";
 
@@ -189,6 +191,29 @@ describe("the v3 outbox ownership gate (the prod Alea bug)", () => {
     expect(await processV3Reply(job(4), d)).toBe("failed");
     expect(d.send).not.toHaveBeenCalled();
     expect(d.alert).toHaveBeenCalledWith(expect.anything(), "ownership read failed: db down");
+  });
+});
+
+describe("★ Instagram and Messenger: the card row's carousel goes to the person, once (2026-12-14)", () => {
+  const CAROUSEL = [{ title: "Nata", subtitle: "₪120 · במלאי", url: "https://shop.example/p/", button: "נטה 💙" }];
+  const IG_CARD = { messageType: "woo_product", body: "Nata", metadata: { source: "ai_bot", commerce: { kind: "woo_commerce" }, channelCards: CAROUSEL } };
+  const igJob = (n = 0) => ({ ...job(n), data: { ...job(n).data, channel: "INSTAGRAM", channelAccountId: "ig", recipientExternalId: "igsid1" } }) as any;
+  beforeEach(() => { CC.sent = []; });
+
+  it("delivered reply: the card row is written, then its carousel is sent to the person", async () => {
+    H.rows = [{ status: "PENDING", externalMessageId: null, createdAt: created, metadata: { engine: "v3", v3Cards: [IG_CARD] } }, { status: "SENT", externalMessageId: "mid.reply" }];
+    expect(await processV3Reply(igJob(), deps(async () => {}))).toBe("sent");
+    expect(CC.sent).toEqual([{ channel: "INSTAGRAM", recipient: "igsid1", rowId: "card1", cards: CAROUSEL }]);
+  });
+  it("a retry that finds the reply delivered and its cards already written: no second carousel", async () => {
+    H.rows = [{ status: "SENT", externalMessageId: "mid.reply", createdAt: created, metadata: { engine: "v3", v3CardsWritten: 1 } }];
+    expect(await processV3Reply(igJob(1), deps(async () => {}))).toBe("duplicate");
+    expect(CC.sent).toEqual([]);
+    expect(H.created).toEqual([]);
+  });
+  it("a widget card (no carousel on it): nothing is sent on a channel", async () => {
+    await writeV3Cards(igJob(), [{ ...IG_CARD, metadata: { commerce: { kind: "woo_commerce" } } }], { v3Cards: [] });
+    expect(CC.sent).toEqual([]);
   });
 });
 

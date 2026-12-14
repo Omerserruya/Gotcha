@@ -79,6 +79,7 @@ import { businessLanguage } from "../../business-language";
 import { webchatPromotionsFor } from "../../woo-chat-turn.service";
 import { loadConnection } from "../../connectors/integration-framework";
 import { prepareWebchatCommerceTurn } from "../../woo-chat-turn.service";
+import { prepareMessagingCardsTurn } from "../../messaging-cards-turn.service";
 import { prepareShopifyTurn } from "../../shopify-chat-turn.service";
 import { storeHostsFor } from "../../commerce-measure/egress";
 
@@ -194,6 +195,17 @@ export interface V3Deps {
 }
 /** The live knowledge search; a test that passes its own knowledge never gets the live facts search. */
 const defaultKnowledgeDep = (t: string, q: string, a: string) => defaultKnowledge(t, q, a);
+/**
+ * The conversation's product turn: the same choice as v2 (engine.ts: shopifyTurn ?? wooTurn), then Instagram and
+ * Messenger DMs (Instagram plan cards, Backend-Team agreed 12-14; null on every other channel). The first that
+ * answers wins, so a conversation never gets two card turns.
+ */
+export async function defaultProductTurn(tenantId: string, conversationId: string): Promise<CardTurn | null> {
+  return ((await prepareShopifyTurn({ tenantId, conversationId }).catch(() => null)) as CardTurn | null)
+    ?? ((await prepareWebchatCommerceTurn({ tenantId, conversationId }).catch(() => null)) as CardTurn | null)
+    ?? ((await prepareMessagingCardsTurn({ tenantId, conversationId }).catch(() => null)) as CardTurn | null);
+}
+
 const defaultDeps = (tenantId: string): V3Deps => ({
   generate: generateResponse,
   embed: (inputs) => generateEmbeddings({ tenantId, inputs, feature: "reply_engine_v3_cues" }),
@@ -205,10 +217,7 @@ const defaultDeps = (tenantId: string): V3Deps => ({
   now: () => Date.now(),
   markSideEffect: async (turnId, kind) => { const f = (shared as any).markV3SideEffect; if (typeof f === "function") await f(turnId, kind); },
   audit: (data) => prisma.auditLog.create({ data, select: { id: true } }).catch(() => null),
-  // The same choice as v2 (engine.ts: shopifyTurn ?? wooTurn).
-  productTurn: async (tenantId, conversationId) =>
-    ((await prepareShopifyTurn({ tenantId, conversationId }).catch(() => null)) as CardTurn | null)
-    ?? ((await prepareWebchatCommerceTurn({ tenantId, conversationId }).catch(() => null)) as CardTurn | null),
+  productTurn: defaultProductTurn,
   storeHosts: (tenantId) => storeHostsFor(tenantId),
   catalogue: (turn, locale) => {
     const t: any = turn;

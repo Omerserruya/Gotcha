@@ -14,6 +14,7 @@ vi.mock("../services/woo-chat-turn.service", () => ({
 }));
 vi.mock("../services/card-button-line.service", () => ({ cardButtonLines: vi.fn(async () => new Map([["11", "נטה נייבי 💙"]])) }));
 import { cardSubtitle, channelCardsFor, prepareMessagingCardsTurn } from "../services/messaging-cards-turn.service";
+import { connectedWooStore } from "../services/website-widget.service";
 
 const woo = (x: Record<string, unknown> = {}) => ({ productId: "11", title: "מכנסי נטה נייבי", price: "120.00", currency: "ILS", available: true, imageUrl: "https://shop.example/11.jpg", productUrl: "https://shop.example/product/nata/", ...x }) as any;
 
@@ -63,10 +64,13 @@ describe("★ prepareMessagingCardsTurn", () => {
   it("Messenger too; the widget, WhatsApp, no store or the switch off: null", async () => {
     H.conv = { channel: "MESSENGER", channelAccountId: "ca2" };
     expect(await prepareMessagingCardsTurn({ tenantId: "t1", conversationId: "c1" })).not.toBeNull();
+    vi.mocked(connectedWooStore).mockClear();
     for (const ch of ["WEBCHAT", "WHATSAPP"]) {
       H.conv = { channel: ch, channelAccountId: "ca3" };
       expect(await prepareMessagingCardsTurn({ tenantId: "t1", conversationId: "c1" })).toBeNull();
     }
+    // The channel decides first: the widget and WhatsApp never reach the store read.
+    expect(connectedWooStore).not.toHaveBeenCalled();
     H.conv = { channel: "INSTAGRAM", channelAccountId: "ca1" };
     H.store = null;
     expect(await prepareMessagingCardsTurn({ tenantId: "t1", conversationId: "c1" })).toBeNull();

@@ -38,7 +38,7 @@ export async function sendChannelCards(job: ChannelCardsJob, rowId: string, card
     if (!job.recipientExternalId) return fail("no recipient");
     const account = await db.channelAccount.findFirst({ where: { id: job.channelAccountId, tenantId: job.tenantId }, select: { credentials: true, externalId: true, isActive: true } });
     if (!account || account.isActive === false) return fail("channel account missing or off");
-    const adapter = (deps.adapterFor ?? getOutboundAdapter)(job.channel);
+    const adapter = deps.adapterFor ? deps.adapterFor(job.channel) : getOutboundAdapter(job.channel as any);
     if (typeof adapter?.sendProductCards !== "function") return fail("the channel has no product cards");
     const raw = account.credentials;
     const credentials = typeof raw === "string" ? decryptCredentials(raw) : raw;
