@@ -20,9 +20,10 @@ import { analyzeVideo, type VideoAnalysis } from "../../video-analysis.service";
 
 export function visualMatchWaitMs(env: NodeJS.ProcessEnv = process.env): number {
   const n = Number(env.VISUAL_MATCH_WAIT_MS);
-  // 10 s (2026-12-14, test org: a match takes 6 to 9 s, describe then two comparisons, and with 6 s it was late on
-  // every live photo turn). Only a turn with a picture waits for it.
-  return Number.isFinite(n) && n >= 0 ? n : 10000;
+  // 15 s (2026-12-14, test org live set: with 10 s the match was late on 11 of 22 photos, and the reply then said 7 times
+  // that the store does not carry an item it does). The reply itself takes 12 to 22 s, so the wait adds time only when
+  // the match is slower than the reply. Only a turn with a picture waits for it.
+  return Number.isFinite(n) && n >= 0 ? n : 15000;
 }
 export function visualMatchOn(env: NodeJS.ProcessEnv = process.env): boolean {
   return String(env.VISUAL_MATCH ?? "on").trim().toLowerCase() !== "off";
@@ -114,6 +115,15 @@ export async function waitForMatch(p: Promise<VisualOutcome>, startedAt: number,
 const clean = (s: string) => String(s).replace(/[\r\n#]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
 
 /** The fixed internal note; null for none. */
+/**
+ * The match did not finish in time. Without a note the reply judged the picture alone and told customers, 7 times in 11,
+ * that the store does not carry an item it does (2026-12-14). Fixed text: no product, no claim either way.
+ */
+export const LATE_PICTURE_NOTE = [
+  "## The customer's picture (the store's photo check did not finish in time)",
+  "Do not say whether this item is or is not sold here, and do not offer other products as if it were missing. Say what you see in the picture in a few words and ask the customer for the product's name or a link to it.",
+].join("\n");
+
 export function visualNote(o: VisualOutcome | null): string | null {
   const video = videoNote(o?.video);
   const products = productNote(o);
