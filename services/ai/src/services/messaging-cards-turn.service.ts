@@ -20,7 +20,7 @@ export function messagingCardsOn(): boolean {
   return String(process.env.MESSAGING_CARDS ?? "").toLowerCase() !== "off";
 }
 
-/** The fixed words of a card's subtitle (sent to Omer for approval, 2026-12-14). */
+/** The fixed words of a card's subtitle (Omer approved HE and EN and the "·" separator, 2026-12-14). */
 export const SUBTITLE_WORDS = {
   he: { inStock: "במלאי", outOfStock: "אזל מהמלאי", priceOnSite: "המחיר באתר", from: "החל מ" },
   en: { inStock: "In stock", outOfStock: "Out of stock", priceOnSite: "Price on the site", from: "From" },
