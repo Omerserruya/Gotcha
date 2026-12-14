@@ -1,4 +1,5 @@
 import { v3Enabled as sharedV3Enabled } from "@chatcenter/shared/src/lib/v3-turn";
+import { PLATFORM_MICRO_MODEL, liveModelOr } from "@chatcenter/shared/src/lib/platform-models";
 
 /**
  * Reply engine v3 switch: the shared rule (packages/shared lib/v3-turn.ts), one for ai and incoming-worker. Since
@@ -28,7 +29,9 @@ export function v3Models(fallbackMain: string, env: NodeJS.ProcessEnv = process.
     main: String(env.ENGINE_V3_MODEL || env.REPLY_ENGINE_MODEL || "").trim() || fallbackMain,
     // Not OPENAI_MICRO_MODEL: dev sets that to gpt-6-luna, which is no small model (checked 2026-11-23: gpt-5-nano
     // answers "היי" in Hebrew in under 1 s with minimal effort).
-    micro: String(env.ENGINE_V3_MICRO_MODEL || "").trim() || "gpt-5-nano",
+    // gpt-5-nano was retired 2026-12-11 (every micro call 404ed, greetings handed over): a retired or empty id
+    // takes the platform micro model.
+    micro: liveModelOr(env.ENGINE_V3_MICRO_MODEL, PLATFORM_MICRO_MODEL),
   };
 }
 

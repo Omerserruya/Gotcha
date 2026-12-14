@@ -70,8 +70,9 @@ beforeEach(() => {
 afterEach(() => { delete process.env.OPENAI_MICRO_MODEL; });
 
 describe("★ the micro tier on gpt-5-mini", () => {
-  it("OPENAI_MICRO_MODEL=gpt-5-mini is what the micro calls use", () => {
-    expect(getMicroModel()).toBe("gpt-5-mini");
+  // 2026-12-14: gpt-5-mini is retired, so an env naming it is refused and the platform micro model is used.
+  it("OPENAI_MICRO_MODEL=gpt-5-mini (retired) is refused: the micro calls use gpt-6-luna", () => {
+    expect(getMicroModel()).toBe("gpt-6-luna");
   });
 
   it("every micro call goes through generateResponse (the layer); none builds its own request", () => {
@@ -86,7 +87,7 @@ describe("★ the micro tier on gpt-5-mini", () => {
   it("the smallest cap any micro call asks for still gets 2048 of reasoning room on gpt-5-mini", async () => {
     for (const maxTokens of [20, 40, 120]) {
       H.bodies = [];
-      await generateResponse({ tenantId: "t", model: getMicroModel(), messages: MSG, temperature: 1, reasoningEffort: "minimal", maxTokens } as any);
+      await generateResponse({ tenantId: "t", model: "gpt-5-mini", messages: MSG, temperature: 1, reasoningEffort: "minimal", maxTokens } as any);
       expect(H.bodies[0]).toMatchObject({ model: "gpt-5-mini", max_completion_tokens: maxTokens + 2048, reasoning_effort: "minimal" });
       expect(H.bodies[0]).not.toHaveProperty("max_tokens");
     }

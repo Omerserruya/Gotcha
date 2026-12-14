@@ -81,15 +81,20 @@ describe("removing the erased person's files", () => {
 });
 
 describe("the erasure route", () => {
+  // The erase moved from the route into lib/erase-contact.ts (7a3ce0929, shared with the Meta callback); the
+  // guard reads it there and checks the route still goes through it.
   it("reads the names before the delete and removes them after it commits, inside the historical scope", () => {
-    const src = readFileSync(join(__dirname, "../routes/gdpr-contacts.ts"), "utf8");
+    const src = readFileSync(join(__dirname, "../lib/erase-contact.ts"), "utf8");
+    const scope = src.indexOf("return withHistoricalRecords(async () => {");
     const collect = src.indexOf("const fileNames = [");
     const tx = src.indexOf("const deleted = await prisma.$transaction(");
-    const remove = src.indexOf("const files = await removeUnnamedUploads(req.tenantId!, fileNames);");
-    expect(collect).toBeGreaterThan(0);
+    const remove = src.indexOf("const files = await removeUnnamedUploads(tenantId, fileNames);");
+    expect(scope).toBeGreaterThan(0);
+    expect(collect).toBeGreaterThan(scope);
     expect(tx).toBeGreaterThan(collect);
     expect(remove).toBeGreaterThan(tx);
-    expect(src.slice(src.indexOf("const counts = await withHistoricalRecords("), remove)).toContain("withHistoricalRecords");
     expect(src).toContain("uploadsLeftBehind: files.left");
+    const route = readFileSync(join(__dirname, "../routes/gdpr-contacts.ts"), "utf8");
+    expect(route).toMatch(/eraseContactFamily\(/);
   });
 });

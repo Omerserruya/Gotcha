@@ -114,9 +114,9 @@ if (process.env.OPENAI_API_KEY) {
   setProvider(new OpenAIProvider(
     process.env.OPENAI_API_KEY,
     process.env.OPENAI_BASE_URL || undefined,
-    process.env.OPENAI_DEFAULT_MODEL || undefined,
+    getDefaultModel(),
   ));
-  console.log("AI provider: OpenAI initialized (model: %s)", process.env.OPENAI_DEFAULT_MODEL || getDefaultModel());
+  console.log("AI provider: OpenAI initialized (model: %s)", getDefaultModel());
 } else {
   console.warn("AI provider: No OPENAI_API_KEY set - using stub provider");
 }

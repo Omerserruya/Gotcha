@@ -49,14 +49,13 @@ export function draftChannelAccount(id: unknown, token: unknown): string | null 
   return want.length === got.length && crypto.timingSafeEqual(want, got) ? m[2] : null;
 }
 
-/** "Visitor from smoovee-ltd.com" from the page's origin, as /init named it. */
-export function visitorNameFromOrigin(origin: unknown): string {
-  try {
-    const host = new URL(String(origin ?? "")).hostname.replace(/^www\./, "");
-    return host && /^[a-z0-9.-]{1,80}$/i.test(host) ? `Visitor from ${host}` : "Website Visitor";
-  } catch {
-    return "Website Visitor";
-  }
+/**
+ * An anonymous visitor has no name (2026-12-14). This was "Visitor from <host>" / "Website Visitor": English in a
+ * Hebrew workspace, stored as the customer's name. The screen labels a nameless web visitor in the reader's language;
+ * the site is already the widget's own. Kept as a function so both creation paths share the rule.
+ */
+export function visitorNameFromOrigin(_origin: unknown): string | null {
+  return null;
 }
 
 /**
@@ -65,7 +64,7 @@ export function visitorNameFromOrigin(origin: unknown): string {
  */
 export async function createDraftConversation(
   db: any,
-  opts: { id: string; token: string; channelAccountId: string; customerName: string },
+  opts: { id: string; token: string; channelAccountId: string; customerName: string | null },
 ): Promise<boolean> {
   const account = await db.channelAccount.findFirst({
     where: { id: opts.channelAccountId, channel: "WEBCHAT", connectionStatus: { in: ["CONNECTED", "PENDING"] } },

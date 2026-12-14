@@ -97,12 +97,12 @@ describe("opening the widget writes no conversation", () => {
 });
 
 describe("the first message creates it, under the draft's id", () => {
-  it("one conversation, the draft's id and token, named from the page's host, and the message queued into it", async () => {
+  it("one conversation, the draft's id and token, no English placeholder name (2026-12-14), and the message queued into it", async () => {
     const d = (await init()).body.data;
     const r = await send(d.sessionId, d.sessionToken);
     expect(r.status).toBe(200);
     expect(H.created).toHaveLength(1);
-    expect(H.created[0]).toMatchObject({ id: d.sessionId, tenantId: "T", channelAccountId: "ca_web", channel: "WEBCHAT", customerExternalId: d.sessionToken, customerName: "Visitor from smoovee-ltd.com", status: "OPEN" });
+    expect(H.created[0]).toMatchObject({ id: d.sessionId, tenantId: "T", channelAccountId: "ca_web", channel: "WEBCHAT", customerExternalId: d.sessionToken, customerName: null, status: "OPEN" });
     expect(H.queued).toHaveLength(1);
     expect(H.queued[0].normalizedMessage.senderId).toBe(d.sessionToken);
     // The second message goes into the same conversation.

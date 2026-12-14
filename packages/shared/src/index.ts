@@ -332,6 +332,7 @@ export {
 } from "./lib/commerce-context.types";
 export { trackAIUsage, estimateAICost, computeAICostUsd, resolveModelPricing, AI_MODEL_PRICING, getEmployeeUsageRollup, NOT_REPLAY_USAGE } from "./lib/ai-usage";
 export type { AIUsageEvent, EmployeeUsageRollup } from "./lib/ai-usage";
+export { PLATFORM_DEFAULT_MODEL, PLATFORM_MICRO_MODEL, RETIRED_MODELS, isRetiredModel, liveModelOr } from "./lib/platform-models";
 export {
   AI_FEATURE_CATEGORIES,
   AI_CATEGORY_ORDER,

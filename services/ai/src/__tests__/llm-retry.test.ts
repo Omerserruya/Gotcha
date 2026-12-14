@@ -57,13 +57,13 @@ describe("getMicroModel", () => {
   it("defaults to a nano-tier model", () => {
     const prev = process.env.OPENAI_MICRO_MODEL;
     delete process.env.OPENAI_MICRO_MODEL;
-    expect(getMicroModel()).toBe("gpt-5-nano");
+    expect(getMicroModel()).toBe("gpt-6-luna"); // gpt-5-nano retired 2026-12-11
     if (prev !== undefined) process.env.OPENAI_MICRO_MODEL = prev;
   });
   it("honours OPENAI_MICRO_MODEL override", () => {
     const prev = process.env.OPENAI_MICRO_MODEL;
-    process.env.OPENAI_MICRO_MODEL = "gpt-5-mini";
-    expect(getMicroModel()).toBe("gpt-5-mini");
+    process.env.OPENAI_MICRO_MODEL = "gpt-6.1-terra";
+    expect(getMicroModel()).toBe("gpt-6.1-terra");
     if (prev === undefined) delete process.env.OPENAI_MICRO_MODEL; else process.env.OPENAI_MICRO_MODEL = prev;
   });
 });
