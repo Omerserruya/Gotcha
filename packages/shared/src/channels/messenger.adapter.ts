@@ -1,3 +1,4 @@
+import { productCardsPayload } from "./product-cards-template";
 import crypto from "crypto";
 import axios from "axios";
 import type {
@@ -10,6 +11,7 @@ import type {
 } from "./types";
 import { sharedLocationContent, metaMessagingType, type OutboundSendOptions } from "./types";
 import { metaGraphBaseUrl } from "../lib/meta-graph-version";
+import { metaMessageContents, attachmentMessageId } from "./meta-attachments";
 
 const FB_API_URL = metaGraphBaseUrl(process.env.FACEBOOK_API_URL);
 
@@ -33,15 +35,17 @@ export const messengerInboundAdapter: InboundAdapter = {
         if (!senderId) continue;
 
         if (event.message) {
-          messages.push({
-            externalMessageId: event.message.mid,
+          // One row per attachment (B0.2, 2026-12-14): see meta-attachments.ts.
+          const contents = metaMessageContents(event.message, extractMessengerContent, messengerAttachmentContent);
+          contents.forEach((content, i) => messages.push({
+            externalMessageId: attachmentMessageId(event.message.mid, i),
             channel: "MESSENGER",
             senderId,
             timestamp: new Date(event.timestamp),
-            content: extractMessengerContent(event.message),
+            content,
             // Meta's other channels put the quoted message on `reply_to.mid`.
             replyToExternalId: event.message.reply_to?.mid ? String(event.message.reply_to.mid) : undefined,
-          });
+          }));
         } else if (event.postback) {
           messages.push({
             externalMessageId: `postback_${event.timestamp}_${senderId}`,
@@ -163,10 +167,16 @@ function extractMessengerContent(message: any): NormalizedInboundMessage["conten
     return { type: "text", text: message.text };
   }
 
-  // Attachments
-  if (message.attachments?.length) {
-    const attachment = message.attachments[0];
-    switch (attachment.type) {
+  // Attachments: the first one here; metaMessageContents reads every one through messengerAttachmentContent.
+  if (message.attachments?.length) return messengerAttachmentContent(message.attachments[0]);
+
+  return { type: "text", text: "[Unknown message]" };
+}
+
+/** One Messenger attachment as message content. */
+function messengerAttachmentContent(attachment: any): NormalizedInboundMessage["content"] {
+  {
+    switch (attachment?.type) {
       case "image":
         return { type: "image", mediaUrl: attachment.payload?.url, caption: "[Image]" };
       case "video":
@@ -191,11 +201,9 @@ function extractMessengerContent(message: any): NormalizedInboundMessage["conten
         );
       }
       default:
-        return { type: "text", text: `[${attachment.type} attachment]` };
+        return { type: "text", text: `[${attachment?.type} attachment]` };
     }
   }
-
-  return { type: "text", text: "[Unknown message]" };
 }
 
 // ─── Outbound Adapter ────────────────────────────────────────
@@ -271,6 +279,22 @@ export const messengerOutboundAdapter: OutboundAdapter = {
       return response.data?.message_id || null;
     } catch (err: any) {
       console.error("Messenger interactive send error:", err.response?.data || err.message);
+      return null;
+    }
+  },
+
+  async sendProductCards(credentials, _accountExternalId, recipientId, cards) {
+    const payload = productCardsPayload(cards);
+    if (!payload) return null;
+    try {
+      const response = await axios.post(
+        `${FB_API_URL}/me/messages`,
+        { recipient: { id: recipientId }, messaging_type: "RESPONSE", message: { attachment: { type: "template", payload } } },
+        { headers: { Authorization: `Bearer ${credentials.accessToken}`, "Content-Type": "application/json" } },
+      );
+      return response.data?.message_id || null;
+    } catch (err: any) {
+      console.error("Messenger product cards send error:", err.response?.data || err.message);
       return null;
     }
   },

@@ -56,6 +56,7 @@ import { keywordCues, embeddingCues, smallTalk, taskType, KNOWLEDGE_CUE, type Cu
 import { prefetch, itemsOf, withVariations, variableProductId, compactProduct, FOCUS_VARIATIONS_MAX, type PrefetchDeps } from "./prefetch";
 import { buildV3Prefix, buildV3MicroPrefix, prefixHash, renderTurnContext, renderOwnerFirst, ownerFirstOn, v3RespondTool, cardIdsOn, V3_PROMPT_VERSION } from "./prompt";
 import { turnImages, isImageRow, MAX_TURN_IMAGES, type TurnMediaRow, type TurnImages } from "./images";
+import { pictureToMatch, matchTurnPicture, waitForMatch, visualNote, visualMatchOn, type VisualDeps } from "./visual-note";
 import { continueOnWhatsapp, continueAvailability, readWhatsappContinue, websiteChatConfig, type ContinueResult } from "../../whatsapp-continue.service";
 import { orderVerifyGate, type OrderGate, type OrderGateDeps } from "./order-verify-gate";
 import { ORDER_VERIFY_LINES, readOrderVerification, startOrderVerification, confirmOrderCode, latestOrderChallengeFor, orderGranted } from "../../order-verification.service";
@@ -78,6 +79,7 @@ import { businessLanguage } from "../../business-language";
 import { webchatPromotionsFor } from "../../woo-chat-turn.service";
 import { loadConnection } from "../../connectors/integration-framework";
 import { prepareWebchatCommerceTurn } from "../../woo-chat-turn.service";
+import { prepareMessagingCardsTurn } from "../../messaging-cards-turn.service";
 import { prepareShopifyTurn } from "../../shopify-chat-turn.service";
 import { storeHostsFor } from "../../commerce-measure/egress";
 
@@ -147,6 +149,8 @@ export interface V3Deps {
   continueOnWhatsapp?: (a: { tenantId: string; conversation: any; phone: string; consentText: string; locale: "he" | "en"; lane: string }) => Promise<ContinueResult>;
   /** The turn's image parts (images.ts); a seam for tests. */
   images?: (tenantId: string, rows: TurnMediaRow[]) => Promise<any[] | TurnImages>;
+  /** The picture match (Instagram plan P2): injectable for tests. */
+  visual?: VisualDeps;
   /** The turn's voice notes as text (voice-transcribe.service). */
   transcribe?: (tenantId: string, rows: any[], opts: { persist: boolean }) => Promise<TurnTranscripts>;
   /** The business's time zone, for the owner's time-of-day opener (default: its business hours' zone). */
@@ -191,6 +195,17 @@ export interface V3Deps {
 }
 /** The live knowledge search; a test that passes its own knowledge never gets the live facts search. */
 const defaultKnowledgeDep = (t: string, q: string, a: string) => defaultKnowledge(t, q, a);
+/**
+ * The conversation's product turn: the same choice as v2 (engine.ts: shopifyTurn ?? wooTurn), then Instagram and
+ * Messenger DMs (Instagram plan cards, Backend-Team agreed 12-14; null on every other channel). The first that
+ * answers wins, so a conversation never gets two card turns.
+ */
+export async function defaultProductTurn(tenantId: string, conversationId: string): Promise<CardTurn | null> {
+  return ((await prepareShopifyTurn({ tenantId, conversationId }).catch(() => null)) as CardTurn | null)
+    ?? ((await prepareWebchatCommerceTurn({ tenantId, conversationId }).catch(() => null)) as CardTurn | null)
+    ?? ((await prepareMessagingCardsTurn({ tenantId, conversationId }).catch(() => null)) as CardTurn | null);
+}
+
 const defaultDeps = (tenantId: string): V3Deps => ({
   generate: generateResponse,
   embed: (inputs) => generateEmbeddings({ tenantId, inputs, feature: "reply_engine_v3_cues" }),
@@ -202,10 +217,7 @@ const defaultDeps = (tenantId: string): V3Deps => ({
   now: () => Date.now(),
   markSideEffect: async (turnId, kind) => { const f = (shared as any).markV3SideEffect; if (typeof f === "function") await f(turnId, kind); },
   audit: (data) => prisma.auditLog.create({ data, select: { id: true } }).catch(() => null),
-  // The same choice as v2 (engine.ts: shopifyTurn ?? wooTurn).
-  productTurn: async (tenantId, conversationId) =>
-    ((await prepareShopifyTurn({ tenantId, conversationId }).catch(() => null)) as CardTurn | null)
-    ?? ((await prepareWebchatCommerceTurn({ tenantId, conversationId }).catch(() => null)) as CardTurn | null),
+  productTurn: defaultProductTurn,
   storeHosts: (tenantId) => storeHostsFor(tenantId),
   catalogue: (turn, locale) => {
     const t: any = turn;
@@ -542,6 +554,25 @@ export const STORE_SHIPPING_FACT = "the shipping cost of an order is calculated 
 /** A reel or post the customer shared (the Instagram adapter's placeholder): it cannot be watched here. */
 export const SHARED_MEDIA = /^\s*\[Shared (?:reel|post)\b/i;
 export const SHARED_MEDIA_NOTE = "## A shared reel or post\nThe customer shared a reel or a post. You cannot watch it or see its picture; you have only its caption, when the message gives one (\"[Shared reel: ...]\"). With a caption: answer from it and the context. Without one: say once, briefly, that you cannot open shared reels or posts here, and ask what they would like to know about it. Never ask about the reel again after that, never pretend to have seen it.";
+/**
+ * What an Instagram DM refers to, when its picture IS attached to this turn (2026-12-14, Instagram plan B1.4): the
+ * brand's story she replied to, her story that mentions the brand, a post or a reel she shared. Model guidance only,
+ * never customer copy. Chosen after the images are read (turnImages), so a failed download keeps SHARED_MEDIA_NOTE.
+ */
+export const IG_CONTEXT_NOTES: Record<"story_reply" | "story_mention" | "post_share" | "reel_share", string> = {
+  story_reply: "## She is replying to the business's story\nThe customer's message is a reply to one of the business's Instagram stories; the story's picture is attached. Read her message as being about what the story shows (\"this\", \"it\", \"in black?\" mean the item in it). Answer from the picture, its caption when the line gives one, and the sources. Never claim to know more than the picture and the sources show; when the item cannot be told from the picture, ask her which one.",
+  story_mention: "## She mentioned the business in her story\nThe customer mentioned the business in her Instagram story; its picture is attached. Thank her briefly and warmly, and answer about what it shows only if she asks or it is clearly a product of the business. Never claim to know more than the picture shows.",
+  post_share: "## A shared post\nThe customer shared an Instagram post; its picture is attached, and its caption when the line gives one (\"[Shared post: ...]\"). Answer about what it shows from the picture, the caption and the sources. Never claim to know more than they show; when the item cannot be told, ask her which one.",
+  reel_share: "## A shared reel\nThe customer shared an Instagram reel; its cover picture is attached, and its caption when the line gives one (\"[Shared reel: ...]\"). You see one picture, not the video. Answer from the picture, the caption and the sources, and never claim to have watched it.",
+};
+/** The igContext kind of this turn's rows whose picture was attached, or null (the first one, oldest first). */
+export function attachedIgContext(rows: Array<{ id?: unknown; metadata?: any }>, attached: string[]): keyof typeof IG_CONTEXT_NOTES | null {
+  for (const m of rows ?? []) {
+    const kind = m?.metadata?.igContext?.kind;
+    if (kind in IG_CONTEXT_NOTES && attached.includes(String(m?.id ?? ""))) return kind as keyof typeof IG_CONTEXT_NOTES;
+  }
+  return null;
+}
 export const SHIPPING_NOTE = "## A shipping ask\nAnswer it from the sources: the store's shipping rates (each method's cost, and the order amount from which it applies or is free) and what the knowledge says. Give the cost for her case when a source gives it. When no source gives the cost for her case, say what the sources do say (a free-shipping threshold, the methods) and that the exact shipping cost is shown at checkout (Store shipping fact). Never give a threshold or a method alone as if it were the price she asked for, and never hand over only because a shipping cost was asked.";
 /** The business's texts say a person or the store picks it, not the bot ("החנות בוחרת את המשטח המתאים", "לא מחשבים מידות לבד"). */
 export const STORE_DECIDES = /(?<![\u0590-\u05FF])(?:(?:החנות|הצוות|נציג(?:ה|ים)?|אנחנו|אנו)\s+(?:[\u0590-\u05FF]+\s+){0,2}?(?:בוחר(?:ת|ים)?|יבחר(?:ו)?|תבחר|נבחר|יתאים|תתאים|ממליצ(?:ה|ים))|לא\s+מחשבים\s+(?:[\u0590-\u05FF]+\s+){0,2}?לבד)(?![\u0590-\u05FF])|\b(?:the (?:store|team) (?:picks|chooses|selects|will (?:pick|choose|select)))\b/iu;
@@ -1628,11 +1659,14 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const tools = [v3RespondTool(), ...lookups.sort((a: any, b: any) => String(a.function?.name).localeCompare(String(b.function?.name))), ...(waOffer ? [CONTINUE_ON_WHATSAPP_TOOL] : [])];
   // No person on this account (mode "none"): the model is told, so it answers and never offers one.
   const handoverOff = (await handoverModeP) === "none";
-  const context = renderTurnContext({
+  // This turn's rows that refer to an Instagram story, post or reel (igContext): their note is chosen after the images
+  // are read, below, so SHARED_MEDIA_NOTE ("you cannot see it") is kept out of the context until then.
+  const igTurnRows: any[] = ((picked as any[]).length ? (picked as any[]) : (history as any[]).filter((m) => m.direction === "INBOUND").slice(-1)).filter((m) => m?.metadata?.igContext?.kind);
+  const context0 = renderTurnContext({
     card: renderCard(state, approvals as any[]), memory: String(memory ?? ""), blocks: pf.blocks,
     ownerFirst: !ownerFirstOn() ? null : renderOwnerFirst({ rules: contentRules(ownerRules).filter((r) => r.source === "rule").map((r) => r.text), never: ownerRules.never }),
     now: new Date(input.replay?.asOf ?? d.now()).toISOString().slice(0, 16),
-    budgetNote: [couponNote, shippingNote, deliveryNote ?? undefined, voiceHeard ? VOICE_TRANSCRIPT_NOTE : voiceUnheard ? VOICE_UNHEARD_NOTE : undefined, spellingNote, ownerList ? questionListNote(ownerList) : undefined, SHARED_MEDIA.test(String(incoming ?? "")) ? SHARED_MEDIA_NOTE : undefined, waOffer ? continueOnWhatsappNote(waSetting) : undefined, unclearAsk ? unclearAskNote(locale) : undefined, sameChannelRuleNote(hereRules, conversation.channel), handoverOff ? NO_PERSON_NOTE : undefined, discovery.hold ? "## Discovery first (the business's setting)\nThe customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO product yet: no product name, no price, nothing \"below\"." : undefined].filter(Boolean).join("\n\n") || undefined,
+    budgetNote: [couponNote, shippingNote, deliveryNote ?? undefined, voiceHeard ? VOICE_TRANSCRIPT_NOTE : voiceUnheard ? VOICE_UNHEARD_NOTE : undefined, spellingNote, ownerList ? questionListNote(ownerList) : undefined, SHARED_MEDIA.test(String(incoming ?? "")) && !igTurnRows.length ? SHARED_MEDIA_NOTE : undefined, waOffer ? continueOnWhatsappNote(waSetting) : undefined, unclearAsk ? unclearAskNote(locale) : undefined, sameChannelRuleNote(hereRules, conversation.channel), handoverOff ? NO_PERSON_NOTE : undefined, discovery.hold ? "## Discovery first (the business's setting)\nThe customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO product yet: no product name, no price, nothing \"below\"." : undefined].filter(Boolean).join("\n\n") || undefined,
   });
   // The customer's images, as image input (2026-11-27, item D): the turn's own messages (else the latest inbound), and
   // her photos of the last messages before it (2026-11-30, Alea: a photo, then the question a turn later, and the model
@@ -1642,10 +1676,22 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const turnRows: TurnMediaRow[] = ((picked as any[]).length ? (picked as any[]) : (history as any[]).filter((m) => m.direction === "INBOUND").slice(-1)).map(asRow).filter((m) => m.id);
   const earlierRows: TurnMediaRow[] = (history as any[]).slice(-8).filter((m) => m?.direction === "INBOUND").map(asRow).filter((m) => m.id && isImageRow(m) && !turnRows.some((t) => t.id === m.id));
   const mediaRows: TurnMediaRow[] = [...earlierRows, ...turnRows].filter(isImageRow).slice(-MAX_TURN_IMAGES);
+  // Which store product is in her picture (Instagram plan P2, Backend-Team agreed 12-14): only when the turn has one (her
+  // own image, or the saved picture of the story / post / reel she refers to); started now, in parallel with the image
+  // reads; the reply waits for it at most VISUAL_MATCH_WAIT_MS, a late one is dropped. Fixed note, catalogue ids/titles.
+  const matchPic = !skipModel && visualMatchOn() ? pictureToMatch((picked as any[]).length ? (picked as any[]) : (history as any[]).filter((m) => m.direction === "INBOUND").slice(-1)) : null;
+  const matchStarted = Date.now();
+  const matchP = matchPic ? matchTurnPicture(input.tenantId, matchPic, typeof incoming === "string" ? incoming : null, d.visual) : null;
   const gotImages: TurnImages = skipModel || !mediaRows.length ? { parts: [], attached: [], failed: [] } : await Promise.resolve((d.images ?? turnImages)(input.tenantId, mediaRows))
     .then((r: any) => (Array.isArray(r) ? { parts: r, attached: mediaRows.slice(Math.max(0, mediaRows.length - r.length)).map((m) => m.id), failed: [] } : r))
     .catch((e: any) => ({ parts: [], attached: [], failed: mediaRows.map((m) => ({ id: m.id, reason: "fetch_failed" as const, detail: String(e?.message ?? "").slice(0, 40) })) }));
   const imageParts = gotImages.parts;
+  // Instagram context (B1.4): its note when its picture is attached; otherwise, as before, the shared-media note.
+  const igKind = igTurnRows.length ? attachedIgContext(igTurnRows, gotImages.attached) : null;
+  const igNote = igKind ? IG_CONTEXT_NOTES[igKind] : igTurnRows.length && SHARED_MEDIA.test(String(incoming ?? "")) ? SHARED_MEDIA_NOTE : null;
+  const matched = matchP ? await waitForMatch(matchP, matchStarted) : null;
+  const pictureNote = visualNote(matched);
+  const context = [context0, igNote, pictureNote].filter(Boolean).join("\n\n");
   // Never silent: which photo did not reach the model and why (ids and reasons only).
   for (const f of gotImages.failed) console.warn(`[reply-engine:v3] image not attached tenant=${input.tenantId} message=${f.id} reason=${f.reason}${f.detail ? ` detail=${f.detail}` : ""}`);
   const attachedIds = new Set(gotImages.attached);
@@ -1683,6 +1729,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   if (queryFrom) (trace as any).queryFrom = queryFrom;
   if (knowledgeQuery !== searchText && !aboutFocus) (trace as any).followUpQuery = knowledgeQuery.slice(0, 160);
   if (imageParts.length) (trace as any).images = imageParts.length;
+  if (matchP) (trace as any).visualMatch = matched ? { confidence: matched.confidence, source: matched.source, products: matched.products.map((p) => p.productId) } : { late: true };
   if (voiceRows.length) (trace as any).voice = { notes: voiceRows.length, heard: [...voice.texts.values()].filter(Boolean).length, empty: [...voice.texts.values()].filter((t) => !t).length, failed: voice.failed.map((f) => f.reason) };
   if (gotImages.attached.some((id) => earlierRows.some((m) => m.id === id))) (trace as any).imagesEarlier = gotImages.attached.filter((id) => earlierRows.some((m) => m.id === id)).length;
   if (gotImages.failed.length) (trace as any).imagesFailed = gotImages.failed.map((f) => f.reason);

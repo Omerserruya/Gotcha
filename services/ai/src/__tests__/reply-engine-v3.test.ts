@@ -40,7 +40,7 @@ vi.mock("../services/reply-engine/skills", async (orig) => ({ ...((await orig())
 vi.mock("../services/connectors/integration-framework", () => ({ executeAdapterTool: vi.fn(), registerAdapter: vi.fn() }));
 
 import { personDecides } from "../services/reply-engine/v3/owner-rule-check";
-import { runV3Turn, STORE_DECIDES, withoutCardTalk, isFragment, withoutNotKnown, passesOn, wrongScript, withoutStrayLetter, ownerRuleNotMet, variantAnswered, selfPromise, repeatsPrevious, resolvableHandoff, resolveInstruction, commitsOnClaim, maskPhones, bindingMissingFact, styleOnlyFailure, maskPersonal, allowedHandoffReason, standaloneQuery, factHandoff, V3_FOLLOW_UP_MS, SHIPPING_ASK, SHIPPING_NOTE, repeatsRecent, SHARED_MEDIA_NOTE, shippingFollowUp, asksAgain, namedAcrossScripts } from "../services/reply-engine/v3/engine";
+import { runV3Turn, STORE_DECIDES, withoutCardTalk, isFragment, withoutNotKnown, passesOn, wrongScript, withoutStrayLetter, ownerRuleNotMet, variantAnswered, selfPromise, repeatsPrevious, resolvableHandoff, resolveInstruction, commitsOnClaim, maskPhones, bindingMissingFact, styleOnlyFailure, maskPersonal, allowedHandoffReason, standaloneQuery, factHandoff, V3_FOLLOW_UP_MS, SHIPPING_ASK, SHIPPING_NOTE, repeatsRecent, SHARED_MEDIA_NOTE, IG_CONTEXT_NOTES, shippingFollowUp, asksAgain, namedAcrossScripts } from "../services/reply-engine/v3/engine";
 import { v3Enabled } from "../services/reply-engine/v3/flags";
 import { keywordCues, taskType, smallTalk, CUE_PHRASES, embeddingCues, resetCueCache } from "../services/reply-engine/v3/cues";
 import { verifyTurn, sizesAreTheCustomers } from "../services/reply-engine/v3/verify";
@@ -64,7 +64,9 @@ function deps(responses: any[], extra: any = {}) {
   const runTools = vi.fn(async (_env: any, calls: any[]) => calls.map((c) => ({ callId: c.id, tool: c.function.name, args: {}, decision: "allow", content: /cancel/.test(c.function.name) ? "{\"ok\":true,\"status\":\"cancelled\"}" : "{\"status\":\"processing\"}", ms: 5, outcome: "ok" })));
   const markSideEffect = vi.fn(async () => {});
   const audit = vi.fn(async () => ({ id: "au1" }));
-  return { generate, knowledge, adapter, runTools, markSideEffect, audit, embed: vi.fn(async (xs: string[]) => xs.map((x) => (Object.values(CUE_PHRASES).flat().includes(x) ? [1, 0] : [0, 1]))), now: () => Date.now(), ...extra };
+  // The picture match (P2) answers "none" unless a test gives its own: the real one reads the DB and the model.
+  const visual = { match: vi.fn(async () => ({ confidence: "none", products: [], reason: "test", described: null, candidates: 0, usage: { calls: 0, inputTokens: 0, outputTokens: 0, ms: 0 } })), confirmed: vi.fn(async () => []) };
+  return { generate, knowledge, adapter, runTools, markSideEffect, audit, visual, embed: vi.fn(async (xs: string[]) => xs.map((x) => (Object.values(CUE_PHRASES).flat().includes(x) ? [1, 0] : [0, 1]))), now: () => Date.now(), ...extra };
 }
 const IN = { tenantId: "t1", conversationId: "c1", aiAgentId: "a1", turnId: "turn1" };
 const say = (body: string) => { H.history = [{ direction: "INBOUND", body, createdAt: new Date() }]; return { ...IN, incomingMessage: body }; };
@@ -3074,6 +3076,104 @@ describe("★ a shared reel: what can be read is read, and it is asked about onc
     const other = deps([respond({ reply: "בשמחה." })]);
     await runV3Turn(say("מה שעות הפעילות?"), other);
     expect(ctxOf(other)).not.toContain(SHARED_MEDIA_NOTE.slice(0, 30));
+  });
+});
+
+describe("★ Instagram context: the story or post she means is seen, and said only when it is (2026-12-14, B1.4)", () => {
+  const ctxOf = (d: any) => JSON.stringify((d.generate.mock.calls[0] as any[])[0].messages);
+  const IMG = "/api/uploads/0f8fad5b-d9cb-469f-a165-70867728950e.jpg";
+  const part = { type: "image_url", image_url: { url: "data:image/png;base64,AAAA", detail: "auto" } };
+  it("★ a reply to the brand's story with its picture attached: the story note, not \"you cannot see it\"", async () => {
+    H.stores = [];
+    const d = deps([respond({ reply: "כן, השמלה מהסטורי קיימת גם בשחור.", claims: [] })], { knowledge: vi.fn(async () => ""), businessLanguage: async () => "he", images: vi.fn(async () => ({ parts: [part], attached: ["s1"], failed: [] })) as any });
+    H.history = [{ id: "s1", direction: "INBOUND", body: "יש את זה בשחור?", messageType: "text", mediaUrl: IMG, metadata: { igContext: { kind: "story_reply", mediaType: "image", mediaUrl: IMG } }, createdAt: new Date() }];
+    await runV3Turn({ ...IN, incomingMessage: "יש את זה בשחור?" }, d);
+    expect(ctxOf(d)).toContain("is a reply to one of the business's Instagram stories");
+    expect(ctxOf(d)).not.toContain("You cannot watch it");
+  });
+  it("★ a shared post whose picture did not attach keeps the shared-media note and claims no picture", async () => {
+    H.stores = [];
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const d = deps([respond({ reply: "מה תרצי לדעת על הפוסט?", claims: [] })], { knowledge: vi.fn(async () => ""), businessLanguage: async () => "he", images: vi.fn(async () => ({ parts: [], attached: [], failed: [{ id: "p1", reason: "status" }] })) as any });
+    H.history = [{ id: "p1", direction: "INBOUND", body: "[Shared post]", messageType: "text", mediaUrl: IMG, metadata: { igContext: { kind: "post_share", mediaType: "image", mediaUrl: IMG } }, createdAt: new Date() }];
+    await runV3Turn({ ...IN, incomingMessage: "[Shared post]" }, d);
+    expect(ctxOf(d)).toContain("You cannot watch it");
+    for (const note of Object.values(IG_CONTEXT_NOTES)) expect(ctxOf(d)).not.toContain(note.split("\n")[1].slice(0, 40));
+    warn.mockRestore();
+  });
+  it("a story reply whose image failed: no note claiming a picture", async () => {
+    H.stores = [];
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const d = deps([respond({ reply: "לאיזה פריט את מתכוונת?", claims: [] })], { knowledge: vi.fn(async () => ""), businessLanguage: async () => "he", images: vi.fn(async () => ({ parts: [], attached: [], failed: [{ id: "s1", reason: "status" }] })) as any });
+    H.history = [{ id: "s1", direction: "INBOUND", body: "כמה זה?", messageType: "text", mediaUrl: IMG, metadata: { igContext: { kind: "story_reply", mediaType: "image", mediaUrl: IMG } }, createdAt: new Date() }];
+    await runV3Turn({ ...IN, incomingMessage: "כמה זה?" }, d);
+    expect(ctxOf(d)).not.toContain(IG_CONTEXT_NOTES.story_reply.split("\n")[1].slice(0, 40));
+    warn.mockRestore();
+  });
+});
+
+describe("★ which store product is in her picture: a fixed note, only when there is a picture (2026-12-14, P2)", () => {
+  const ctxOf = (d: any) => JSON.stringify((d.generate.mock.calls[0] as any[])[0].messages);
+  const IMG = "/api/uploads/0f8fad5b-d9cb-469f-a165-70867728950e.jpg";
+  const part = { type: "image_url", image_url: { url: "data:image/png;base64,AAAA", detail: "auto" } };
+  const photoTurn = (visual: any, reply = "זו השמלה שלנו, באיזו מידה?") => {
+    H.stores = [];
+    const d = deps([respond({ reply, claims: [] })], { knowledge: vi.fn(async () => ""), businessLanguage: async () => "he", images: vi.fn(async () => ({ parts: [part], attached: ["i1"], failed: [] })) as any, visual } as any);
+    H.history = [{ id: "i1", direction: "INBOUND", body: "", messageType: "image", mediaUrl: IMG, metadata: {}, createdAt: new Date() }];
+    return d;
+  };
+  const result = (confidence: string, ids: Array<[string, string]>) => ({ confidence, products: ids.map(([productId, title]) => ({ productId, storeKey: "s", title, imageUrl: null, permalink: null, score: 1 })), reason: "", described: null, candidates: 3, usage: { calls: 3, inputTokens: 0, outputTokens: 0, ms: 0 } });
+
+  it("★ high: the product's catalogue title and id, and no price or stock in the note", async () => {
+    const match = vi.fn(async () => result("high", [["p7", "Linen midi dress"]]));
+    const d = photoTurn({ match });
+    await runV3Turn({ ...IN, incomingMessage: "יש את זה?" }, d);
+    expect(match).toHaveBeenCalledTimes(1);
+    expect((match.mock.calls[0] as any)[1]).toMatchObject({ url: IMG, cacheKey: "msg:i1" });
+    expect(ctxOf(d)).toContain('The picture shows this store product: \\"Linen midi dress\\" (product id p7)');
+    expect(ctxOf(d)).toContain("never from this note");
+  });
+  it("★ medium: up to three to ask which, never in stock before she confirms", async () => {
+    const d = photoTurn({ match: vi.fn(async () => result("medium", [["p1", "Black dress"], ["p2", "White dress"]])) });
+    await runV3Turn({ ...IN, incomingMessage: "יש את זה?" }, d);
+    expect(ctxOf(d)).toContain("may show one of these store products");
+    expect(ctxOf(d)).toContain("(product id p1)");
+    expect(ctxOf(d)).toContain("(product id p2)");
+    expect(ctxOf(d)).toContain("Ask her which one she means");
+  });
+  it("none: no note", async () => {
+    const d = photoTurn({ match: vi.fn(async () => result("none", [])) });
+    await runV3Turn({ ...IN, incomingMessage: "יש את זה?" }, d);
+    expect(ctxOf(d)).not.toContain("The customer's picture");
+  });
+  it("★ a late match is dropped: no note, and the reply waits no longer than the cap", async () => {
+    process.env.VISUAL_MATCH_WAIT_MS = "60";
+    try {
+      const d = photoTurn({ match: vi.fn(() => new Promise(() => {})) });
+      const t0 = Date.now();
+      await runV3Turn({ ...IN, incomingMessage: "יש את זה?" }, d);
+      expect(Date.now() - t0).toBeLessThan(2000);
+      expect(ctxOf(d)).not.toContain("The customer's picture");
+    } finally { delete process.env.VISUAL_MATCH_WAIT_MS; }
+  });
+  it("★ no picture in the turn: never called", async () => {
+    H.stores = [];
+    const match = vi.fn();
+    const d = deps([respond({ reply: "כן", claims: [] })], { knowledge: vi.fn(async () => ""), businessLanguage: async () => "he", visual: { match } } as any);
+    H.history = [{ id: "t1", direction: "INBOUND", body: "יש משלוח?", messageType: "text", createdAt: new Date() }];
+    await runV3Turn({ ...IN, incomingMessage: "יש משלוח?" }, d);
+    expect(match).not.toHaveBeenCalled();
+  });
+  it("★ the story she replies to, confirmed by the owner: that product, no model call", async () => {
+    H.stores = [];
+    const match = vi.fn();
+    const confirmed = vi.fn(async () => [{ productId: "p9", title: "Cloud hoodie" }]);
+    const d = deps([respond({ reply: "כן!", claims: [] })], { knowledge: vi.fn(async () => ""), businessLanguage: async () => "he", images: vi.fn(async () => ({ parts: [part], attached: ["s1"], failed: [] })) as any, visual: { match, confirmed } } as any);
+    H.history = [{ id: "s1", direction: "INBOUND", body: "יש במידה M?", messageType: "text", mediaUrl: IMG, metadata: { igContext: { kind: "story_reply", mediaId: "st9", mediaType: "image", mediaUrl: IMG } }, createdAt: new Date() }];
+    await runV3Turn({ ...IN, incomingMessage: "יש במידה M?" }, d);
+    expect(confirmed).toHaveBeenCalledWith(IN.tenantId, "st9");
+    expect(match).not.toHaveBeenCalled();
+    expect(ctxOf(d)).toContain("(product id p9)");
   });
 });
 

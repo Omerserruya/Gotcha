@@ -1,0 +1,102 @@
+/**
+ * Product cards on Instagram and Messenger (Instagram plan, cards, 2026-12-14). The widget's product turn, for a DM:
+ *
+ * - The same Woo card builder as the widget (buildWooCards: the store's live read, published products only), so the
+ *   row has the same `commerce` payload and the inbox draws it as it draws the widget's cards.
+ * - Beside it, `channelCards`: what the channel's carousel shows (product-cards-template in shared). The subtitle is
+ *   the live price and stock; the button is the brand-voice line (card-button-line.service), the title cut to 20
+ *   when there is none. A model never writes a price or a stock word.
+ * - Null on any other channel, when the tenant has no connected Woo store, or when the turn's product cards are
+ *   switched off (MESSAGING_CARDS=off).
+ */
+import { prisma, MAX_CAROUSEL_ITEMS, type WooProductCard, type ProductCardElement } from "@chatcenter/shared";
+import { buildWooCards, shownProducts, type WooTurn } from "./woo-chat-turn.service";
+import { connectedWooStore } from "./website-widget.service";
+import { cardButtonLines } from "./card-button-line.service";
+
+export const MESSAGING_CARD_CHANNELS: ReadonlySet<string> = new Set(["INSTAGRAM", "MESSENGER"]);
+
+export function messagingCardsOn(): boolean {
+  return String(process.env.MESSAGING_CARDS ?? "").toLowerCase() !== "off";
+}
+
+/** The fixed words of a card's subtitle (Omer approved HE and EN and the "·" separator, 2026-12-14). */
+export const SUBTITLE_WORDS = {
+  he: { inStock: "במלאי", outOfStock: "אזל מהמלאי", priceOnSite: "המחיר באתר", from: "החל מ" },
+  en: { inStock: "In stock", outOfStock: "Out of stock", priceOnSite: "Price on the site", from: "From" },
+} as const;
+
+const SYMBOLS: Record<string, string> = { ILS: "₪", USD: "$", EUR: "€", GBP: "£" };
+const HEBREW = /[֐-׿]/;
+
+/** The card's language: Hebrew when its title is. */
+export function cardLocale(title: string): "he" | "en" {
+  return HEBREW.test(String(title ?? "")) ? "he" : "en";
+}
+
+function money(price: string | null, currency: string | null): string | null {
+  const n = Number(price);
+  if (price == null || price === "" || !Number.isFinite(n) || n <= 0) return null;
+  const amount = Number.isInteger(n) ? String(n) : n.toFixed(2);
+  const sym = currency ? SYMBOLS[currency.toUpperCase()] : undefined;
+  return sym ? `${sym}${amount}` : currency ? `${amount} ${currency.toUpperCase()}` : amount;
+}
+
+/** Price and stock, from the store's card only: "₪120 · במלאי". */
+export function cardSubtitle(card: Pick<WooProductCard, "title" | "price" | "currency" | "available"> & { priceOnSite?: true; priceFrom?: true }): string {
+  const w = SUBTITLE_WORDS[cardLocale(card.title)];
+  const amount = card.priceOnSite ? null : money(card.price, card.currency);
+  const price = amount ? (card.priceFrom ? `${w.from}${cardLocale(card.title) === "he" ? "" : " "}${amount}` : amount) : card.priceOnSite ? w.priceOnSite : null;
+  const stock = card.available ? w.inStock : w.outOfStock;
+  return [price, stock].filter(Boolean).join(" · ");
+}
+
+/** The channel's carousel elements for the store's cards. */
+/** How long the cards wait for their lines (inside the engine's 2.5 s card wait); a late line is still cached. */
+export const CARD_LINE_WAIT_MS = 1200;
+
+export async function channelCardsFor(tenantId: string, cards: WooProductCard[], lines = cardButtonLines, waitMs = CARD_LINE_WAIT_MS): Promise<ProductCardElement[]> {
+  const linesP = lines(tenantId, cards.map((c) => ({ productId: c.productId, title: c.title }))).catch(() => new Map<string, string>());
+  const late = new Promise<Map<string, string>>((r) => setTimeout(() => r(new Map()), waitMs));
+  const byId = await Promise.race([linesP, late]);
+  return cards.map((c) => ({
+    title: c.title,
+    subtitle: cardSubtitle(c as any),
+    imageUrl: c.imageUrl,
+    url: c.productUrl,
+    button: byId.get(c.productId) ?? null,
+  }));
+}
+
+/** Null for every conversation that is not an Instagram or Messenger DM of a tenant with a connected Woo store. */
+export async function prepareMessagingCardsTurn(opts: { tenantId: string; conversationId: string }): Promise<WooTurn | null> {
+  if (!messagingCardsOn()) return null;
+  const conv = await prisma.conversation.findFirst({
+    where: { id: opts.conversationId, tenantId: opts.tenantId },
+    select: { channel: true, channelAccountId: true },
+  });
+  if (!conv || !MESSAGING_CARD_CHANNELS.has(String(conv.channel)) || !conv.channelAccountId) return null;
+  const store = await connectedWooStore(opts.tenantId);
+  if (!store) return null;
+
+  const turn: WooTurn = {
+    provider: "woocommerce",
+    storeUrl: store.storeUrl,
+    channelAccountId: conv.channelAccountId,
+    productMessagingEnabled: true,
+    suggestComplementary: false,
+    addToCartEnabled: false,
+    carouselSize: MAX_CAROUSEL_ITEMS,
+    staged: [],
+    shown: await shownProducts(opts.tenantId, opts.conversationId),
+    sendShopifyProducts: async () => ({ ok: false, reason: "not_ready" }),
+  };
+  turn.sendShopifyProducts = async (args) => {
+    const built = await buildWooCards(opts.tenantId, turn, false, args.products);
+    if ("reason" in built) return { ok: false, reason: built.reason };
+    const channelCards = await channelCardsFor(opts.tenantId, built.cards);
+    turn.staged.push({ ...built.record, metadata: { ...built.record.metadata, channelCards } });
+    return { ok: true, products: built.cards.map((c) => ({ title: c.title, price: c.price, currency: c.currency ?? "", available: c.available })) };
+  };
+  return turn;
+}
