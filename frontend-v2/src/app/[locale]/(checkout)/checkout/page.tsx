@@ -60,6 +60,13 @@ export default async function Page({
     });
   }
   if (mine.kind === 'expired') redirect({ href: checkoutPagePath('expired'), locale });
+  /*
+    ★ CLOSED FOR A CARD IS NOT "UNAVAILABLE" (2026-12-14). The payment gate
+    sends an unpaid workspace here when it knows no reference - which is
+    always the case for a self sign-up the card sweep closed: it owes a card,
+    not a checkout. Its way back is the card screen on payment-required.
+  */
+  if (mine.kind === 'cardRequired') redirect({ href: checkoutPagePath('payment-required'), locale });
   return <CheckoutUnavailable workspaces={await readOtherWorkspaces()} />;
 }
 
