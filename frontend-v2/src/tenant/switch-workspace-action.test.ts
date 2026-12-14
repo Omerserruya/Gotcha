@@ -2,11 +2,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const post = vi.fn();
 vi.mock('@/api/client/server-api', () => ({ serverApi: () => ({ post }) }));
+const signInIfSignedOut = vi.fn(async (_cause: unknown) => {});
+vi.mock('@/api/client/signed-out', () => ({
+  signInIfSignedOut: (cause: unknown) => signInIfSignedOut(cause),
+}));
 
 import { switchWorkspace } from './switch-workspace-action';
 
 beforeEach(() => {
   post.mockReset();
+  signInIfSignedOut.mockClear();
 });
 
 describe('★★ switchWorkspace: POST /api/auth/me/switch-tenant, never throws', () => {
@@ -22,6 +27,8 @@ describe('★★ switchWorkspace: POST /api/auth/me/switch-tenant, never throws'
   it('★ a refusal (403 tenant_denied) or any failure: false', async () => {
     post.mockRejectedValue(Object.assign(new Error('denied'), { status: 403 }));
     await expect(switchWorkspace('t-other')).resolves.toBe(false);
+    // Every action's catch: a 401 would be sign-in, not this false.
+    expect(signInIfSignedOut).toHaveBeenCalledTimes(1);
   });
 
   it('an empty or oversized id is not sent', async () => {
