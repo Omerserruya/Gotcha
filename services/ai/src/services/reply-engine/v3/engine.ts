@@ -45,6 +45,7 @@ import { loadState, saveState } from "../state";
 import { buildSurface } from "../surface";
 import { runToolRound, newTurnTools, defaultKnowledge, businessFactsKnowledge, knowledgeTraceScope, type RunnerEnv, type ModelToolCall } from "../tools";
 import { loadEngineSkills } from "../skills";
+import { recordV3SkillRun, type SkillRunDeps } from "./skill-runs";
 import { readOwnerRules, ownerAddressForm, renderOwnerRules, ownerOpener, openerFor, opensWith, opensLike, ownerQuestionList, withQuestionList, questionListNote, type OwnerOpener } from "../owner-rules";
 import { HANDOFF_LINE, conversationLocale, historyToChat, refuseOrderRead, cleanSearchArgs, scrubOrderSelectors, droppedOrderSelectors, ownOrderNote, withOwnNumberNote, labelInactiveOrders } from "../engine";
 import { refuseWrite, discoveryState, withoutHeldTools, heldReplyLeaks, HELD_TOOL } from "../gates";
@@ -147,6 +148,8 @@ export interface V3Deps {
   /** Order verification by code (order-verify-gate.ts); a seam for tests. Absent: the live one. */
   orderGate?: OrderGateDeps;
   continueOnWhatsapp?: (a: { tenantId: string; conversation: any; phone: string; consentText: string; locale: "he" | "en"; lane: string }) => Promise<ContinueResult>;
+  /** Skill-run recording (skill-runs.ts); a seam for tests. Absent: the live one. */
+  skillRuns?: SkillRunDeps;
   /** The turn's image parts (images.ts); a seam for tests. */
   images?: (tenantId: string, rows: TurnMediaRow[]) => Promise<any[] | TurnImages>;
   /** The picture match (Instagram plan P2): injectable for tests. */
@@ -1879,7 +1882,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   if (verifiedOrder) messages.splice(messages.length - 1, 0, { role: "system", content: `## The customer just verified order ${verifiedOrder.split(":").slice(2).join(":")} with a code sent to the phone or email stored on it\nRead that order with the ${verifiedOrder.split(":")[1]} order tools and answer what they asked about it in their earlier messages. Do not say anything about the code or the verification: a fixed line already thanks them.` });
   const coreBlock = !skipModel && (cues.orders || invoiceTurn || !!deliveryNote || !!verifiedOrder) ? renderBusinessCoreBlock(coreMap) : "";
   if (coreBlock) messages.splice(messages.length - 1, 0, { role: "system", content: `${coreBlock}\nA fact of a part comes from its system above first, then from another connected system that serves that part; only then a person.` });
-  let out: { reply: string; claims: V3Claim[]; handoff: string | null; card?: CardUpdate; quickReplies?: unknown; sendVideo?: unknown; answered?: unknown; products?: unknown } | null = null;
+  let out: { reply: string; claims: V3Claim[]; handoff: string | null; card?: CardUpdate; quickReplies?: unknown; sendVideo?: unknown; skill?: unknown; answered?: unknown; products?: unknown } | null = null;
   // The model's drafts as written, before any sentence was cut (newest-ask.ts: a cut never leaves a leftover as the answer).
   const modelDrafts: string[] = [];
   let handoffWhy: string | null = null;
@@ -1906,7 +1909,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const calls = final ? allCalls : others;
     if (final && resp) {
       const a = parseArgs(resp.function?.arguments);
-      if (a && typeof a.reply === "string") { out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card, quickReplies: a.quick_replies, sendVideo: a.send_video, answered: a.answered, products: a.products }; respondId = resp.id; }
+      if (a && typeof a.reply === "string") { out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card, quickReplies: a.quick_replies, sendVideo: a.send_video, skill: a.skill !== undefined ? a.skill : (out as any)?.skill, answered: a.answered, products: a.products }; respondId = resp.id; }
       else { handoffWhy = "the model's answer could not be read"; break; }
       break;
     }
@@ -2005,7 +2008,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: `${wider ? "Not sent: you handed over after looking only for the customer's last words. Here is what a wider search on the conversation found" : "Not sent: you handed over without looking. Here is what the business has for the customer's words"}:\n\n${renum.map((b) => `## [${b.id}] ${b.title}\n${b.text}`).join("\n\n")}\n\nAnswer from it (claims cite these ids). Hand over only if it truly does not answer.` });
         const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
         const a = parseArgs(r2?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
-        if (a && typeof a.reply === "string") { out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video, answered: a.answered, products: a.products }; respondId = r2?.toolCalls?.[0]?.id ?? respondId; }
+        if (a && typeof a.reply === "string") { out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video, skill: a.skill !== undefined ? a.skill : (out as any)?.skill, answered: a.answered, products: a.products }; respondId = r2?.toolCalls?.[0]?.id ?? respondId; }
         pf.shown.push(...more.shown);
       }
     }
@@ -2021,7 +2024,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
     const a = parseArgs(r2?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
     if (a && typeof a.reply === "string") {
-      out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video, answered: a.answered, products: a.products ?? (out as any)?.products };
+      out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video, skill: a.skill !== undefined ? a.skill : (out as any)?.skill, answered: a.answered, products: a.products ?? (out as any)?.products };
       respondId = r2?.toolCalls?.[0]?.id ?? respondId;
     }
     // Still the same rule, still not met: the question the rule waits for is better than a wrong hand-over, but the
@@ -2038,7 +2041,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
     const a = parseArgs(r2?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
     if (a && typeof a.reply === "string" && replySendsLink(a.reply, invoice.url)) {
-      out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video, answered: a.answered, products: a.products ?? (out as any)?.products };
+      out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video, skill: a.skill !== undefined ? a.skill : (out as any)?.skill, answered: a.answered, products: a.products ?? (out as any)?.products };
       respondId = r2?.toolCalls?.[0]?.id ?? respondId;
     }
   }
@@ -2245,7 +2248,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
       const a = parseArgs(r2?.toolCalls?.find((c) => c.function?.name === "respond")?.function?.arguments);
       if (a && typeof a.reply === "string") {
-        const second = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video, answered: a.answered, products: a.products ?? (out as any)?.products };
+        const second = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video, skill: a.skill !== undefined ? a.skill : (out as any)?.skill, answered: a.answered, products: a.products ?? (out as any)?.products };
         modelDrafts.push(second.reply);
         v = check(second);
         lastV = v; lastSecond = second;
@@ -2762,7 +2765,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: leftOpen ? resolveInstruction(String(dropped), true) : resolveInstruction(String(handoff)) });
     const r3 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
     const a = parseArgs(r3?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
-    const draft = a && typeof a.reply === "string" ? { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video, answered: a.answered } : null;
+    const draft = a && typeof a.reply === "string" ? { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video, skill: a.skill !== undefined ? a.skill : (out as any)?.skill, answered: a.answered } : null;
     let cv = draft ? checkDraft(draft) : null;
     // Style alone never blocks the round's draft (replay of c8c00fd3: "style: gendered address (שלחי)" beside a fact):
     // the sentences that hold it go, and what is left is checked again.
