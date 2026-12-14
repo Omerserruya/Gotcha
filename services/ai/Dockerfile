@@ -20,7 +20,9 @@ RUN cd packages/shared && npx prisma generate
 # generated prisma client is copied over from the builder. Supply-chain
 # hardening H-6: the dev toolchain never ships in the running container.
 FROM node:20-alpine AS runtime
-RUN apk add --no-cache openssl
+# ffmpeg/ffprobe: frames from customers' and the store's videos (video-analysis.service, Instagram plan P3; approved
+# 2026-12-14, +125 MB). Run as a child process with a time limit; nothing else uses it.
+RUN apk add --no-cache openssl ffmpeg
 WORKDIR /app
 
 COPY packages/shared/package.json packages/shared/
