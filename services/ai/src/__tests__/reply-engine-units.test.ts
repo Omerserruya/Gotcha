@@ -3173,3 +3173,37 @@ describe("★ an email or a link is not a language (prod replay of 3ddf8819b, Sm
   it("English words beside an email stay English", () => expect(conversationLocale(["hi", "my email is someone@example.com"])).toBe("en"));
   it("only an email, nothing else anywhere: the fallback", () => expect(conversationLocale(["someone@example.com"], [], "he")).toBe("he"));
 });
+
+import { mergeKnowledge as mergeK } from "../services/knowledge.service";
+describe("★ one document never crowds out the rest (2026-12-14, test org A3)", () => {
+  const c = (doc: string, i: number, score: number) => ({ documentId: doc, documentTitle: doc, chunkIndex: i, content: `${doc} ${i}`, score } as any);
+  it("\"how do I return an item\": four alike FAQ chunks no longer push out the returns policy", () => {
+    const vector = [c("faq", 1, 0.439), c("refund", 1, 0.379), c("faq", 2, 0.373), c("faq", 3, 0.371), c("returns", 1, 0.346)];
+    const lexical = [c("faq", 4, 0.38), c("faq", 5, 0.38), c("faq", 6, 0.38), c("refund", 1, 0.38), c("faq", 7, 0.38)];
+    const out = mergeK(vector, lexical, 6);
+    expect(out.map((x: any) => x.documentId)).toContain("returns");
+    // Three places of six for the FAQ first; the one place no other document can fill goes back to it.
+    expect(out.filter((x: any) => x.documentId === "faq")).toHaveLength(4);
+    expect(mergeK(vector, lexical, 5).map((x: any) => x.documentId)).toEqual(expect.arrayContaining(["returns", "refund"]));
+    expect(out).toHaveLength(6);
+  });
+  it("★ the model's own chunks are not counted against their document (Backend-Team review)", () => {
+    const model = (i: number, score: number) => ({ ...c("manual", i, score), modelHit: true });
+    const lexical = [model(1, 0.9), model(2, 0.85), c("manual", 3, 0.6), c("manual", 4, 0.55), c("other", 1, 0.5)];
+    const vector = [c("manual", 5, 0.5), c("other", 2, 0.45)];
+    const out = mergeK(vector, lexical, 6);
+    // Two model chunks, then the manual's own cap of 3 more, then the other document.
+    expect(out.filter((x: any) => x.documentId === "manual")).toHaveLength(5);
+    expect(out.filter((x: any) => x.documentId === "other")).toHaveLength(1);
+  });
+  it("chunks with no document named are never capped together", () => {
+    const bare = (i: number, score: number) => ({ chunkIndex: i, content: `x${i}`, score } as any);
+    const out = mergeK([bare(1, 0.6), bare(2, 0.55), bare(3, 0.5), bare(4, 0.45), c("faq", 1, 0.4)], [], 5);
+    expect(out).toHaveLength(5);
+    expect(out.map((x: any) => x.chunkIndex)).toEqual([1, 2, 3, 4, 1]);
+  });
+  it("one document alone keeps every place, and the order stays by rank", () => {
+    const vector = [c("faq", 1, 0.5), c("faq", 2, 0.45), c("faq", 3, 0.42), c("faq", 4, 0.41), c("faq", 5, 0.4)];
+    expect(mergeK(vector, [], 5).map((x: any) => x.chunkIndex)).toEqual([1, 2, 3, 4, 5]);
+  });
+});
