@@ -418,7 +418,9 @@
     "comment_text": "Comment text",
     "comment_from_username": "Commenter's username",
     "comment_postId": "Post ID",
-    "comment_postPermalink": "Post link"
+    "comment_postPermalink": "Post link",
+    "judge_publicText": "The proposed public reply",
+    "judge_dmText": "The proposed private message"
   },
   "inspector": {
     "notListed": "A choice no longer in the list",
@@ -681,7 +683,9 @@
         "zone": "Times in {zone}",
         "then": "What the rule does"
       }
-    }
+    },
+    "replyIn": "Where to reply",
+    "replyFallback": "If the AI writes nothing, send this"
   },
   "runLog": {
     "reading": "Reading…",

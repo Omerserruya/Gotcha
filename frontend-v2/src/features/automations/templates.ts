@@ -1,6 +1,7 @@
 import type { AutomationEdge, AutomationNode, TriggerType } from '@/api/contracts/automations';
 
 import { TRIGGER_NODE } from './graph';
+import { replyIncomplete } from './reply-target';
 
 /**
  * 09c's templates (Omer, 2026-10-07): each creates a real draft with its
@@ -339,7 +340,7 @@ export function needsFilling(node: AutomationNode): boolean {
     case 'send_message_template':
       return empty(d.templateId);
     case 'send_comment_reply':
-      return d.mode === 'ai' ? empty(d.agentId) : empty(d.text);
+      return replyIncomplete(d);
     default:
       return false;
   }

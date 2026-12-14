@@ -418,7 +418,9 @@
     "comment_text": "טקסט התגובה",
     "comment_from_username": "שם המשתמש של המגיב/ה",
     "comment_postId": "מזהה הפוסט",
-    "comment_postPermalink": "קישור לפוסט"
+    "comment_postPermalink": "קישור לפוסט",
+    "judge_publicText": "התגובה הציבורית שהוצעה",
+    "judge_dmText": "ההודעה הפרטית שהוצעה"
   },
   "inspector": {
     "notListed": "אפשרות שכבר לא ברשימה",
@@ -681,7 +683,9 @@
         "zone": "השעות לפי {zone}",
         "then": "מה הכלל עושה"
       }
-    }
+    },
+    "replyIn": "איפה לענות",
+    "replyFallback": "אם ה AI לא כותב כלום, לשלוח את זה"
   },
   "runLog": {
     "reading": "קוראים…",
