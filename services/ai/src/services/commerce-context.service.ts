@@ -277,6 +277,7 @@ function mapOrderDetail(order: any, currency: string, imageByProduct: Record<str
     const unit = num(li?.price) ?? 0;
     return {
       lineItemId: String(li?.id ?? ""),
+      productId: productIdOf(li),
       title: String(li?.title ?? li?.name ?? "Item"),
       ...(li?.variant_title ? { variantTitle: String(li.variant_title) } : {}),
       ...(li?.sku ? { sku: String(li.sku) } : {}),
@@ -355,6 +356,7 @@ function mapOrderCard(order: any, shopDomain: string, canWrite: boolean, locale:
     // Shopify order line items don't carry an image URL - enriched from the
     // product's featured image (batched get_product_images), null if unknown.
     imageUrl: (li?.product_id != null && imageByProduct[String(li.product_id)]) || null,
+    productId: productIdOf(li),
   }));
   const extraItemCount = Math.max(0, lineItems.reduce((n: number, li: any) => n + (Number(li?.quantity) || 1), 0) - (items[0]?.quantity ?? 0));
 
@@ -738,3 +740,11 @@ export const __testables = {
   buildCapabilities,
   money,
 };
+
+/** An order line's product id as the store's own string id (Woo product_id, Shopify's numeric product_id), or null. */
+export function productIdOf(li: any): string | null {
+  const v = li?.product_id;
+  if (v === null || v === undefined || v === "" || v === 0 || v === "0") return null;
+  const s = String(v).trim();
+  return s ? s.replace(/^gid:\/\/shopify\/Product\//, "") : null;
+}

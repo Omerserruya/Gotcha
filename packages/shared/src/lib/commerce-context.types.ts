@@ -30,6 +30,9 @@ export interface OrderItem {
   title: string;
   quantity: number;
   imageUrl: string | null; // best-effort; Shopify order line items omit product image
+  /** The store's own product id (Woo product_id, the parent of a variation; Shopify's numeric product id), as the
+   *  product index and GET /api/products/:id/bought-together take it. Null when the line has none (a deleted product). */
+  productId?: string | null;
 }
 
 /**
@@ -64,6 +67,8 @@ export interface OrderLineDetail {
    * three-item order with one faulty item is the wrong answer.
    */
   lineItemId: string;
+  /** The store's own product id, as on OrderItem.productId. */
+  productId?: string | null;
   title: string;
   variantTitle?: string;
   sku?: string;
