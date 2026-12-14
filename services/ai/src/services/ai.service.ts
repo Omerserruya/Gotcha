@@ -14,6 +14,7 @@ import { AsyncLocalStorage } from "async_hooks";
 import { trackAIUsage, assertAiAllowed, meterAiUnits, reportOperationalFailure, recordExpectedOutcome, ERROR_CODES } from "@chatcenter/shared";
 // Deep import: the pure layer, so a test that mocks the barrel still gets it.
 import { shapeChatRequest, withModelAdaptation } from "@chatcenter/shared/src/lib/model-caps";
+import { PLATFORM_DEFAULT_MODEL, PLATFORM_MICRO_MODEL, isRetiredModel, liveModelOr } from "@chatcenter/shared/src/lib/platform-models";
 import { toResponsesRequest, fromResponsesResponse, chatChunksFromResponsesStream } from "./openai-responses";
 import { logAudit } from "./audit.service";
 import { stablePrefixOf } from "./prompt-builder.service";
@@ -115,7 +116,7 @@ let openaiClient: OpenAI | null = null;
 // OPENAI_DEFAULT_MODEL (see index.ts). All call sites resolve the model via
 // getDefaultModel() rather than hardcoding a literal, so swapping models is a
 // one-env-var change.
-let defaultModel = "gpt-5-mini";
+let defaultModel: string = PLATFORM_DEFAULT_MODEL;
 let defaultEmbeddingModel = "text-embedding-3-small";
 
 export function initAIService(config: {
@@ -128,7 +129,11 @@ export function initAIService(config: {
     apiKey: config.apiKey,
     ...(config.baseURL ? { baseURL: config.baseURL } : {}),
   });
-  if (config.defaultModel) defaultModel = config.defaultModel;
+  if (config.defaultModel) {
+    // A retired id can only 404: take the platform default and say so once.
+    if (isRetiredModel(config.defaultModel)) console.warn(`[aiService] OPENAI_DEFAULT_MODEL=${config.defaultModel} is retired; using ${PLATFORM_DEFAULT_MODEL}`);
+    defaultModel = liveModelOr(config.defaultModel);
+  }
   if (config.defaultEmbeddingModel) defaultEmbeddingModel = config.defaultEmbeddingModel;
   console.log("[aiService] Initialized (model: %s, embedding: %s)", defaultModel, defaultEmbeddingModel);
 }
@@ -797,12 +802,12 @@ export function getDefaultModel(): string {
  * Micro-call tier (P1-7). The cheap, high-frequency helper calls that block
  * EVERY turn (knowledge_resolve, wizard_binding) don't need the flagship
  * reasoning model - they extract/classify from a bounded prompt. Route them to
- * a smaller/faster model (default gpt-5-nano) to cut per-turn latency and cost.
+ * a smaller/faster model (default PLATFORM_MICRO_MODEL; gpt-5-nano is retired) to cut per-turn latency and cost.
  * Override with OPENAI_MICRO_MODEL; falls back to the default model if unset so
  * the tier can be disabled by pointing it at the same model.
  */
 export function getMicroModel(): string {
-  return process.env.OPENAI_MICRO_MODEL || "gpt-5-nano";
+  return liveModelOr(process.env.OPENAI_MICRO_MODEL, PLATFORM_MICRO_MODEL);
 }
 
 export function getDefaultEmbeddingModel(): string {

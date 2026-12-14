@@ -10,13 +10,15 @@
  * instrumentation must never break business logic.
  */
 import { prisma } from "./prisma";
+import { PLATFORM_DEFAULT_MODEL } from "./platform-models";
 
 /**
  * OpenAI pricing per 1M tokens (USD). Keep this list small and in sync with
  * the models actually used by the platform. Lookup is exact-match first, then
  * longest-prefix (so dated ids like "gpt-5-mini-2025-08-07" price correctly).
  * Unknown models fall back to the platform default model's rates
- * (gpt-5-mini) so the cost stays meaningful rather than zero.
+ * (PLATFORM_DEFAULT_MODEL, gpt-6-luna) so the cost stays meaningful rather than zero.
+ * The retired gpt-5-mini/nano keep their own rows: usage recorded on them still prices as it was billed.
  *
  * `cachedPrompt` is the per-1M rate for prompt tokens served from OpenAI's
  * prefix cache (gpt-5 family: 90% off; older models billed at 50% of prompt
@@ -39,7 +41,7 @@ export const AI_MODEL_PRICING: Record<string, { prompt: number; completion: numb
   "text-embedding-3-small": { prompt: 0.02,  completion: 0     },
   "text-embedding-3-large": { prompt: 0.13,  completion: 0     },
 };
-const DEFAULT_PRICING = AI_MODEL_PRICING["gpt-5-mini"]!;
+const DEFAULT_PRICING = AI_MODEL_PRICING[PLATFORM_DEFAULT_MODEL]!;
 
 /** Exact match, else longest-prefix match ("gpt-5-mini-2025-08-07" → "gpt-5-mini"). */
 export function resolveModelPricing(model?: string | null): { prompt: number; completion: number; cachedPrompt?: number } {

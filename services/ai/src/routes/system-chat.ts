@@ -1,3 +1,4 @@
+import { liveModelOr } from "@chatcenter/shared/src/lib/platform-models";
 import { Router, Request, Response } from "express";
 import { prisma, authenticate, requireSystemAdmin } from "@chatcenter/shared";
 
@@ -29,7 +30,8 @@ import multer from "multer";
 import { withoutWideDashes } from "../lib/wide-dash";
 
 const router = Router();
-const CHAT_MODEL = process.env.OPENAI_DEFAULT_MODEL || getDefaultModel();
+// Read at import (maybe before initAIService): the env, unless empty or retired.
+const CHAT_MODEL = liveModelOr(process.env.OPENAI_DEFAULT_MODEL, getDefaultModel());
 
 const upload = multer({
   storage: multer.memoryStorage(),

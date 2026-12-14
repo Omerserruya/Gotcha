@@ -117,7 +117,7 @@ describe("cues and the router", () => {
     const r = await runV3Turn(say("היי"), d);
     expect(r.reply).toBe("היי, איך אפשר לעזור?");
     expect(d.generate).toHaveBeenCalledTimes(1);
-    expect((d.generate.mock.calls[0] as any)[0].model).toBe("gpt-5-nano");
+    expect((d.generate.mock.calls[0] as any)[0].model).toBe("gpt-6-luna"); // gpt-5-nano retired 2026-12-11
     expect(d.knowledge).not.toHaveBeenCalled();
     expect(d.adapter).not.toHaveBeenCalled();
     expect(r.trace).toMatchObject({ engine: "v3", router: "micro", taskType: "simple", outcome: "answered" });
