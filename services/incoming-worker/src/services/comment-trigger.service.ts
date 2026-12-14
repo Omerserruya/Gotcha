@@ -27,6 +27,7 @@ import {
   type ChannelCredentials,
 } from "@chatcenter/shared";
 import { generateOneShotReply } from "./ai-bot.service";
+import { decideComment } from "./comment-judge";
 import { hasButtonBranches } from "./button-branches";
 
 interface GraphNode {
@@ -614,6 +615,38 @@ async function runCommentFlow(args: WalkArgs): Promise<void> {
         const entry = args.run?.trace[args.run.trace.length - 1];
         if (entry && entry.nodeId === node.id) { entry.action = "handed_to_ai"; entry.detail = { aiAgentId }; }
         return;
+      }
+
+      case "ai_comment_judge": {
+        // "AI decides on the comment" (Instagram plan P4, Backend-Team agreed 12-14; comment-judge.ts decides, never
+        // throws). Watch mode (the default) and hide: logged as a proposal, nothing sent, nothing hidden. Live: a rule
+        // that moves the person to DM hands the conversation to the AI employee; otherwise the outcome's branch.
+        const d = await decideComment({
+          tenantId: args.tenantId, channelAccountId: args.send.channelAccountId, accountExternalId: args.send.channelAccountExternalId,
+          comment: args.comment, postCaption: commentPostCaption(args.nodes) || null, node,
+        });
+        const judge = { outcome: d.outcome, publicText: d.publicText ?? "", dmText: d.dmText ?? "" };
+        vars.judge = judge;
+        vars["judge.outcome"] = judge.outcome; vars["judge.publicText"] = judge.publicText; vars["judge.dmText"] = judge.dmText;
+        const entry = args.run?.trace[args.run.trace.length - 1];
+        if (entry && entry.nodeId === node.id) {
+          entry.action = d.proposedOnly ? "proposed" : "decided";
+          entry.detail = { branch: d.outcome, ...d };
+        }
+        if (d.proposedOnly) return;
+        if (d.aiAgentId) {
+          if (!args.send.recipientPsid) {
+            const first = (await generateOneShotReply(args.tenantId, d.aiAgentId, args.comment.text || "", {
+              feature: "comment_private_reply",
+              comment: { target: "dm", postCaption: storyOf(args).postCaption ?? undefined },
+            }) || "").trim();
+            if (!first || !(await sendOutbound(args.send, first))) { sendFailed(args); return; }
+          }
+          await handToAi(args, d.aiAgentId, vars, node.id);
+          return;
+        }
+        nextId = outgoing.find((e) => e.sourceHandle === d.outcome)?.target || null;
+        break;
       }
 
       case "end":

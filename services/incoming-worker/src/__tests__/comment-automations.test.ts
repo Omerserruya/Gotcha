@@ -100,8 +100,10 @@ vi.mock("@chatcenter/shared", () => ({
     message: table("message"),
     contact: table("contact"),
     flowCanvas: table("flowCanvas"),
+    instagramContent: table("instagramContent"),
     messageTemplate: { findFirst: async () => null },
   },
+  getInternalServiceKey: () => "internal-key",
   getOutboundAdapter: () => ({
     sendPrivateReply: async (_c: any, _a: any, commentId: string, body: string, buttons?: any[]) => {
       if (H.failPrivateReply) return null;
@@ -513,5 +515,93 @@ describe("★ prod shani-social (2026-12-01): a playbook comment flow, Buttons t
     // Another commenter is answered as usual.
     await processCommentTrigger(job({ commentId: "cm3", fromUserId: "ig-noa", fromUsername: "noa" }));
     expect(H.sent.map((s) => s.kind)).toEqual(["comment_reply", "private_template"]);
+  });
+});
+
+
+describe("★ AI decides on the comment (P4, 2026-12-14)", () => {
+  const judgeFlow = (data: any = {}, extraNodes: any[] = [], extraEdges: any[] = []) => ({
+    id: "f_judge", tenantId: T, isActive: true, triggerType: "comment_received", triggerConfig: {}, activatedAt: new Date(1000),
+    nodes: [trig, { id: "j", type: "ai_comment_judge", data }, ...extraNodes],
+    edges: [e("t", "j"), ...extraEdges],
+  });
+  const publicThenDm = [
+    { id: "pub", type: "send_comment_reply", data: { mode: "text", replyIn: "both", text: "{{judge.publicText}}", dmText: "{{judge.dmText}}" } },
+  ];
+  let calls: any[];
+  const judgeSays = (o: any) => vi.stubGlobal("fetch", vi.fn(async (url: string, init: any) => { calls.push({ url, headers: init.headers, body: JSON.parse(init.body) }); return { ok: true, json: async () => o } as any; }));
+  const steps = () => (H.db.automationRunStep ?? []).filter((x: any) => x.nodeId === "j");
+  beforeEach(() => { calls = []; H.db.flowCanvas = []; });
+
+  it("watch mode (the default): the decision is logged as a proposal, nothing is sent", async () => {
+    H.db.chatbotFlow = [judgeFlow({}, publicThenDm, [e("j", "pub", "public_dm")])];
+    judgeSays({ outcome: "public_dm", publicText: "שלחתי לך הודעה 💌", dmText: "היי! אשמח לעזור", reason: "price" });
+    await processCommentTrigger(job());
+    expect(H.sent).toEqual([]);
+    expect(calls[0].url).toMatch(/\/internal\/comment-judge$/);
+    expect(calls[0].headers).toMatchObject({ "X-Internal-Key": "internal-key", "x-tenant-id": T });
+    expect(calls[0].body).toMatchObject({ comment: "price please?", policy: { noPricesInPublic: true } });
+    expect(steps()).toHaveLength(1);
+    expect(steps()[0]).toMatchObject({ branch: "public_dm", output: { action: "proposed", decidedBy: "model", mode: "watch", publicText: "שלחתי לך הודעה 💌" } });
+  });
+
+  it("live: the outcome's branch runs, with the judge's texts as variables", async () => {
+    H.db.chatbotFlow = [judgeFlow({ mode: "live" }, publicThenDm, [e("j", "pub", "public_dm")])];
+    judgeSays({ outcome: "public_dm", publicText: "שלחתי לך הודעה 💌", dmText: "היי! אשמח לעזור", reason: "price" });
+    await processCommentTrigger(job());
+    expect(H.sent.map((x) => [x.kind, x.body])).toEqual([["comment_reply", "שלחתי לך הודעה 💌"], ["private_reply", "היי! אשמח לעזור"]]);
+    expect(steps()[0]).toMatchObject({ branch: "public_dm", output: { action: "decided", decidedBy: "model" } });
+  });
+
+  it("★ the same comment twice (a Meta retry): one judgement, one reply", async () => {
+    H.db.chatbotFlow = [judgeFlow({ mode: "live" }, publicThenDm, [e("j", "pub", "public_dm")])];
+    judgeSays({ outcome: "public_dm", publicText: "שלחתי לך הודעה", dmText: "היי", reason: "price" });
+    await processCommentTrigger(job());
+    await processCommentTrigger(job());
+    expect(calls).toHaveLength(1);
+    expect(steps()).toHaveLength(1);
+    expect(H.sent.filter((x) => x.kind === "comment_reply")).toHaveLength(1);
+  });
+
+  it("hide is only proposed, even live: nothing sent, nothing hidden", async () => {
+    H.db.chatbotFlow = [judgeFlow({ mode: "live" }, publicThenDm, [e("j", "pub", "hide")])];
+    judgeSays({ outcome: "hide", publicText: null, dmText: null, reason: "spam" });
+    await processCommentTrigger(job({ text: "check my profile for free followers" }));
+    expect(H.sent).toEqual([]);
+    expect(steps()[0]).toMatchObject({ branch: "hide", output: { action: "proposed", proposedOnly: true } });
+  });
+
+  it("a rule decides before the model: a complaint goes to a person, no model call", async () => {
+    H.db.chatbotFlow = [judgeFlow({ mode: "live", rules: [{ id: "r-complaint", when: { intents: ["complaint"] }, then: { action: "person" } }] })];
+    judgeSays({ outcome: "public", publicText: "x", dmText: null, reason: "x" });
+    await processCommentTrigger(job({ text: "ההזמנה שלי לא הגיעה כבר שבועיים" }));
+    expect(calls).toEqual([]);
+    expect(steps()[0]).toMatchObject({ branch: "person", output: { decidedBy: "rule", ruleId: "r-complaint" } });
+  });
+
+  it("a rule moves the person to DM: the AI employee writes the first DM and takes the conversation", async () => {
+    H.db.chatbotFlow = [judgeFlow({ mode: "live", aiAgentId: "agent1", rules: [{ id: "r-size", when: { intents: ["size"] }, then: { action: "dm_to_ai" } }] })];
+    judgeSays({ outcome: "public", publicText: "x", dmText: null, reason: "x" });
+    await processCommentTrigger(job({ text: "יש במידה 38?" }));
+    expect(calls).toEqual([]);
+    expect(generateOneShotReply).toHaveBeenCalled();
+    expect(H.sent.map((x) => [x.kind, x.body])).toEqual([["private_reply", "AI says hi"]]);
+    expect(H.db.conversation!.find((c: any) => c.customerExternalId === "psid-dana")).toMatchObject({ assignedAiAgentId: "agent1", handledBy: "ai_agent" });
+  });
+
+  it("the judge fails or times out: none, logged as an error, nothing sent", async () => {
+    H.db.chatbotFlow = [judgeFlow({ mode: "live" }, publicThenDm, [e("j", "pub", "none")])];
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("timeout"); }));
+    await processCommentTrigger(job());
+    expect(H.sent).toEqual([]);
+    expect(steps()[0]).toMatchObject({ branch: "none", output: { decidedBy: "error" } });
+  });
+
+  it("our own account's comment: none, no model call", async () => {
+    H.db.chatbotFlow = [judgeFlow({ mode: "live" })];
+    judgeSays({ outcome: "public", publicText: "x", dmText: null, reason: "x" });
+    await processCommentTrigger(job({ fromUserId: "ig-biz" }));
+    expect(calls).toEqual([]);
+    expect(steps()[0]).toMatchObject({ branch: "none", output: { decidedBy: "own_comment" } });
   });
 });
