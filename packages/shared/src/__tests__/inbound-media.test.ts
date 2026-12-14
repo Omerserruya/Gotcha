@@ -147,3 +147,50 @@ describe("Instagram inbound media", () => {
     });
   });
 });
+
+describe("every attachment of a Meta DM, not only the first (B0.2, 2026-12-14)", () => {
+  const igAll = (message: any) =>
+    instagramInboundAdapter.extractMessages({
+      object: "instagram",
+      entry: [{ messaging: [{ sender: { id: "igsid" }, timestamp: 1760000000000, message: { mid: "m1", ...message } }] }],
+    });
+  const mmAll = (message: any) =>
+    messengerInboundAdapter.extractMessages({
+      object: "page",
+      entry: [{ messaging: [{ sender: { id: "psid" }, timestamp: 1760000000000, message: { mid: "m1", ...message } }] }],
+    });
+
+  it("★ two photos sent together are two rows; the first keeps the mid, the second is mid#2", () => {
+    const rows = igAll({ attachments: [{ type: "image", payload: { url: "https://cdn/1.jpg" } }, { type: "image", payload: { url: "https://cdn/2.jpg" } }] });
+    expect(rows.map((r) => r.externalMessageId)).toEqual(["m1", "m1#2"]);
+    expect(rows.map((r) => r.content.mediaUrl)).toEqual(["https://cdn/1.jpg", "https://cdn/2.jpg"]);
+    expect(rows.every((r) => r.content.type === "image" && r.senderId === "igsid")).toBe(true);
+  });
+
+  it("a text with a photo keeps the text first, then the photo", () => {
+    const rows = igAll({ text: "do you have this in M?", attachments: [{ type: "image", payload: { url: "https://cdn/1.jpg" } }] });
+    expect(rows.map((r) => [r.externalMessageId, r.content.type])).toEqual([["m1", "text"], ["m1#2", "image"]]);
+    expect(rows[0].content.text).toBe("do you have this in M?");
+  });
+
+  it("a link preview riding on a text is not a second message", () => {
+    expect(mmAll({ text: "look https://x.co", attachments: [{ type: "fallback", payload: { url: "https://x.co" } }] })).toHaveLength(1);
+    expect(igAll({ text: "look", attachments: [{ type: "share", payload: { url: "https://x" } }] })).toHaveLength(1);
+  });
+
+  it("a voice note stays one audio row, typed audio (the inbox shows its transcript only for audio)", () => {
+    const rows = igAll({ attachments: [{ type: "audio", payload: { url: "https://cdn/a.mp4" } }] });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ externalMessageId: "m1", content: { type: "audio", voice: true } });
+  });
+
+  it("Messenger splits the same way", () => {
+    const rows = mmAll({ attachments: [{ type: "image", payload: { url: "https://cdn/1.jpg" } }, { type: "file", name: "a.pdf", payload: { url: "https://cdn/a.pdf" } }] });
+    expect(rows.map((r) => [r.externalMessageId, r.content.type])).toEqual([["m1", "image"], ["m1#2", "document"]]);
+  });
+
+  it("caps one message at 10 rows", () => {
+    const many = Array.from({ length: 14 }, (_, i) => ({ type: "image", payload: { url: `https://cdn/${i}.jpg` } }));
+    expect(igAll({ attachments: many })).toHaveLength(10);
+  });
+});

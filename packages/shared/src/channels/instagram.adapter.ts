@@ -10,6 +10,7 @@ import type {
 } from "./types";
 import { metaGraphBaseUrl } from "../lib/meta-graph-version";
 import { metaMessagingType, type OutboundSendOptions } from "./types";
+import { metaMessageContents, attachmentMessageId } from "./meta-attachments";
 
 const FB_API_URL = metaGraphBaseUrl(process.env.FACEBOOK_API_URL);
 // Unversioned: graph.instagram.com (Instagram Login) rejects version-prefixed paths.
@@ -60,15 +61,17 @@ export const instagramInboundAdapter: InboundAdapter = {
           : new Date(event.timestamp);
 
         if (event.message) {
-          messages.push({
-            externalMessageId: event.message.mid,
+          // One row per attachment (B0.2, 2026-12-14): see meta-attachments.ts.
+          const contents = metaMessageContents(event.message, extractInstagramContent, instagramAttachmentContent);
+          contents.forEach((content, i) => messages.push({
+            externalMessageId: attachmentMessageId(event.message.mid, i),
             channel: "INSTAGRAM",
             senderId,
             timestamp: ts,
-            content: extractInstagramContent(event.message),
+            content,
             // Meta's other channels put the quoted message on `reply_to.mid`.
             replyToExternalId: event.message.reply_to?.mid ? String(event.message.reply_to.mid) : undefined,
-          });
+          }));
         } else if (event.postback) {
           messages.push({
             externalMessageId: `ig_postback_${event.timestamp}_${senderId}`,
@@ -192,10 +195,16 @@ function extractInstagramContent(message: any): NormalizedInboundMessage["conten
     return { type: "text", text: message.text };
   }
 
-  // Attachments
-  if (message.attachments?.length) {
-    const attachment = message.attachments[0];
-    switch (attachment.type) {
+  // Attachments: the first one here; metaMessageContents reads every one through instagramAttachmentContent.
+  if (message.attachments?.length) return instagramAttachmentContent(message.attachments[0]);
+
+  return { type: "text", text: "[Unknown message]" };
+}
+
+/** One Instagram attachment as message content. */
+function instagramAttachmentContent(attachment: any): NormalizedInboundMessage["content"] {
+  {
+    switch (attachment?.type) {
       case "image":
         return { type: "image", mediaUrl: attachment.payload?.url, caption: "[Image]" };
       case "video":
@@ -223,11 +232,9 @@ function extractInstagramContent(message: any): NormalizedInboundMessage["conten
       case "story_mention":
         return { type: "text", text: "[Story mention]", storyMention: { url: attachment.payload?.url ?? null } };
       default:
-        return { type: "text", text: `[${attachment.type} attachment]` };
+        return { type: "text", text: `[${attachment?.type} attachment]` };
     }
   }
-
-  return { type: "text", text: "[Unknown message]" };
 }
 
 // ─── Outbound Adapter ────────────────────────────────────────
