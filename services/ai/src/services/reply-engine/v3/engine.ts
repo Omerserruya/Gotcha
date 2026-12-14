@@ -79,7 +79,7 @@ import { businessLanguage } from "../../business-language";
 import { webchatPromotionsFor } from "../../woo-chat-turn.service";
 import { loadConnection } from "../../connectors/integration-framework";
 import { prepareWebchatCommerceTurn } from "../../woo-chat-turn.service";
-import { prepareMessagingCardsTurn } from "../../messaging-cards-turn.service";
+import { prepareMessagingCardsTurn, messagingCardsEnabled } from "../../messaging-cards-turn.service";
 import { prepareShopifyTurn } from "../../shopify-chat-turn.service";
 import { storeHostsFor } from "../../commerce-measure/egress";
 
@@ -1679,7 +1679,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // Which store product is in her picture (Instagram plan P2, Backend-Team agreed 12-14): only when the turn has one (her
   // own image, or the saved picture of the story / post / reel she refers to); started now, in parallel with the image
   // reads; the reply waits for it at most VISUAL_MATCH_WAIT_MS, a late one is dropped. Fixed note, catalogue ids/titles.
-  const matchPic = !skipModel && visualMatchOn() ? pictureToMatch((picked as any[]).length ? (picked as any[]) : (history as any[]).filter((m) => m.direction === "INBOUND").slice(-1)) : null;
+  // Only for tenants with product cards on (Supervisor 12-14): the measured path (0 wrong-confident) had the photo
+  // descriptions, which the describe job makes only for them. Every other tenant keeps the shared-media note, no match.
+  const matchPic = !skipModel && visualMatchOn() && messagingCardsEnabled(input.tenantId) ? pictureToMatch((picked as any[]).length ? (picked as any[]) : (history as any[]).filter((m) => m.direction === "INBOUND").slice(-1)) : null;
   const matchStarted = Date.now();
   const matchP = matchPic ? matchTurnPicture(input.tenantId, matchPic, typeof incoming === "string" ? incoming : null, d.visual) : null;
   const gotImages: TurnImages = skipModel || !mediaRows.length ? { parts: [], attached: [], failed: [] } : await Promise.resolve((d.images ?? turnImages)(input.tenantId, mediaRows))
