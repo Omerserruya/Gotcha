@@ -3251,6 +3251,38 @@ describe("★ which store product is in her picture: a fixed note, only when the
       expect(ctxOf(d2)).not.toContain("found no close match for the picture");
     }
   });
+  // Not found, two drafts: a picture turn answered with a description only gets ONE round to ask (2026-12-14, st-not-1917).
+  const notFoundTurn = (replies: string[]) => {
+    H.stores = [];
+    const d = deps(replies.map((reply, i) => respond({ reply, claims: [] }, i ? `r${i + 1}` : undefined)), { knowledge: vi.fn(async () => ""), businessLanguage: async () => "he", images: vi.fn(async () => ({ parts: [part], attached: ["i1"], failed: [] })) as any, visual: { match: vi.fn(async () => ({ ...result("none", []), reason: "None of the candidates is the same product." })) } } as any);
+    H.history = [{ id: "i1", direction: "INBOUND", body: "", messageType: "image", mediaUrl: IMG, metadata: {}, createdAt: new Date() }];
+    return d;
+  };
+  it("★ not found, a reply that only describes the picture: ONE round, and the draft that asks goes (st-not-1917)", async () => {
+    const d = notFoundTurn(["בתמונה נראה סט שחור של טופ ספורט וטייץ.", "בתמונה נראה סט שחור של טופ ספורט וטייץ. איך קוראים לפריט, או שיש לך קישור אליו?"]);
+    const r = await runV3Turn({ ...IN, incomingMessage: "" }, d);
+    expect(d.generate).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify((d.generate.mock.calls[1] as any)[0].messages.at(-1))).toContain("ask her for the item's name or a link");
+    expect(r.reply).toBe("בתמונה נראה סט שחור של טופ ספורט וטייץ. איך קוראים לפריט, או שיש לך קישור אליו?");
+    expect((r.trace as any).pictureAskRound).toEqual({ ok: true });
+  });
+  it("not found, a reply that already asks: no round", async () => {
+    const d = notFoundTurn(["בתמונה נראה סט שחור. יש לך את שם הפריט או קישור?"]);
+    const r = await runV3Turn({ ...IN, incomingMessage: "" }, d);
+    expect(d.generate).toHaveBeenCalledTimes(1);
+    expect((r.trace as any).pictureAskRound).toBeUndefined();
+  });
+  it("the round's draft still asks nothing: the first reply stands, marked", async () => {
+    const d = notFoundTurn(["בתמונה נראה סט שחור של טופ ספורט.", "בתמונה נראה סט שחור של טופ ספורט עם כתפיות."]);
+    const r = await runV3Turn({ ...IN, incomingMessage: "" }, d);
+    expect(r.reply).toBe("בתמונה נראה סט שחור של טופ ספורט.");
+    expect((r.trace as any).pictureAskRound).toEqual({ ok: false });
+  });
+  it("a high match never gets the round", async () => {
+    const d = photoTurn({ match: vi.fn(async () => result("high", [["p7", "Linen midi dress"]])) }, "זו שמלת לינן מידי.");
+    const r = await runV3Turn({ ...IN, incomingMessage: "" }, d);
+    expect((r.trace as any).pictureAskRound).toBeUndefined();
+  });
   it("★ a late match: no product named, the late note, and the reply waits no longer than the cap", async () => {
     process.env.VISUAL_MATCH_WAIT_MS = "60";
     try {

@@ -58,7 +58,7 @@ import { prefetch, itemsOf, withVariations, variableProductId, compactProduct, F
 import { buildV3Prefix, buildV3MicroPrefix, prefixHash, renderTurnContext, renderOwnerFirst, ownerFirstOn, v3RespondTool, cardIdsOn, V3_PROMPT_VERSION } from "./prompt";
 import { turnImages, isImageRow, MAX_TURN_IMAGES, type TurnMediaRow, type TurnImages } from "./images";
 import type { MatchedProduct } from "./visual-note";
-import { pictureToMatch, matchTurnPicture, waitForMatch, visualNote, visualMatchOn, matchClock, PHOTO_FOLLOW_UP_ROWS, LATE_PICTURE_NOTE, type VisualDeps } from "./visual-note";
+import { pictureToMatch, matchTurnPicture, waitForMatch, visualNote, visualMatchOn, matchClock, PHOTO_FOLLOW_UP_ROWS, LATE_PICTURE_NOTE, NOT_FOUND_PICTURE_NOTE, type VisualDeps } from "./visual-note";
 import { continueOnWhatsapp, continueAvailability, readWhatsappContinue, websiteChatConfig, type ContinueResult } from "../../whatsapp-continue.service";
 import { orderVerifyGate, type OrderGate, type OrderGateDeps } from "./order-verify-gate";
 import { ORDER_VERIFY_LINES, readOrderVerification, startOrderVerification, confirmOrderCode, latestOrderChallengeFor, orderGranted } from "../../order-verification.service";
@@ -2831,6 +2831,26 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   }
   };
   decide();
+  // A picture the turn could not name (late or not found): its note asks for the item's name or a link. A reply that
+  // only describes the picture leaves her with nothing to answer (2026-12-14, test org st-not-1917: "בתמונה נראה סט שחור
+  // של טופ ספורט..." and no ask). ONE more round with the note's own ask stated; its draft is taken only when it checks
+  // out, asks, and hands nothing over. No new wording: the model writes the question.
+  const pictureAsks = pictureNote === LATE_PICTURE_NOTE || pictureNote === NOT_FOUND_PICTURE_NOTE;
+  if (pictureAsks && out && reply && !handoff && !skipModel && router === "main" && checkDraft && !input.signal?.aborted && !/[?？]/.test(reply)) {
+    messages.push({ role: "assistant", content: "", tool_calls: [{ id: respondId ?? "respond_1", type: "function", function: { name: "respond", arguments: JSON.stringify(out) } }] });
+    messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: "Your reply describes her picture but asks her nothing. As the note about her picture says, ask her for the item's name or a link to it, in one short question, in her language. Keep the rest of the reply as it was." });
+    const rp = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
+    const a = parseArgs(rp?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
+    const draft = a && typeof a.reply === "string" ? { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card } : null;
+    const cv = draft && /[?？]/.test(draft.reply) && !draft.handoff ? checkDraft(draft) : null;
+    (trace as any).pictureAskRound = { ok: !!cv?.ok };
+    if (draft && cv?.ok) {
+      out = { ...out, ...draft };
+      respondId = rp?.toolCalls?.[0]?.id ?? respondId;
+      trace.claims = { declared: draft.claims.length, verified: cv.verified, failed: 0, reasons: [] };
+      decide();
+    }
+  }
   // Resolve before handing over (Omer 2026-11-27: "hand over only when there is truly no option"). A hand-over that is
   // not one of the allowed reasons (the customer asked for a person, an action only a person can do, a binding fact
   // missing after looking, an owner rule, a damaged item, the business picking the fit) gets ONE more round: the model
