@@ -12,18 +12,19 @@
  * or a story's file was dropped after it ended. Never Instagram's CDN.
  */
 import { Router, Request, Response } from "express";
-import { prisma, authenticate, resolveTenant, requireActiveTenant, requireRole } from "@chatcenter/shared";
-import { contentPicture } from "../services/visual-match.service";
+import type { Prisma } from "@prisma/client";
+import { prisma, authenticate, resolveTenant, requireActiveTenant, requireRole, requireInternalKey } from "@chatcenter/shared";
+import { contentPicture, matchContent } from "../services/visual-match.service";
 
 const router = Router();
 router.use(authenticate, resolveTenant, requireActiveTenant());
 
-const KINDS = new Set(["story", "post", "reel"]);
-const MATCH_SELECT = { productRef: true, title: true, imageUrl: true, confidence: true, status: true, createdAt: true } as const;
+const KINDS = new Set(["story", "post", "reel", "mention"]);
+const MATCH_SELECT = { productRef: true, title: true, imageUrl: true, confidence: true, status: true, createdAt: true } satisfies Prisma.InstagramContentMatchSelect;
 const ITEM_SELECT = {
   id: true, mediaId: true, kind: true, mediaType: true, mediaUrl: true, thumbnailUrl: true, permalink: true, caption: true, publishedAt: true, expiresAt: true,
-  matches: { select: MATCH_SELECT, orderBy: [{ confidence: "asc" as const }, { createdAt: "asc" as const }] },
-} as const;
+  matches: { select: MATCH_SELECT, orderBy: [{ confidence: "asc" }, { createdAt: "asc" }] },
+} satisfies Prisma.InstagramContentSelect;
 
 export function itemView(row: any) {
   return {
@@ -49,7 +50,7 @@ router.get("/", async (req: Request, res: Response) => {
     const rows = await prisma.instagramContent.findMany({
       where: { tenantId, ...(kind ? { kind } : {}) },
       select: ITEM_SELECT,
-      orderBy: [{ publishedAt: { sort: "desc", nulls: "last" } }, { id: "desc" }],
+      orderBy: [{ fetchedAt: "desc" }, { id: "desc" }],
       take: limit + 1,
       ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
     });
@@ -66,13 +67,15 @@ router.post("/:id/matches/:productId", requireRole("OWNER", "ADMIN"), async (req
     const tenantId = req.tenantId!;
     const action = req.body?.action;
     if (action !== "confirm" && action !== "reject") return void res.status(400).json({ error: "action must be confirm or reject" });
-    const item = await prisma.instagramContent.findFirst({ where: { id: req.params.id, tenantId }, select: { id: true } });
+    const id = String(req.params.id);
+    const productId = String(req.params.productId);
+    const item = await prisma.instagramContent.findFirst({ where: { id, tenantId }, select: { id: true } });
     if (!item) return void res.status(404).json({ error: "not_found" });
-    const match = await prisma.instagramContentMatch.findFirst({ where: { tenantId, contentId: item.id, productRef: req.params.productId }, select: { id: true, status: true } });
+    const match = await prisma.instagramContentMatch.findFirst({ where: { tenantId, contentId: item.id, productRef: productId }, select: { id: true, status: true } });
     if (!match) return void res.status(404).json({ error: "match_not_found" });
     // Only a proposed match is decided, and only once (a second click or a race changes nothing).
     const done = await prisma.instagramContentMatch.updateMany({
-      where: { id: match.id, status: "proposed" },
+      where: { id: match.id, tenantId, status: "proposed" },
       data: { status: action === "confirm" ? "confirmed" : "rejected", decidedByUserId: req.user?.userId ?? null, decidedAt: new Date() },
     });
     if (!done.count) {
@@ -88,3 +91,18 @@ router.post("/:id/matches/:productId", requireRole("OWNER", "ADMIN"), async (req
 });
 
 export default router;
+
+/**
+ * Internal (incoming-worker, X-Internal-Key): match one newly saved item now, in the background of the DM's turn.
+ *   POST /api/internal/instagram-content/match { tenantId, contentId } -> 202 { accepted: true }
+ */
+export const internalRouter = Router();
+internalRouter.post("/match", requireInternalKey, (req: Request, res: Response) => {
+  const tenantId = typeof req.body?.tenantId === "string" ? req.body.tenantId : "";
+  const contentId = typeof req.body?.contentId === "string" ? req.body.contentId : "";
+  if (!tenantId || !contentId) return void res.status(400).json({ error: "tenantId and contentId are required" });
+  res.status(202).json({ accepted: true });
+  void matchContent(tenantId, contentId)
+    .then((r) => console.log(`[instagram-content] match tenant=${tenantId} content=${contentId} status=${r.status}${r.confidence ? ` confidence=${r.confidence}` : ""} proposals=${r.proposals}${r.reason ? ` reason=${String(r.reason).slice(0, 80)}` : ""}`))
+    .catch((err: any) => console.warn(`[instagram-content] match failed tenant=${tenantId} content=${contentId}: ${err?.message ?? err}`));
+});

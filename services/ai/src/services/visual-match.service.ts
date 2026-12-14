@@ -29,7 +29,7 @@ import { generateResponse, getDefaultModel } from "./ai.service";
 import { sniffImage, MAX_IMAGE_BYTES } from "./reply-engine/v3/images";
 
 export const VISUAL_AI_TYPE = "visual_match";
-export const MAX_CANDIDATES = 8;
+export const MAX_CANDIDATES = 10;
 export const MATCH_CACHE_S = 7 * 24 * 60 * 60;
 export const IMAGE_FETCH_MS = 6000;
 
@@ -187,22 +187,54 @@ export function rankCandidates(rows: Array<{ productId: string; storeKey: string
     const body = new Set(words(`${p.docText ?? ""} ${p.visualText ?? ""}`));
     let score = 0;
     for (const w of seen) { if (body.has(w) || title.has(w)) score += 1; }
-    for (const w of typeWords) { if (title.has(w) || words(p.visualText ?? "").slice(0, 4).includes(w)) score += 2; }
+    const ownType = new Set(words(p.visualText ?? "").slice(0, 4));
+    for (const w of typeWords) { if (title.has(w) || ownType.has(w)) score += 3; }
     for (const w of ctx) { if (title.has(w)) score += 3; }
     return { productId: p.productId, storeKey: p.storeKey, title: p.title, imageUrl: p.imageUrl ?? null, permalink: p.permalink ?? null, score };
   });
   return scored.filter((c) => c.score > 0 && c.imageUrl).sort((a, b) => b.score - a.score).slice(0, max);
 }
 
-const COMPARE_PROMPT = (n: number) => [
+const COMPARE_PROMPT = (n: number, words: { caption?: string | null; text?: string | null } = {}) => [
   `You match a customer's picture to a store's products. Image Q is the customer's picture. Images C1 to C${n} are product photos from the store, each with its title.`,
+  ...(words.text ? [`The customer wrote: "${String(words.text).replace(/\s+/g, " ").slice(0, 300)}"`] : []),
+  ...(words.caption ? [`The post or story's caption: "${String(words.caption).replace(/\s+/g, " ").slice(0, 300)}"`] : []),
   "Answer ONLY with JSON: { \"pick\": \"C<n>\" or null, \"confidence\": \"high\" | \"medium\" | \"none\", \"alternatives\": [\"C<n>\"], \"reason\": string }",
-  "- high: the item in Q is clearly the same product as one candidate (same type, colour, cut and the telling details). pick it.",
+  "- Ignore what was added on top of the picture: text, stickers, frames, a blurred background, a screenshot's bars.",
+  "- A picture often shows a whole outfit (a top and a bottom). When the customer's words or the caption name the item (\"the pants\", a product name), match that item. When they do not say which item and candidates match different items of the outfit, answer medium with those candidates.",
+  "- high: the item is clearly the same product as one candidate: same type, same colour, AND the telling details (neckline, straps, waistband, length, cut, texture, logo) are visible in both and agree. Same type and colour alone is not enough: that is medium.",
   "- medium: it is very likely one of two or three candidates and you cannot tell which; pick the likeliest and list the others in alternatives.",
-  "- none: none of the candidates is the same product (a similar style is not the same product). pick null.",
-  "- Never say high for a lookalike of another brand or a different colour. When unsure between high and medium, say medium.",
-  "- reason: one short English sentence.",
+  "- none: none of the candidates is the same product. A similar style, a different colour, or the same kind of item from another brand is not the same product.",
+  "- When unsure between high and medium, say medium. When unsure between medium and none, say none.",
+  "- reason: one short English sentence naming the detail you relied on.",
 ].join("\n");
+
+const COLOUR_FAMILIES: Array<[string, RegExp]> = [
+  ["black", /\b(black|charcoal|jet|onyx)\b/],
+  ["grey", /\b(gr[ae]y|charcoal|heather|silver|ash|stone)\b/],
+  ["white", /\b(white|ivory|cream|off-white|ecru|beige|oat)\b/],
+  ["brown", /\b(brown|taupe|mocha|chocolate|camel|tan|beige|coffee|truffle|toffee|cognac)\b/],
+  ["blue", /\b(blue|navy|denim|indigo|cobalt|azure|teal|turquoise|sky)\b/],
+  ["green", /\b(green|olive|sage|mint|khaki|emerald|forest)\b/],
+  ["red", /\b(red|burgundy|wine|maroon|chili|crimson|cherry)\b/],
+  ["pink", /\b(pink|blush|rose|fuchsia|magenta|peach|coral)\b/],
+  ["purple", /\b(purple|lilac|lavender|violet|plum|mauve)\b/],
+  ["yellow", /\b(yellow|mustard|lemon|gold)\b/],
+  ["orange", /\b(orange|rust|terracotta|peach|coral)\b/],
+];
+function colourFamilies(colours: string[]): Set<string> {
+  const out = new Set<string>();
+  for (const c of colours) for (const [f, re] of COLOUR_FAMILIES) if (re.test(String(c).toLowerCase())) out.add(f);
+  return out;
+}
+/** A confident match needs a colour in common with the customer's picture (when both sides name one we know). */
+export function coloursAgree(desc: VisualDesc | null, productColours: string[] | undefined): boolean {
+  const a = colourFamilies(desc?.colours ?? []);
+  const b = colourFamilies(productColours ?? []);
+  if (!a.size || !b.size) return true;
+  for (const f of a) if (b.has(f)) return true;
+  return false;
+}
 
 /** Which store product is in this picture. */
 export async function matchProductFromImage(
@@ -229,12 +261,13 @@ export async function matchProductFromImage(
     if (desc && /^none\b/i.test(desc.type)) return none("no_item_in_picture", desc);
     const rows: any[] = await db.productIndex.findMany({
       where: { tenantId, imageUrl: { not: null } },
-      select: { productId: true, storeKey: true, title: true, docText: true, visualText: true, imageUrl: true, permalink: true },
+      select: { productId: true, storeKey: true, title: true, docText: true, visualText: true, visualDesc: true, imageUrl: true, permalink: true },
       take: 5000,
     });
+    const rowsColours = new Map<string, string[] | undefined>(rows.map((p) => [p.productId, Array.isArray(p.visualDesc?.colours) ? p.visualDesc.colours : undefined]));
     const cands = rankCandidates(rows, desc, `${context.caption ?? ""} ${context.text ?? ""}`);
     if (!cands.length) return none("no_candidates", desc);
-    const parts: any[] = [{ type: "text", text: COMPARE_PROMPT(cands.length) }, { type: "text", text: "Image Q (the customer's picture):" }, q];
+    const parts: any[] = [{ type: "text", text: COMPARE_PROMPT(cands.length, context) }, { type: "text", text: "Image Q (the customer's picture):" }, q];
     const shown: Candidate[] = [];
     for (const c of cands) {
       const p = imagePart(await fetchImage(String(c.imageUrl)).catch(() => null), "low");
@@ -243,23 +276,39 @@ export async function matchProductFromImage(
       parts.push({ type: "text", text: `Image C${shown.length}: ${c.title.slice(0, 120)}` }, p);
     }
     if (!shown.length) return none("candidate_images_unreadable", desc, cands.length);
-    if (shown.length !== cands.length) parts[0] = { type: "text", text: COMPARE_PROMPT(shown.length) };
+    if (shown.length !== cands.length) parts[0] = { type: "text", text: COMPARE_PROMPT(shown.length, context) };
+    // Two opinions in parallel, the candidates in opposite orders (a pick that follows the order is not trusted).
     const call = deps.model ?? defaultModelCall;
-    const t0 = Date.now();
-    const out = await call({ tenantId, model: deps.modelName ?? visualModel(), maxTokens: 300, messages: [{ role: "user", content: parts }] });
-    usage.calls++; usage.inputTokens += out.inputTokens; usage.outputTokens += out.outputTokens; usage.ms += Date.now() - t0;
-    let ans: any = null;
-    try { ans = JSON.parse(out.content); } catch { /* none below */ }
-    const at = (label: unknown) => { const m = /^C(\d{1,2})$/.exec(String(label ?? "").trim()); const i = m ? Number(m[1]) - 1 : -1; return i >= 0 && i < shown.length ? shown[i] : null; };
-    const pick = at(ans?.pick);
-    const reason = typeof ans?.reason === "string" ? ans.reason.slice(0, 200) : "";
-    let result: MatchResult;
+    const reversed = [...shown].reverse();
+    const partsB: any[] = [parts[0], parts[1], parts[2]];
+    reversed.forEach((c, i) => {
+      const at = 3 + shown.indexOf(c) * 2;
+      partsB.push({ type: "text", text: `Image C${i + 1}: ${c.title.slice(0, 120)}` }, parts[at + 1]);
+    });
+    const ask = async (content: any[], order: Candidate[]) => {
+      const t0 = Date.now();
+      const out = await call({ tenantId, model: deps.modelName ?? visualModel(), maxTokens: 300, messages: [{ role: "user", content }] });
+      usage.calls++; usage.inputTokens += out.inputTokens; usage.outputTokens += out.outputTokens; usage.ms += Date.now() - t0;
+      let ans: any = null;
+      try { ans = JSON.parse(out.content); } catch { /* an opinion of none */ }
+      const at = (l: unknown) => { const m = /^C(\d{1,2})$/.exec(String(l ?? "").trim()); const i = m ? Number(m[1]) - 1 : -1; return i >= 0 && i < order.length ? order[i] : null; };
+      const pick = at(ans?.pick);
+      const conf: "high" | "medium" | "none" = pick && (ans?.confidence === "high" || ans?.confidence === "medium") ? ans.confidence : "none";
+      const alts = (Array.isArray(ans?.alternatives) ? ans.alternatives : []).map(at).filter((c: Candidate | null): c is Candidate => !!c && c !== pick);
+      return { pick: conf === "none" ? null : pick, conf, alts, reason: typeof ans?.reason === "string" ? ans.reason.slice(0, 200) : "" };
+    };
+    const [a, b] = await Promise.all([ask(parts, shown), ask(partsB, reversed)]);
     const candidateIds = shown.map((c) => c.productId);
-    if (ans?.confidence === "high" && pick) result = { confidence: "high", products: [pick], reason, described: desc, candidates: shown.length, candidateIds, usage };
-    else if ((ans?.confidence === "medium" || ans?.confidence === "high") && pick) {
-      const alts = (Array.isArray(ans?.alternatives) ? ans.alternatives : []).map(at).filter((c: Candidate | null): c is Candidate => !!c && c.productId !== pick.productId);
-      result = { confidence: "medium", products: [pick, ...alts].slice(0, 3), reason, described: desc, candidates: shown.length, candidateIds, usage };
-    } else result = { ...none(reason || "model_none", desc, shown.length), candidateIds };
+    let result: MatchResult;
+    const reason = a.reason || b.reason;
+    const desc0 = desc;
+    if (a.conf === "high" && b.conf === "high" && a.pick === b.pick && coloursAgree(desc0, rowsColours.get(a.pick!.productId))) {
+      result = { confidence: "high", products: [a.pick!], reason, described: desc0, candidates: shown.length, candidateIds, usage };
+    } else if (a.pick || b.pick) {
+      const list: Candidate[] = [];
+      for (const c of [a.pick, b.pick, ...a.alts, ...b.alts]) if (c && !list.includes(c)) list.push(c);
+      result = { confidence: "medium", products: list.slice(0, 3), reason: a.pick && b.pick && a.pick !== b.pick ? `opinions differ: ${reason}` : reason, described: desc0, candidates: shown.length, candidateIds, usage };
+    } else result = { ...none(reason || "model_none", desc0, shown.length), candidateIds };
     if (cacheKey) await r.set(cacheKey, JSON.stringify({ ...result, usage: { calls: 0, inputTokens: 0, outputTokens: 0, ms: 0 } }), "EX", MATCH_CACHE_S).catch(() => undefined);
     return result;
   } catch (err: any) {
@@ -267,47 +316,39 @@ export async function matchProductFromImage(
   }
 }
 
-// ── The brand's own Instagram content matched to products (P2, F2.1) ─────────
+// ── Content customers engaged with, matched to products (P2, F2.1; Omer: on demand) ─────
 //
-// incoming-worker indexes the brand's stories, posts and reels (instagram_content: our uploads links, the caption);
-// here each one is matched once to the store's products and the proposals stored (instagram_content_matches, status
-// "proposed"), for the owner to confirm or reject. A decided match is never overwritten. At most CONTENT_MATCH_PER_TICK
-// a tenant an hour; the match result is cached per media id, so a row seen again costs no model call.
+// incoming-worker saves the story, post or reel a DM refers to (instagram_content, our uploads link, the caption) and
+// asks for its match here, once per new item. The proposals are stored (instagram_content_matches, status "proposed")
+// for the owner to confirm or reject; a decided match is never overwritten. The result is cached per media id.
 
-export const CONTENT_MATCH_PER_TICK = 20;
-export const CONTENT_MATCH_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
-
-/** The picture of an indexed item: a video's cover, else the media itself (a carousel's first image). */
+/** The picture of an item: a video's cover, else the media itself. */
 export function contentPicture(row: { mediaType?: string | null; mediaUrl?: string | null; thumbnailUrl?: string | null }): string | null {
   return row.mediaType === "video" ? row.thumbnailUrl ?? null : row.mediaUrl ?? row.thumbnailUrl ?? null;
 }
 
-export async function matchNewContent(tenantId: string, deps: VisualDeps = {}): Promise<{ matched: number; proposals: number; none: number }> {
+export async function matchContent(tenantId: string, contentId: string, deps: VisualDeps = {}): Promise<{ status: "matched" | "none" | "skipped"; confidence?: string; proposals: number; reason?: string }> {
   const db = deps.db ?? prisma;
-  const since = new Date((deps.now ?? Date.now)() - CONTENT_MATCH_MAX_AGE_MS);
-  const rows: any[] = await db.instagramContent.findMany({
-    where: { tenantId, fetchedAt: { gte: since }, matches: { none: {} }, OR: [{ mediaUrl: { not: null } }, { thumbnailUrl: { not: null } }] },
-    select: { id: true, mediaId: true, mediaType: true, mediaUrl: true, thumbnailUrl: true, caption: true },
-    orderBy: { fetchedAt: "desc" },
-    take: CONTENT_MATCH_PER_TICK,
+  const row: any = await db.instagramContent.findFirst({
+    where: { id: contentId, tenantId },
+    select: { id: true, mediaId: true, mediaType: true, mediaUrl: true, thumbnailUrl: true, caption: true, _count: { select: { matches: true } } },
   });
-  const out = { matched: 0, proposals: 0, none: 0 };
-  for (const row of rows) {
-    const url = contentPicture(row);
-    if (!url) continue;
-    const r = await matchProductFromImage(tenantId, { url, cacheKey: `ig:${row.mediaId}` }, { caption: row.caption }, deps);
-    out.matched++;
-    if (r.confidence === "none") { out.none++; continue; }
-    for (const p of r.products) {
-      await db.instagramContentMatch.upsert({
-        where: { contentId_productSource_productRef: { contentId: row.id, productSource: p.storeKey, productRef: p.productId } },
-        create: { tenantId, contentId: row.id, productSource: p.storeKey, productRef: p.productId, title: p.title.slice(0, 300), imageUrl: p.imageUrl, confidence: r.confidence, status: "proposed" },
-        update: {},
-      });
-      out.proposals++;
-    }
+  if (!row) return { status: "skipped", proposals: 0, reason: "not_found" };
+  if (row._count?.matches) return { status: "skipped", proposals: 0, reason: "already_matched" };
+  const url = contentPicture(row);
+  if (!url) return { status: "skipped", proposals: 0, reason: "no_picture" };
+  const r = await matchProductFromImage(tenantId, { url, cacheKey: `ig:${row.mediaId}` }, { caption: row.caption }, deps);
+  if (r.confidence === "none") return { status: "none", proposals: 0, reason: r.reason };
+  let proposals = 0;
+  for (const p of r.products) {
+    await db.instagramContentMatch.upsert({
+      where: { contentId_productSource_productRef: { contentId: row.id, productSource: p.storeKey, productRef: p.productId }, tenantId },
+      create: { tenantId, contentId: row.id, productSource: p.storeKey, productRef: p.productId, title: p.title.slice(0, 300), imageUrl: p.imageUrl, confidence: r.confidence, status: "proposed" },
+      update: {},
+    });
+    proposals++;
   }
-  return out;
+  return { status: "matched", confidence: r.confidence, proposals };
 }
 
 // ── The catalogue's photos described, hourly (P2) ─────────────────────────────
@@ -337,9 +378,8 @@ export async function runDescribeTick(deps: VisualDeps = {}): Promise<void> {
   });
   for (const { tenantId } of withPhotos) {
     const r = await describeCatalog(tenantId, deps).catch((err: any) => { console.warn(`[visual-describe] tenant=${tenantId} failed: ${err?.message ?? err}`); return null; });
-    const m = await matchNewContent(tenantId, deps).catch((err: any) => { console.warn(`[visual-describe] tenant=${tenantId} content match failed: ${err?.message ?? err}`); return null; });
-    if ((r && (r.described || r.failed || r.capped)) || m?.matched) {
-      console.log(`[visual-describe] tenant=${tenantId} described=${r?.described ?? 0} failed=${r?.failed ?? 0}${r?.capped ? " capped" : ""} tokens_in=${r?.usage.inputTokens ?? 0} tokens_out=${r?.usage.outputTokens ?? 0} content_matched=${m?.matched ?? 0} proposals=${m?.proposals ?? 0}`);
+    if (r && (r.described || r.failed || r.capped)) {
+      console.log(`[visual-describe] tenant=${tenantId} described=${r.described} failed=${r.failed}${r.capped ? " capped" : ""} tokens_in=${r.usage.inputTokens} tokens_out=${r.usage.outputTokens}`);
     }
   }
 }

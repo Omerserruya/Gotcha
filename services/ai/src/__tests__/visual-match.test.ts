@@ -17,22 +17,35 @@ const products = [
 ];
 const db = { productIndex: { findMany: vi.fn(async () => products), update: vi.fn(async () => ({})) } };
 function redis() { const m = new Map<string, string>(); return { m, get: async (k: string) => m.get(k) ?? null, set: async (k: string, v: string) => { m.set(k, v); return "OK"; } }; }
-const modelAnswering = (compare: object) => vi.fn(async ({ messages }: any) => {
-  const isCompare = messages[0].content.some((p: any) => typeof p.text === "string" && p.text.startsWith("Image C1"));
-  return { content: isCompare ? JSON.stringify(compare) : desc("dress (שמלה)", ["black (שחור)"], ["midi"]), inputTokens: 1000, outputTokens: 100 };
-});
+/** A model that answers by product (the label each product has in THIS call's order), as both opinions would. */
+const modelAnswering = (compare: { pick: string | null; confidence: string; alternatives?: string[]; reason?: string }, second?: typeof compare) => {
+  let n = 0;
+  return vi.fn(async ({ messages }: any) => {
+    const content = messages[0].content;
+    const isCompare = content.some((p: any) => typeof p.text === "string" && p.text.startsWith("Image C1"));
+    if (!isCompare) return { content: desc("dress (שמלה)", ["black (שחור)"], ["midi"]), inputTokens: 1000, outputTokens: 100 };
+    const ans = second && n++ % 2 === 1 ? second : compare;
+    const titles = Object.fromEntries(products.map((p) => [p.productId, p.title]));
+    const labelOf = (pid: string | null) => {
+      if (!pid) return null;
+      const hit = content.find((p: any) => typeof p.text === "string" && /^Image C\d+:/.test(p.text) && p.text.endsWith(titles[pid] ?? "§"));
+      return hit ? hit.text.match(/^Image (C\d+):/)[1] : pid; // an unknown id stays as given (an invalid label)
+    };
+    return { content: JSON.stringify({ ...ans, pick: labelOf(ans.pick), alternatives: (ans.alternatives ?? []).map(labelOf) }), inputTokens: 1000, outputTokens: 100 };
+  });
+};
 
 describe("matchProductFromImage", () => {
   it("★ high names one product; usage counted over both calls", async () => {
-    const model = modelAnswering({ pick: "C1", confidence: "high", alternatives: [], reason: "same dress" });
+    const model = modelAnswering({ pick: "p1", confidence: "high", alternatives: [], reason: "same dress" });
     const r = await matchProductFromImage("T1", { bytes: PNG }, {}, { model, fetchImage, db, redis: redis() });
     expect(r.confidence).toBe("high");
     expect(r.products.map((p) => p.productId)).toEqual(["p1"]);
-    expect(r.usage).toMatchObject({ calls: 2, inputTokens: 2000, outputTokens: 200 });
+    expect(r.usage).toMatchObject({ calls: 3, inputTokens: 3000, outputTokens: 300 });
   });
 
   it("★ medium gives two or three to ask \"this one?\"; a label outside the candidates is dropped", async () => {
-    const model = modelAnswering({ pick: "C1", confidence: "medium", alternatives: ["C2", "C9"], reason: "black or white" });
+    const model = modelAnswering({ pick: "p1", confidence: "medium", alternatives: ["p2", "C9"], reason: "black or white" });
     const r = await matchProductFromImage("T1", { bytes: PNG }, {}, { model, fetchImage, db, redis: redis() });
     expect(r.confidence).toBe("medium");
     expect(r.products.map((p) => p.productId)).toEqual(["p1", "p2"]);
@@ -59,11 +72,27 @@ describe("matchProductFromImage", () => {
 
   it("the same media is answered from the cache, no model call", async () => {
     const r1 = redis();
-    const model = modelAnswering({ pick: "C1", confidence: "high", alternatives: [] });
+    const model = modelAnswering({ pick: "p1", confidence: "high", alternatives: [] });
     await matchProductFromImage("T1", { bytes: PNG, cacheKey: "ig:123" }, {}, { model, fetchImage, db, redis: r1 });
     const again = await matchProductFromImage("T1", { bytes: PNG, cacheKey: "ig:123" }, {}, { model, fetchImage, db, redis: r1 });
     expect(again).toMatchObject({ cached: true, confidence: "high" });
-    expect(model).toHaveBeenCalledTimes(2);
+    expect(model).toHaveBeenCalledTimes(3);
+  });
+
+  it("★ two opinions: high on different products is medium with both; high against none is medium", async () => {
+    const split = await matchProductFromImage("T1", { bytes: PNG }, {}, { model: modelAnswering({ pick: "p1", confidence: "high" }, { pick: "p2", confidence: "high" }), fetchImage, db, redis: redis() });
+    expect(split.confidence).toBe("medium");
+    expect(split.products.map((p) => p.productId).sort()).toEqual(["p1", "p2"]);
+    const half = await matchProductFromImage("T1", { bytes: PNG }, {}, { model: modelAnswering({ pick: "p1", confidence: "high" }, { pick: null, confidence: "none" }), fetchImage, db, redis: redis() });
+    expect(half).toMatchObject({ confidence: "medium" });
+  });
+
+  it("★ a colour the customer's picture does not have is never high", async () => {
+    const rows = products.map((p) => ({ ...p, visualDesc: { colours: p.productId === "p2" ? ["white (לבן)"] : ["black (שחור)"] } }));
+    const dbc = { productIndex: { findMany: vi.fn(async () => rows) } };
+    const r = await matchProductFromImage("T1", { bytes: PNG }, {}, { model: modelAnswering({ pick: "p2", confidence: "high" }), fetchImage, db: dbc, redis: redis() });
+    expect(r.confidence).toBe("medium");
+    expect(r.products[0].productId).toBe("p2");
   });
 });
 
@@ -111,5 +140,30 @@ describe("runDescribeTick", () => {
     expect((findMany.mock.calls[0] as any)[0].where).toMatchObject({ tenantId: { in: ["T1", "T2"] }, channel: { in: ["INSTAGRAM", "MESSENGER", "WHATSAPP"] }, connectionStatus: "CONNECTED" });
     expect(rowsFor).toHaveBeenCalledTimes(1);
     expect((rowsFor.mock.calls[0] as any)[0].where.tenantId).toBe("T1");
+  });
+});
+
+describe("matchContent (on demand, F2.1)", () => {
+  const contentDb = (row: any) => ({
+    ...db,
+    instagramContent: { findFirst: vi.fn(async () => row) },
+    instagramContentMatch: { upsert: vi.fn(async () => ({})) },
+  });
+  it("★ a new item: proposals stored with the tenant, never overwriting a decision", async () => {
+    const { matchContent } = await import("../services/visual-match.service");
+    const d = contentDb({ id: "c1", mediaId: "m1", mediaType: "image", mediaUrl: "/api/uploads/x.jpg", caption: "black linen dress", _count: { matches: 0 } });
+    const r = await matchContent("T1", "c1", { db: d, model: modelAnswering({ pick: "p1", confidence: "high" }), fetchImage, redis: redis() });
+    expect(r).toMatchObject({ status: "matched", confidence: "high", proposals: 1 });
+    const arg = (d.instagramContentMatch.upsert.mock.calls[0] as any)[0];
+    expect(arg.where.tenantId).toBe("T1");
+    expect(arg.create).toMatchObject({ tenantId: "T1", contentId: "c1", productRef: "p1", status: "proposed", confidence: "high" });
+    expect(arg.update).toEqual({});
+  });
+  it("an item already matched, or with no picture, costs no model call", async () => {
+    const { matchContent } = await import("../services/visual-match.service");
+    const model = vi.fn();
+    expect(await matchContent("T1", "c1", { db: contentDb({ id: "c1", mediaId: "m1", mediaUrl: "/api/uploads/x.jpg", _count: { matches: 2 } }), model, fetchImage, redis: redis() })).toMatchObject({ status: "skipped", reason: "already_matched" });
+    expect(await matchContent("T1", "c1", { db: contentDb({ id: "c1", mediaId: "m1", mediaType: "video", mediaUrl: "/api/uploads/v.mp4", thumbnailUrl: null, _count: { matches: 0 } }), model, fetchImage, redis: redis() })).toMatchObject({ status: "skipped", reason: "no_picture" });
+    expect(model).not.toHaveBeenCalled();
   });
 });

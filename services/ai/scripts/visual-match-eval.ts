@@ -97,7 +97,7 @@ async function main() {
       ? (r.confidence === "high" ? (ids[0] === c.expect ? "high_right" : "wrong_confident") : r.confidence === "medium" ? (ids.includes(c.expect) ? "medium_with" : "medium_without") : "none")
       : (r.confidence === "high" ? "wrong_confident" : r.confidence === "medium" ? "medium" : "correct_none");
     const ownCalls = calls.slice(before);
-    results.push({ id: c.id, kind: c.kind, expect: c.expect, confidence: r.confidence, products: ids, top1: inCat && ids[0] === c.expect, verdict, reason: r.reason, candidates: r.candidates, candidateHasTarget: inCat ? (r.candidateIds ?? []).includes(c.expect) : null, ms, tokensIn: ownCalls.reduce((a, x) => a + x.inputTokens, 0), tokensOut: ownCalls.reduce((a, x) => a + x.outputTokens, 0) });
+    results.push({ id: c.id, kind: c.kind, expect: c.expect, confidence: r.confidence, products: ids, top1: inCat && ids[0] === c.expect, verdict, reason: r.reason, described: r.described, candidateIds: r.candidateIds ?? [], candidates: r.candidates, candidateHasTarget: inCat ? (r.candidateIds ?? []).includes(c.expect) : null, ms, tokensIn: ownCalls.reduce((a, x) => a + x.inputTokens, 0), tokensOut: ownCalls.reduce((a, x) => a + x.outputTokens, 0) });
     console.log(`${c.id.padEnd(22)} ${r.confidence.padEnd(6)} ${verdict.padEnd(16)} ${ids.join(",").padEnd(16)} ${ms}ms  ${inCat ? ((r.candidateIds ?? []).includes(c.expect) ? "cand:yes " : "cand:NO ") : ""}${r.reason.slice(0, 70)}`);
   }
 
