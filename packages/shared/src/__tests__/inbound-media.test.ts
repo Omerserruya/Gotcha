@@ -129,13 +129,13 @@ describe("Instagram inbound media", () => {
   });
 
   it("★ a shared reel carries its caption, inside the placeholder (prod One Of A Kind: \"[ig_reel attachment]\", asked about twice)", () => {
-    expect(ig({ type: "ig_reel", payload: { reel_video_id: "r1", title: "שמלת  ערב [חדשה] \"ורודה\"", url: "https://cdn/r.mp4" } })).toEqual({ type: "text", text: '[Shared reel: "שמלת ערב חדשה ורודה"]' });
-    expect(ig({ type: "ig_reel", payload: { reel_video_id: "r1" } })).toEqual({ type: "text", text: "[Shared reel]" });
-    expect(ig({ type: "share", payload: { url: "https://x" } })).toEqual({ type: "text", text: "[Shared post]" });
+    expect(ig({ type: "ig_reel", payload: { reel_video_id: "r1", title: "שמלת  ערב [חדשה] \"ורודה\"", url: "https://cdn/r.mp4" } })).toMatchObject({ type: "text", text: '[Shared reel: "שמלת ערב חדשה ורודה"]' });
+    expect(ig({ type: "ig_reel", payload: { reel_video_id: "r1" } })).toMatchObject({ type: "text", text: "[Shared reel]" });
+    expect(ig({ type: "share", payload: { url: "https://x" } })).toMatchObject({ type: "text", text: "[Shared post]" });
   });
 
   it("keeps a story mention's link (it used to be dropped, leaving only \"[Story mention]\")", () => {
-    expect(ig({ type: "story_mention", payload: { url: "https://lookaside.fbsbx.com/story/1" } })).toEqual({
+    expect(ig({ type: "story_mention", payload: { url: "https://lookaside.fbsbx.com/story/1" } })).toMatchObject({
       type: "text", text: "[Story mention]", storyMention: { url: "https://lookaside.fbsbx.com/story/1" },
     });
     expect(ig({ type: "story_mention", payload: {} })).toMatchObject({ storyMention: { url: null } });
@@ -192,5 +192,44 @@ describe("every attachment of a Meta DM, not only the first (B0.2, 2026-12-14)",
   it("caps one message at 10 rows", () => {
     const many = Array.from({ length: 14 }, (_, i) => ({ type: "image", payload: { url: `https://cdn/${i}.jpg` } }));
     expect(igAll({ attachments: many })).toHaveLength(10);
+  });
+});
+
+describe("what an Instagram DM refers to (igContext, B1.1, 2026-12-14)", () => {
+  const ig = (message: any) =>
+    instagramInboundAdapter.extractMessages({
+      object: "instagram",
+      entry: [{ messaging: [{ sender: { id: "igsid" }, timestamp: 1760000000000, message: { mid: "m1", ...message } }] }],
+    });
+
+  it("★ a reply to the brand's story carries the story's id and link", () => {
+    const [row] = ig({ text: "יש את זה בשחור?", reply_to: { story: { id: "st1", url: "https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=st1" } } });
+    expect(row.content).toEqual({ type: "text", text: "יש את זה בשחור?", igContext: { kind: "story_reply", mediaId: "st1", url: "https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=st1" } });
+  });
+
+  it("a quoted DM (reply_to.mid) is not a story reply", () => {
+    const [row] = ig({ text: "כן", reply_to: { mid: "m0" } });
+    expect(row.content.igContext).toBeUndefined();
+    expect(row.replyToExternalId).toBe("m0");
+  });
+
+  it("a shared post: its link, and its caption inside the placeholder", () => {
+    const [row] = ig({ attachments: [{ type: "share", payload: { url: "https://lookaside.fbsbx.com/p/1", title: "קולקציה  [חדשה]" } }] });
+    expect(row.content).toEqual({ type: "text", text: '[Shared post: "קולקציה חדשה"]', igContext: { kind: "post_share", url: "https://lookaside.fbsbx.com/p/1", caption: "קולקציה חדשה" } });
+  });
+
+  it("a shared reel: its video id, link and caption", () => {
+    const [row] = ig({ attachments: [{ type: "ig_reel", payload: { reel_video_id: "r1", title: "שמלה", url: "https://scontent.cdninstagram.com/r.mp4" } }] });
+    expect(row.content.igContext).toEqual({ kind: "reel_share", mediaId: "r1", url: "https://scontent.cdninstagram.com/r.mp4", caption: "שמלה" });
+  });
+
+  it("a story mention keeps storyMention for the automations, and gets igContext", () => {
+    const [row] = ig({ attachments: [{ type: "story_mention", payload: { url: "https://lookaside.fbsbx.com/story/1" } }] });
+    expect(row.content).toMatchObject({ storyMention: { url: "https://lookaside.fbsbx.com/story/1" }, igContext: { kind: "story_mention", url: "https://lookaside.fbsbx.com/story/1" } });
+  });
+
+  it("a link that is not https is not kept", () => {
+    const [row] = ig({ attachments: [{ type: "share", payload: { url: "javascript:alert(1)" } }] });
+    expect(row.content.igContext).toEqual({ kind: "post_share" });
   });
 });

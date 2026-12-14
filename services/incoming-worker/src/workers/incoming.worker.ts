@@ -347,6 +347,51 @@ export async function downloadMetaMedia(
   };
 }
 
+/** metadata.igContext as stored on the message: our own link in place of Meta's (frontend contract F1.1). */
+export interface StoredIgContext {
+  kind: "story_reply" | "story_mention" | "post_share" | "reel_share";
+  mediaId?: string;
+  mediaType?: "image" | "video";
+  /** Our uploads link, when the media was saved. */
+  mediaUrl?: string;
+  caption?: string;
+  permalink?: string;
+  /** Meta's link no longer gave the media (a story past its 24 h, a deleted post). */
+  expired?: boolean;
+}
+
+/**
+ * The story, post or reel an Instagram DM refers to, saved now (B1.2, 2026-12-14): a story's link lives about 24 h,
+ * so the customer's "do you have this?" on the brand's story had nothing to point at by the next day. Meta's link is
+ * not kept on the row; our own is. Never throws.
+ */
+export async function storeIgContext(
+  ref: unknown,
+  at: Date,
+  deps: Parameters<typeof downloadMetaMedia>[3] = {},
+): Promise<StoredIgContext | null> {
+  const r = ref && typeof ref === "object" ? (ref as Record<string, unknown>) : null;
+  const kinds = ["story_reply", "story_mention", "post_share", "reel_share"] as const;
+  const kind = kinds.find((k) => k === r?.kind);
+  if (!r || !kind) return null;
+  const out: StoredIgContext = { kind };
+  if (typeof r.mediaId === "string" && r.mediaId) out.mediaId = r.mediaId.slice(0, 64);
+  if (typeof r.caption === "string" && r.caption) out.caption = r.caption.slice(0, 300);
+  const url = typeof r.url === "string" ? r.url : "";
+  if (!url) return out;
+  const saved = await downloadMetaMedia(url, "video", { at }, deps).catch(() => null);
+  const mime = String(saved?.media?.mimeType ?? "");
+  if (mime.startsWith("video/")) out.mediaType = "video";
+  else if (mime.startsWith("image/")) out.mediaType = "image";
+  if (saved?.ok) {
+    out.mediaUrl = saved.localUrl;
+    out.mediaType ??= /\.(mp4|mov|webm|3gp)$/i.test(saved.localUrl) ? "video" : "image";
+  } else if (saved && saved.reason === "download_failed") {
+    out.expired = true;
+  }
+  return out;
+}
+
 function byteLengthOf(data: unknown): number | null {
   if (data && typeof (data as { byteLength?: unknown }).byteLength === "number") {
     return (data as { byteLength: number }).byteLength;
@@ -767,6 +812,13 @@ async function processIncomingMessage(job: Job<IncomingMessageJob>): Promise<voi
     }
   }
 
+  // What an Instagram DM refers to (B1.2): its media saved now; an image becomes the row's media too, so the AI's
+  // turn sees the story or post the customer is talking about (reply-engine v3 images).
+  const igContext = channel === "INSTAGRAM" && (producerMetadata as any)?.igContext
+    ? await storeIgContext((producerMetadata as any).igContext, new Date(normalizedMessage.timestamp ?? Date.now()))
+    : null;
+  if (igContext?.mediaUrl && igContext.mediaType === "image" && !resolvedMediaUrl) resolvedMediaUrl = igContext.mediaUrl;
+
   // Create message record with channel metadata
   // ── Quoted reply ──
   //
@@ -811,6 +863,8 @@ async function processIncomingMessage(job: Job<IncomingMessageJob>): Promise<voi
         interactiveReply || producerMetadata || mediaError || media || unappliedEvent
           ? {
               ...(producerMetadata ?? {}),
+              // Our own link in place of Meta's expiring one (never stored).
+              ...(igContext ? { igContext } : (producerMetadata as any)?.igContext ? { igContext: undefined } : {}),
               // A reaction or a delete naming a message not stored here (the thin line): what it names, as on echoes.
               ...(unappliedEvent ? { messageEvent: unappliedEvent } : {}),
               ...(interactiveReply ? { interactiveReply } : {}),

@@ -456,7 +456,7 @@ router.post("/", async (req: Request, res: Response) => {
             // Structured and already reduced by the adapter to name, numbers,
             // emails and organization. The worker copies producer metadata onto
             // the message row verbatim.
-            ...(msg.content.contacts?.length || msg.content.unsupported || msg.content.storyMention || msg.content.location || msg.content.edited
+            ...(msg.content.contacts?.length || msg.content.unsupported || msg.content.storyMention || msg.content.location || msg.content.edited || msg.content.igContext
               ? {
                   metadata: {
                     ...(msg.content.contacts?.length ? { contacts: msg.content.contacts } : {}),
@@ -466,6 +466,9 @@ router.post("/", async (req: Request, res: Response) => {
                     // An Instagram story mention: the story's link, for the
                     // inbox and for "Story mention" automations.
                     ...(msg.content.storyMention ? { storyMention: msg.content.storyMention } : {}),
+                    // What an Instagram DM refers to (a story, a post, a reel): the worker downloads its media and
+                    // stores our own link in place of Meta's (B1.1/B1.2, 2026-12-14).
+                    ...(msg.content.igContext ? { igContext: msg.content.igContext } : {}),
                     // The provider's own reason for a message it could not
                     // represent. Persisted because it is the ONLY evidence
                     // that will exist: the payload log truncates, and the

@@ -13,7 +13,7 @@ vi.mock("@chatcenter/shared", async () => {
   return { ...actual, prisma: {}, createWorker: vi.fn(), reportOperationalFailure: vi.fn() };
 });
 
-import { downloadMetaMedia, META_MEDIA_CAPS } from "../workers/incoming.worker";
+import { downloadMetaMedia, storeIgContext, META_MEDIA_CAPS } from "../workers/incoming.worker";
 
 const CDN = "https://scontent.cdninstagram.com/v/t51/abc.jpg?oh=x";
 const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
@@ -79,5 +79,34 @@ describe("downloadMetaMedia", () => {
     expect(await downloadMetaMedia(CDN, "image", {}, deps({ body: Buffer.alloc(0) }))).toMatchObject({ ok: false, reason: "download_failed" });
     const eacces = Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
     expect(await downloadMetaMedia(CDN, "image", {}, deps({ writeThrows: eacces }))).toMatchObject({ ok: false, reason: "storage_failed" });
+  });
+});
+
+describe("storeIgContext (B1.2): the story or post a DM refers to, saved before Meta's link expires", () => {
+  const at = new Date("2026-12-14T10:00:00Z");
+
+  it("★ a reply to the brand's story: the story image is saved and Meta's link is not kept", async () => {
+    const d = deps();
+    const r = await storeIgContext({ kind: "story_reply", mediaId: "st1", url: "https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=st1" }, at, d);
+    expect(r).toMatchObject({ kind: "story_reply", mediaId: "st1", mediaType: "image" });
+    expect(r!.mediaUrl).toMatch(/^\/api\/uploads\/[0-9a-f-]{36}\.jpg$/);
+    expect(JSON.stringify(r)).not.toContain("fbsbx");
+  });
+
+  it("a video story is saved as a video", async () => {
+    const r = await storeIgContext({ kind: "story_mention", url: "https://scontent.cdninstagram.com/v.mp4" }, at, deps({ mime: "video/mp4", ct: "video/mp4" }));
+    expect(r).toMatchObject({ kind: "story_mention", mediaType: "video" });
+    expect(r!.mediaUrl).toMatch(/\.mp4$/);
+  });
+
+  it("an expired story: marked expired, no link", async () => {
+    const r = await storeIgContext({ kind: "story_reply", url: "https://lookaside.fbsbx.com/x" }, at, deps({ mime: null, size: null, getThrows: new Error("Request failed with status code 404") }));
+    expect(r).toEqual({ kind: "story_reply", expired: true });
+  });
+
+  it("a shared post with no link keeps its caption; junk is dropped", async () => {
+    expect(await storeIgContext({ kind: "post_share", caption: "new drop", mediaId: "p9" }, at, deps())).toEqual({ kind: "post_share", caption: "new drop", mediaId: "p9" });
+    expect(await storeIgContext({ kind: "other", url: "https://x" }, at, deps())).toBeNull();
+    expect(await storeIgContext(null, at, deps())).toBeNull();
   });
 });
