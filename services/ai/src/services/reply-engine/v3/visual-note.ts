@@ -20,10 +20,31 @@ import { analyzeVideo, type VideoAnalysis } from "../../video-analysis.service";
 
 export function visualMatchWaitMs(env: NodeJS.ProcessEnv = process.env): number {
   const n = Number(env.VISUAL_MATCH_WAIT_MS);
-  // 10 s (2026-12-14, test org: a match takes 6 to 9 s, describe then two comparisons, and with 6 s it was late on
-  // every live photo turn). Only a turn with a picture waits for it.
-  return Number.isFinite(n) && n >= 0 ? n : 10000;
+  // 15 s (2026-12-14, test org live set: with 10 s the match was late on 11 of 22 photos, and the reply then said 7 times
+  // that the store does not carry an item it does). The reply itself takes 12 to 22 s, so the wait adds time only when
+  // the match is slower than the reply. Only a turn with a picture waits for it.
+  return Number.isFinite(n) && n >= 0 ? n : 15000;
 }
+/** A photo in her last few messages still counts for a question a turn later ("and how much is it?"). */
+export const PHOTO_FOLLOW_UP_ROWS = 4;
+
+/**
+ * When the wait for the match starts: her latest message of the turn (history's createdAt), so the reply waits up to
+ * VISUAL_MATCH_WAIT_MS from when she sent it. Never later than now; never so early that nothing is left: a turn that
+ * starts late (queued, batched) still waits a fifth of the wait, at most 3 s.
+ */
+export function matchClock(history: any[], turnRows: any[], now: number, waitMs = visualMatchWaitMs()): number {
+  const ids = new Set(turnRows.map((m) => String(m?.id ?? "")).filter(Boolean));
+  let at = 0;
+  for (const m of [...history, ...turnRows]) {
+    if (!ids.has(String(m?.id ?? ""))) continue;
+    const t = new Date(m?.createdAt ?? 0).getTime();
+    if (Number.isFinite(t) && t > at) at = t;
+  }
+  if (!at || at > now) return now;
+  return Math.max(at, now - waitMs + Math.min(3000, waitMs / 5));
+}
+
 export function visualMatchOn(env: NodeJS.ProcessEnv = process.env): boolean {
   return String(env.VISUAL_MATCH ?? "on").trim().toLowerCase() !== "off";
 }
@@ -97,7 +118,7 @@ export async function matchTurnPicture(tenantId: string, pic: MatchPicture, text
     const r = await (deps.match ?? ((t, i, c) => matchProductFromImage(t, i, c)))(tenantId, { url: pic.url, cacheKey: pic.cacheKey }, { caption: pic.caption ?? null, text });
     return { confidence: r.confidence, products: r.products.map((p) => ({ productId: p.productId, title: p.title })).slice(0, 3), source: r.cached ? "cache" : "model", reason: r.reason };
   } catch (err: any) {
-    return { confidence: "none", products: [], source: "model", reason: String(err?.message ?? "failed").slice(0, 60) };
+    return { confidence: "none", products: [], source: "model", reason: `error: ${String(err?.message ?? "failed").slice(0, 60)}` };
   }
 }
 
@@ -114,6 +135,15 @@ export async function waitForMatch(p: Promise<VisualOutcome>, startedAt: number,
 const clean = (s: string) => String(s).replace(/[\r\n#]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
 
 /** The fixed internal note; null for none. */
+/**
+ * The match did not finish in time. Without a note the reply judged the picture alone and told customers, 7 times in 11,
+ * that the store does not carry an item it does (2026-12-14). Fixed text: no product, no claim either way.
+ */
+export const LATE_PICTURE_NOTE = [
+  "## The customer's picture (the store's photo check did not finish in time)",
+  "Do not say whether this item is or is not sold here, and do not offer other products as if it were missing. Say what you see in the picture in a few words and ask the customer for the product's name or a link to it.",
+].join("\n");
+
 export function visualNote(o: VisualOutcome | null): string | null {
   const video = videoNote(o?.video);
   const products = productNote(o);
@@ -132,19 +162,36 @@ function videoNote(v: VideoFacts | undefined): string | null {
   ].join("\n");
 }
 
+/**
+ * Only the photo check says a pictured item is not sold here (Supervisor 12-14: a text search alone never does; in set 1
+ * the reply denied 7 items the store carries). In time and none: it may be said.
+ */
+export const NOT_FOUND_PICTURE_NOTE = [
+  "## The customer's picture (checked against the store's catalogue)",
+  "The store's photo check found no store product like the one in the picture. You may say it is not sold here, and offer similar products only from the context, never as the same item.",
+].join("\n");
+
+export function comparedNone(reason: string | undefined): boolean {
+  const r = String(reason ?? "").trim();
+  return !!r && !/^[a-z_]+$/.test(r) && !r.startsWith("error:");
+}
+
 function productNote(o: VisualOutcome | null): string | null {
-  if (!o || o.confidence === "none" || !o.products.length) return null;
+  if (!o) return null;
+  // Only a real comparison's none (its reason is the model's sentence): a failure (image_unreadable, no_catalogue,
+  // video_no_ffmpeg, an error) checked nothing, so it supports no claim either way.
+  if (o.confidence === "none" || !o.products.length) return !o.video && comparedNone(o.reason) ? NOT_FOUND_PICTURE_NOTE : null;
   if (o.confidence === "high") {
     const p = o.products[0];
     return [
       "## The customer's picture (matched to the store's catalogue)",
       `The picture shows this store product: "${clean(p.title)}" (product id ${clean(p.productId)}). Treat it as the product the customer asks about.`,
-      "Its price and stock come only from the store's live data, never from this note.",
+      "Its price and stock come only from the store's live data, never from this note. Never say it is not sold here.",
     ].join("\n");
   }
   return [
     "## The customer's picture (possible matches in the store's catalogue)",
     `The picture may show one of these store products, and it is not clear which: ${o.products.map((p) => `"${clean(p.title)}" (product id ${clean(p.productId)})`).join("; ")}.`,
-    "Ask the customer which one they mean, by name, before saying anything about its price or stock. Never say it is in stock until they have confirmed which one.",
+    "Ask the customer which one they mean, by name, before saying anything about its price or stock. Never say it is in stock until they have confirmed which one, and never say the item is not sold here.",
   ].join("\n");
 }
