@@ -168,7 +168,8 @@ function videoNote(v: VideoFacts | undefined): string | null {
  */
 export const NOT_FOUND_PICTURE_NOTE = [
   "## The customer's picture (checked against the store's catalogue)",
-  "The store's photo check found no store product like the one in the picture. You may say it is not sold here, and offer similar products only from the context, never as the same item.",
+  // Omer 12-14, 3-run set: 4 of 96 "none" answers were store products the shortlist missed; a "none" is not proof.
+  "The store's photo check found no close match for the picture. Do NOT say it is or is not sold here: say in a few words what you see, ask for the item's name or a link, and you may offer similar products only from the context, never as the same item.",
 ].join("\n");
 
 export function comparedNone(reason: string | undefined): boolean {
