@@ -39,3 +39,29 @@ export function metaMessageContents(
 export function attachmentMessageId(mid: string, index: number): string {
   return index === 0 ? mid : `${mid}#${index + 1}`;
 }
+
+/**
+ * For each normalized message id, the ids of the other rows split from the same provider message, on the first row
+ * only ("m1" -> ["m1#2", "m1#3"]). Every other id maps to nothing. Used by the webhook to put `partIds` on the job.
+ */
+export function splitPartIds(ids: string[]): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  for (const id of ids) {
+    const hash = id.lastIndexOf("#");
+    if (hash <= 0 || !/^#\d+$/.test(id.slice(hash))) continue;
+    const base = id.slice(0, hash);
+    if (!ids.includes(base)) continue;
+    out.set(base, [...(out.get(base) ?? []), id]);
+  }
+  return out;
+}
+
+/**
+ * The members an inbound job marks in flight: its own id, then the other rows of the same provider message
+ * (`partIds`, on the first row's job only), at most 10.
+ */
+export function inflightMembers(msg: { externalMessageId?: unknown; partIds?: unknown } | null | undefined): string[] {
+  const own = typeof msg?.externalMessageId === "string" && msg.externalMessageId ? [msg.externalMessageId] : [];
+  const parts = Array.isArray(msg?.partIds) ? (msg!.partIds as unknown[]).filter((id): id is string => typeof id === "string" && !!id) : [];
+  return own.length ? [...own, ...parts.filter((id) => id !== own[0]).slice(0, MAX_ATTACHMENTS - 1)] : [];
+}

@@ -6,6 +6,7 @@ import crypto from "crypto";
 import { handleApprovalButtonReply } from "../services/whatsapp-approval-inbound.service";
 // Deep import: the v3 pure helpers, because this file's tests mock the barrel.
 import { v3QueueEnabled, v3InflightKey, markInboundInflight, clearInboundInflight } from "@chatcenter/shared/src/lib/v3-turn";
+import { inflightMembers } from "@chatcenter/shared/src/channels/meta-attachments";
 import { prisma, createWorker, type AutomationEventJob, IncomingMessageJob, IncomingCommentJob, OutboundEchoJob, WebhookTriggerJob, HistoricalImportChunkJob, analyticsQueue, outgoingMessageQueue, publishEvent, decryptCredentials, metaGraphBaseUrl, suggestBySameName, isInboundExcluded, probeUploadsDir, describeUploadsProbe, classifyMediaFailure, reportOperationalFailure, ERROR_CODES, type MediaFailureReason, type InboundReferral } from "@chatcenter/shared";
 import { safeUploadExtension } from "@chatcenter/shared/src/lib/upload-safety";
 import { attachConversationAccount, conversationAccountScope } from "@chatcenter/shared/src/lib/channel-account-reattach";
@@ -1301,6 +1302,12 @@ export async function dispatch(job: Job<IncomingMessageJob | IncomingCommentJob 
     ? { key: v3InflightKey(data.tenantId, data.channelAccountId, data.normalizedMessage.senderId), member: String(data.normalizedMessage.externalMessageId) }
     : null;
   if (inflight) await markInboundInflight(inflight.key, inflight.member).catch(() => undefined);
+  // The rest of one provider message split into rows (an Instagram/Messenger DM with photos): in flight from now, so
+  // a turn started by this row waits for them (Backend-Team 2026-12-14: a "?"-ended text did not coalesce, and a turn
+  // that already called a tool would answer the photos in a second reply). Each row's own job clears its own member;
+  // the queue is FIFO, so a sibling is never done before this row starts, and the TTL covers a crashed job.
+  const siblings = inflight ? inflightMembers(data.normalizedMessage).slice(1) : [];
+  for (const id of siblings) await markInboundInflight(inflight!.key, id).catch(() => undefined);
   try {
     await processIncomingMessage(job as Job<IncomingMessageJob>);
   } catch (err) {

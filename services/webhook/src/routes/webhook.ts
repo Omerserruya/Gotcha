@@ -30,6 +30,7 @@ const IS_PRODUCTION = process.env.NODE_ENV === "production";
 import type { NormalizedInboundMessage, NormalizedStatusUpdate, NormalizedOutboundEcho } from "@chatcenter/shared";
 import * as sharedIndex from "@chatcenter/shared";
 import { paymentBlockFromStatus } from "@chatcenter/shared/src/lib/whatsapp-phone-handoff";
+import { splitPartIds } from "@chatcenter/shared/src/channels/meta-attachments";
 /** The payment signal's durable setting, through the shared reader and writer (read when used). */
 const PAYMENT_SETTINGS = {
   read: (t: string, k: string) => sharedIndex.readDurableSetting(t, k),
@@ -424,8 +425,11 @@ router.post("/", async (req: Request, res: Response) => {
 
     // Step 4: Extract and enqueue normalized messages
     const messages = adapter.extractMessages(body);
+    // One provider message split into several rows (Instagram/Messenger attachments): the first row's job names the rest.
+    const partIds = splitPartIds(messages.map((m) => m.externalMessageId));
     for (const msg of messages) {
       const { body: msgBody, messageType, mediaUrl, fileName, mimeType } = normalizeContentToBodyAndType(msg);
+      const parts = partIds.get(msg.externalMessageId);
       await incomingMessageQueue.add(
         "process",
         {
@@ -442,6 +446,7 @@ router.post("/", async (req: Request, res: Response) => {
             messageType,
             interactiveReply: msg.content.interactiveReply,
             replyToExternalId: msg.replyToExternalId,
+            ...(parts?.length ? { partIds: parts } : {}),
             // A reaction or a revoke: the worker applies it to the message it names (support gap 5, 2026-12-08).
             ...(msg.content.messageEvent ? { messageEvent: msg.content.messageEvent } : {}),
             // Click-to-WhatsApp origin. Travels with the message because the
