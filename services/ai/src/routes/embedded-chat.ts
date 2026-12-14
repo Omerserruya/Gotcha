@@ -828,16 +828,9 @@ router.post("/init", initLimiter, async (req: Request, res: Response) => {
       // Generate a readable visitor name. Anonymous input - sanitize and
       // cap length so this string can never carry prompt-injection into
       // the bot turn that will later quote `conversation.customerName`.
-      let displayName = sanitizeVisitorName(visitorName) || "Website Visitor";
-      if (!visitorName && pageUrl) {
-        try {
-          const safePageUrl = sanitizeUntrusted(pageUrl, { wrap: false, maxLength: MAX_PAGE_URL });
-          const hostname = new URL(safePageUrl).hostname.replace("www.", "");
-          // Hostnames cannot legitimately contain spaces or control chars
-          // by this point - but slice as defence in depth.
-          displayName = `Visitor from ${hostname.slice(0, MAX_VISITOR_NAME)}`;
-        } catch {}
-      }
+      // A name only when the visitor gave one (sanitized, capped: it can be quoted into the bot turn). No English
+      // placeholder: a nameless visitor is labelled by the screen, in the reader's language (2026-12-14).
+      const displayName: string | null = sanitizeVisitorName(visitorName) || null;
 
       conversation = await prisma.conversation.create({
         data: {

@@ -20,6 +20,7 @@ import { prisma, readDurableSetting, parseBusinessHours } from "@chatcenter/shar
 import { generateResponse, getDefaultModel } from "./ai.service";
 import type { ExistingActionItems } from "./existing-action-items.service";
 import { withoutWideDashes } from "../lib/wide-dash";
+import { businessLanguage } from "./business-language";
 
 export type Sentiment = "positive" | "neutral" | "negative" | "mixed";
 
@@ -568,10 +569,14 @@ export async function summarizePostConversation(params: {
   /** The business's IANA zone; resolved from business hours when omitted. */
   timeZone?: string;
 }): Promise<PostConversationSummary> {
-  const [transcript, frameCtx, timeZone] = await Promise.all([
+  // The summary is written in the business's language (Omer 2026-11-25), not the workspace's system locale the
+  // callers pass: GOTCHA Demo is a Hebrew business on an "en" system locale and its summaries came out English
+  // (2026-12-14). The caller's locale is the fallback only when the business language can't be read.
+  const [transcript, frameCtx, timeZone, language] = await Promise.all([
     loadTranscript(params.conversationId, params.tenantId),
     loadFrameContext(params.conversationId),
     params.timeZone ? Promise.resolve(params.timeZone) : workspaceTimeZone(params.tenantId),
+    businessLanguage(params.tenantId).catch(() => params.locale),
   ]);
 
   if (!transcript.trim()) {
@@ -592,7 +597,7 @@ export async function summarizePostConversation(params: {
 
   const systemPrompt = buildSystemPrompt({
     transcript,
-    locale: params.locale,
+    locale: language,
     allowedFields: params.allowedFields,
     existingActionItems: params.existingActionItems,
     stage: params.stage,

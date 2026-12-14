@@ -25,6 +25,7 @@
 import { prisma } from "@chatcenter/shared";
 import { loadCustomerContext, type CustomerContextBundle } from "./memory/customer-context.service";
 import { generateResponse, getDefaultModel } from "./ai.service";
+import { businessLanguage } from "./business-language";
 import {
   loadCustomerCommerceFacts,
   renderCommerceFactsForPrompt,
@@ -95,7 +96,7 @@ export async function getCustomerBrief(args: {
   hints: IdentityHints;
   locale?: string;
 }): Promise<CustomerBriefRecord | null> {
-  const locale = (args.locale || "en").toLowerCase().slice(0, 8);
+  const locale = await briefLocale(args.tenantId, args.locale);
 
   const orFilters: Array<Record<string, unknown>> = [];
   if (args.hints.personId) orFilters.push({ personId: args.hints.personId });
@@ -112,7 +113,31 @@ export async function getCustomerBrief(args: {
     orderBy: { generatedAt: "desc" },
   });
   if (!row) return null;
-  return mapRow(row);
+  const rec = mapRow(row);
+  // A brief that only says nothing is known is not shown (rows written before 2026-12-14 included).
+  return isEmptyBrief(rec.brief) ? null : rec;
+}
+
+/**
+ * The brief's language: the business's (Omer 2026-11-25), not the reader's page or the workspace's system locale.
+ * Readers and writers resolve it the same way, so the one cached row per person is found. The given locale is the
+ * fallback only when the business language can't be read.
+ */
+async function briefLocale(tenantId: string, given?: string): Promise<string> {
+  const lang = await businessLanguage(tenantId).catch(() => null);
+  return (lang || given || "en").toLowerCase().slice(0, 8);
+}
+
+/** The placeholder briefs that say only that nothing is known. Never stored now; hidden when an old row has one. */
+const NOTHING_KNOWN = new Set([
+  "לקוח חוזר. ההקשר נמצא בשיחות הקודמות.",
+  "לקוח חדש - אין אינטראקציות קודמות מתועדות.",
+  "Returning customer - see prior conversations for context.",
+  "New customer with no recorded prior interactions.",
+]);
+export function isEmptyBrief(brief: string | null | undefined): boolean {
+  const b = String(brief ?? "").trim();
+  return !b || NOTHING_KNOWN.has(b);
 }
 
 // ─── Write / refresh ───────────────────────────────────────
@@ -124,7 +149,7 @@ export async function refreshCustomerBriefFromConversation(args: {
   /** Optional event name for provenance - e.g. "chat.closed" or "voice.finalized". */
   sourceEvent?: string;
 }): Promise<CustomerBriefRecord | null> {
-  const locale = (args.locale || "en").toLowerCase().slice(0, 8);
+  const locale = await briefLocale(args.tenantId, args.locale);
 
   // Pull the cross-channel bundle. loadCustomerContext walks Contact.personId
   // and metadata.crmContactId - same path the side panel uses, so the brief
@@ -245,6 +270,19 @@ export async function refreshCustomerBriefFromConversation(args: {
     return null;
   });
 
+  // Nothing known about this person beyond the current conversation: no brief at all (2026-12-14, a brief that says
+  // "no prior conversations on file" was shown on the customer page). Any row left for them can only be such a
+  // placeholder, so it goes too.
+  const priorSummaries = bundle.recent_summaries.filter((s) => !s.isCurrentConversation).length;
+  const knownHistory = siblingConvIds.length > 0 || priorMessageSamples.length > 0 || priorSummaries > 0
+    || (bundle.recent_crm_notes?.length ?? 0) > 0 || (bundle.open_issues?.length ?? 0) > 0
+    || (commerceFacts?.ordersCount ?? 0) > 0 || !!commerceFacts?.lastOrderAt;
+  if (!knownHistory) {
+    await (prisma as any).customerBrief.deleteMany({ where: { tenantId: args.tenantId, identityKey } }).catch(() => undefined);
+    console.log(`[customer-brief] skipped tenant=${args.tenantId} conv=${args.conversationId} reason=nothing_known`);
+    return null;
+  }
+
   const { brief, signals, tone, mood, recommendedBehaviors } = await generateBriefText({
     tenantId: args.tenantId,
     bundle,
@@ -255,6 +293,9 @@ export async function refreshCustomerBriefFromConversation(args: {
     siblingConversationCount: siblingConvIds.length,
     commerceFacts,
   });
+
+  // The model found nothing to say, or failed: keep whatever brief was there, never a placeholder.
+  if (isEmptyBrief(brief)) return null;
 
   const channels = Array.from(new Set(bundle.recent_summaries.map((s) => s.channel).filter(Boolean)));
 
@@ -419,7 +460,7 @@ async function generateBriefText(args: {
     "SCOPE RULES (strict - violations make the brief useless):",
     "1. The brief is about the customer's HISTORICAL behavior across all prior conversations.",
     "2. NEVER mention what they sent in the current conversation, what file they attached, what number they shared just now, or anything else about the live interaction. That is CoPilot's territory.",
-    "3. If you have zero prior history, write a short honest brief that says so - DO NOT pad by describing the current conversation.",
+    "3. If the prior history shows nothing concrete about this customer, return \"brief\": \"\" (empty) - never a brief that says nothing is known, and DO NOT pad by describing the current conversation.",
     "",
     "ANTI-HALLUCINATION RULES:",
     "4. Never invent intent. If the prior messages / summaries don't show it, don't write it.",
@@ -485,7 +526,7 @@ async function generateBriefText(args: {
       : [];
 
     return {
-      brief: briefText || fallbackBrief(args.locale, bundle.recent_summaries.length > 0),
+      brief: briefText,
       signals,
       tone,
       mood,
@@ -494,29 +535,13 @@ async function generateBriefText(args: {
   } catch (err: any) {
     console.warn("[customer-brief] LLM failed:", err?.message);
     return {
-      brief: fallbackBrief(args.locale, bundle.recent_summaries.length > 0),
+      brief: "",
       signals: [],
       tone: null,
       mood: null,
       recommendedBehaviors: [],
     };
   }
-}
-
-function fallbackBrief(locale: string, hasHistory: boolean): string {
-  const fallbacks: Record<string, { returning: string; newCustomer: string }> = {
-    he: {
-      // Impersonal: the reader's gender is unknown ("ראה" spoke to a man).
-      returning: "לקוח חוזר. ההקשר נמצא בשיחות הקודמות.",
-      newCustomer: "לקוח חדש - אין אינטראקציות קודמות מתועדות.",
-    },
-    en: {
-      returning: "Returning customer - see prior conversations for context.",
-      newCustomer: "New customer with no recorded prior interactions.",
-    },
-  };
-  const fb = fallbacks[locale] ?? fallbacks.en!;
-  return hasHistory ? fb.returning : fb.newCustomer;
 }
 
 function mapRow(row: any): CustomerBriefRecord {
