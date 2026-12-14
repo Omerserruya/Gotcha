@@ -4031,6 +4031,29 @@ describe("★ any owner rule beats the knowledge and the catalogue (2026-12-02, 
     expect(sent.incoming).toBe("כמה עולה התקנה?");
   });
 
+  it("★ the judge starts on the first draft; the reply it judged is the reply sent (Supervisor 12-14, ~3 s after verify)", async () => {
+    const judge = judgeSays([]);
+    const r = await run({ customGuardrails: ["אסור להציע הנחות או קופונים ללקוחות"] }, "המשלוח יוצא תוך שלושה ימי עסקים.", "מתי זה יגיע?", judge);
+    expect(judge).toHaveBeenCalledTimes(1);
+    expect(judge.mock.calls[0][0].reply).toBe(r.reply);
+    expect((r.trace as any).ownerRuleCheck).toMatchObject({ ok: true, early: true });
+  });
+
+  it("★ a draft the checks changed is judged again: the early verdict never stands for another reply", async () => {
+    H.agent = { customGuardrails: ["לא לדבר על עץ"] };
+    // The first draft breaks the rule; the re-asked one does not. Reusing the first verdict would cut the sent reply.
+    const judge = vi.fn(async (i: any) => (/עץ/.test(i.reply) ? { broken: [{ rule: i.rules[0], sentences: [i.reply.trim()], needsPerson: false }] } : { broken: [] }));
+    const d = deps([
+      respond({ reply: "הוא עשוי מעץ מלא.", claims: [{ kind: "material", value: "עץ", sourceId: "P1" }] }),
+      respond({ reply: "הבסיס עשוי מפרספקס שקוף.", claims: [{ kind: "material", value: "פרספקס", sourceId: "P1" }] }, "r2"),
+    ], { ruleCheck: judge });
+    const r = await runV3Turn(say("המשטח עשוי מעץ?"), d);
+    H.agent = {};
+    expect(r.reply).toBe("הבסיס עשוי מפרספקס שקוף.");
+    expect(judge.mock.calls.map((c: any) => c[0].reply)).toEqual(["הוא עשוי מעץ מלא.", "הבסיס עשוי מפרספקס שקוף."]);
+    expect((r.trace as any).ownerRuleCheck).toMatchObject({ ok: true, early: false });
+  });
+
   it("Alea with digits: the price check holds it first and the judge is not asked", async () => {
     const judge = judgeSays([]);
     const r = await run({ customGuardrails: ["לא לתת מחירים של התקנה בלי לבדוק איתי לפני"] }, "בשמחה! אנחנו מגיעים לכל הארץ. התקנה 400 ש״ח + מע״מ.", "כמה עולה התקנה?", judge, [{ kind: "price", value: "400", sourceId: "K1" }]);
