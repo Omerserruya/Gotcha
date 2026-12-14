@@ -5,8 +5,9 @@ import { getTranslations } from 'next-intl/server';
 import { serverApi } from '@/api/client/server-api';
 import { signInIfSignedOut } from '@/api/client/signed-out';
 import { newestConversationId, timelineSchema } from '@/api/contracts/customer-detail';
+import { voiceAvailabilitySchema } from '@/api/contracts/calls';
 import { personLabel } from '@/api/contracts/customers';
-import { customerEndpoints } from '@/api/endpoints/registry';
+import { customerEndpoints, tenantSettingsEndpoints } from '@/api/endpoints/registry';
 import { loadCustomers } from '@/features/customers/load-customers';
 import { logger } from '@/observability/logger';
 
@@ -81,5 +82,25 @@ export async function newestConversationOf(contactId: string): Promise<NewestCon
     await signInIfSignedOut(cause);
     logger.warn('mobile.outreach_conversation_failed', { cause });
     return { ok: false };
+  }
+}
+
+/**
+ * Is there a line to call from? Read when the call sheet opens (Supervisor,
+ * 14.12), so "Call" is off with its reason up front - as the web dialer has it -
+ * instead of failing after the tap. `unknown` when the read itself failed:
+ * the button stays, and the tap says what happened.
+ */
+export async function callLine(): Promise<'ok' | 'none' | 'unknown'> {
+  try {
+    const settings = await serverApi().get({
+      endpoint: tenantSettingsEndpoints.read(),
+      payload: voiceAvailabilitySchema,
+    });
+    return settings.hasActiveVoiceChannel ? 'ok' : 'none';
+  } catch (cause) {
+    await signInIfSignedOut(cause);
+    logger.warn('mobile.outreach_call_line_failed', { cause });
+    return 'unknown';
   }
 }
