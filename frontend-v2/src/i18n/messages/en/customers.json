@@ -135,6 +135,7 @@
     "filterEmpty": "No orders here.",
     "moreShort": "+{count} more",
     "qty": "Qty {count}",
+    "together": "Often bought with:",
     "filter": {
       "all": "All",
       "open": "Open",

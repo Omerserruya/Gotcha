@@ -511,6 +511,9 @@ export const productsEndpoints = {
   /** Confirm or reject one match. OWNER and ADMIN only. */
   instagramMatch: (id: string, productId: string) =>
     endpoint('/api/products/instagram-content/{id}/matches/{productId}', { id, productId }),
+  /** F4.1: what is bought with this product. `productId` is the STORE's id, not our row id. */
+  boughtTogether: (productId: string) =>
+    endpoint('/api/products/{productId}/bought-together', { productId }),
 } as const;
 
 /** Daily learning (Backend, 29.11): see `api/contracts/learning.ts`. */

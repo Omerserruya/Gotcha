@@ -28,6 +28,11 @@ import {
  * states - including every order card - are unit-only.
  */
 
+const { loadBoughtTogether } = vi.hoisted(() => ({
+  loadBoughtTogether: vi.fn(async (): Promise<ReadonlyMap<string, unknown>> => new Map()),
+}));
+vi.mock('./load-bought-together', () => ({ loadBoughtTogether }));
+
 vi.mock('@/i18n/navigation', () => ({
   Link: ({
     href,
@@ -437,6 +442,53 @@ describe('★★ 04d - the open order, drawn whole', () => {
     expect(screen.getByTestId('order-second')).toHaveAttribute('data-expanded', 'no');
     expect(screen.queryByTestId('order-detail-second')).toBeNull();
     expect(screen.getByTestId('order-second')).toHaveTextContent('358');
+  });
+});
+
+describe('★★ F4.1: what is bought with a product of the open order', () => {
+  const partner = (productId: string, title: string) => ({
+    productId,
+    title,
+    imageUrl: null,
+    confidencePct: 40,
+    orderCount: 3,
+  });
+  const withIds = () =>
+    ok([
+      wire({
+        detail: {
+          lineItems: [
+            { lineItemId: 'li1', productId: 7001, title: 'Linen pillowcases', quantity: 1 },
+            { lineItemId: 'li2', productId: '7002', title: 'Duvet', quantity: 1 },
+            { lineItemId: 'li3', title: 'Gift card', quantity: 1 },
+          ],
+          tracking: [],
+          tags: [],
+          refunds: [],
+        },
+      }),
+    ]);
+
+  it('★★ asked for the open order’s store ids (a number read as a string; none for an item without)', async () => {
+    loadBoughtTogether.mockClear();
+    await show(withIds());
+    expect(loadBoughtTogether).toHaveBeenCalledExactlyOnceWith(['7001', '7002', null]);
+  });
+
+  it('★★ a product with partners says them, isolated; one without says nothing at all', async () => {
+    loadBoughtTogether.mockResolvedValueOnce(
+      new Map([['7001', [partner('8001', 'Linen sheet'), partner('8002', 'כרית')]]]),
+    );
+    await show(withIds());
+    const lines = screen.getAllByTestId('order-bought-together');
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toHaveTextContent('Often bought with: Linen sheet, כרית');
+    expect(lines[0]!.querySelectorAll('bdi')).toHaveLength(2);
+  });
+
+  it('★ nothing known: no line, no empty box', async () => {
+    await show(withIds());
+    expect(screen.queryByTestId('order-bought-together')).toBeNull();
   });
 });
 

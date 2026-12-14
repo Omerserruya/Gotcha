@@ -1839,6 +1839,13 @@
     color: var(--text-subtle);
   }
 
+  /* F4.1: the quiet line under a product - the qty's size and colour. */
+  .ordersTab .orderTogether {
+    display: block;
+    font-size: 11.5px;
+    color: var(--text-subtle);
+  }
+
   .ordersTab .orderItemPrice {
     flex: none;
     font-size: 12.5px;

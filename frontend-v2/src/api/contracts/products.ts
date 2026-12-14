@@ -131,3 +131,33 @@ export const igContentPageSchema = z.object({
   nextCursor: z.string().nullable().catch(null).default(null),
 });
 export type IgContentPage = z.infer<typeof igContentPageSchema>;
+
+/**
+ * ★★ F4.1 BOUGHT TOGETHER (Instagram-Team, dc2fd6e7a; live on dev 14.12).
+ * `GET /api/products/:productId/bought-together`, NOT wrapped in `data`. At
+ * most 5 partners, best first. Empty: not enough orders, or no store - the
+ * screen draws nothing then. Every field is caught: one odd partner is
+ * dropped, never the read.
+ */
+export const boughtTogetherPartnerSchema = z.object({
+  productId: z.union([z.string(), z.number()]).transform(String),
+  title: z.string().catch(''),
+  imageUrl: z.string().nullish().catch(null).default(null),
+  confidencePct: z.number().nullish().catch(null).default(null),
+  orderCount: z.number().nullish().catch(null).default(null),
+});
+export type BoughtTogetherPartner = z.infer<typeof boughtTogetherPartnerSchema>;
+
+export const boughtTogetherSchema = z.object({
+  windowDays: z.number().nullish().catch(null).default(null),
+  partners: z
+    .array(z.unknown())
+    .catch([])
+    .default([])
+    .transform((rows) =>
+      rows.flatMap((row) => {
+        const parsed = boughtTogetherPartnerSchema.safeParse(row);
+        return parsed.success && parsed.data.title.trim() ? [parsed.data] : [];
+      }),
+    ),
+});

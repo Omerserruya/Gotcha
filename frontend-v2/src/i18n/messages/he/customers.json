@@ -135,6 +135,7 @@
     "filterEmpty": "אין כאן הזמנות.",
     "moreShort": "+{count} נוספים",
     "qty": "כמות {count}",
+    "together": "נקנה הרבה יחד עם:",
     "filter": {
       "all": "הכול",
       "open": "פתוחות",
