@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Build and push every service to Docker Hub as a tag inside a single repo.
 #
+# NOT the production frontend path: prod's frontend-v2 image is built only by
+# the release kit's b-fe-google.sh, which also checks the built bundle for
+# NEXT_PUBLIC_SOURCE_ORIGIN (Google sign-in) at every release. The app's args
+# here are kept equal to it, but nothing here verifies the bundle.
+#
 # Convention:
 #   docker.io/<user>/gotcha:<service>-<sha>     (immutable)
 #   docker.io/<user>/gotcha:<service>-latest    (rolling pointer)
