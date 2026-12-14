@@ -27,6 +27,8 @@ export const CHANNEL_CONNECT_FAILURES = [
   'invalid_state',
   'not_configured',
   'already_connected',
+  // auth b79cb0352: Instagram or Messenger held by ANOTHER workspace's channel.
+  'already_connected_elsewhere',
   'gmail_no_email',
   'outlook_no_email',
   'no_pages',

@@ -427,7 +427,8 @@
         "callback_error": "Something went wrong on the way back, so nothing was connected. You can try again.",
         "limit_reached": "Your plan has no room for another channel, so nothing was connected.",
         "picker_failed": "We couldn't keep your Pages to choose from, so nothing was connected. You can try again.",
-        "other": "That didn't connect. You can try again."
+        "other": "That didn't connect. You can try again.",
+        "already_connected_elsewhere": "This account is already connected to another workspace, so we didn't connect it here. Disconnect it there and try again."
       }
     },
     "way": {
