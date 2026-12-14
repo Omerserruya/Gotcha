@@ -26,8 +26,9 @@ const MODELS: Array<{
   cachedInput?: number;
   multiplier?: number;
 }> = [
-  { model: "gpt-6-luna", kind: "CHAT", input: 0.1, output: 0.5, cachedInput: 0.01, multiplier: 1 },
-  // Retired 2026-12-11; kept so usage recorded on them still prices.
+  // No gpt-6-luna row on purpose (Omer, 2026-12-14): luna is metered at the billing meter rate
+  // (BILLING_METER_RATE, lib/billing/pricing); a row here would bill it at its own, lower cost.
+  // gpt-5-mini/nano: retired 2026-12-11; kept so usage recorded on them still prices.
   { model: "gpt-5-mini", kind: "CHAT", input: 0.25, output: 2.0, cachedInput: 0.025, multiplier: 1 },
   { model: "gpt-5", kind: "CHAT", input: 1.25, output: 10.0, cachedInput: 0.125, multiplier: 1 },
   { model: "gpt-5-nano", kind: "CHAT", input: 0.05, output: 0.4, cachedInput: 0.005, multiplier: 1 },

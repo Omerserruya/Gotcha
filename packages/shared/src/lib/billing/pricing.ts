@@ -37,20 +37,31 @@ export interface UnitPricing {
 }
 
 /**
- * Safe fallbacks used ONLY when the DB has no pricing rows yet (e.g. observe
- * mode before seeding). Mirrors today's gpt-5-mini default at ~1 Unit / 10k
- * tokens (80/20). Keep conservative so we never under-count cost.
+ * The platform's billing rate: what a customer's AI Units are metered at, per 1M tokens (Omer, 2026-12-14).
+ *
+ * It is a commercial rate, NOT the model's cost. It was the gpt-5-mini price list when the platform ran on that
+ * model; the platform moved to gpt-6-luna (cheaper: 0.10 / 0.50 / 0.01), and Omer decided the credits keep burning
+ * at this rate and the margin stays. Cost pricing (what we pay) lives in lib/ai-usage (AI_MODEL_PRICING) and must
+ * never be read for metering.
+ *
+ * It meters every model that has no active billable_models row, which today is every model (dev and prod have
+ * none). A billable_models row for a model overrides it for that model, so seeding one changes what customers are
+ * charged: a commercial decision. The pinning test (billing-meter-rate.test) fails on any change here.
  */
-export const FALLBACK_MODEL_PRICING: ModelPricing = {
-  model: "__fallback__",
+export const BILLING_METER_RATE: ModelPricing = {
+  model: "__billing_meter_rate__",
   inputCostPer1M: 0.25,
   outputCostPer1M: 2.0,
   cachedInputCostPer1M: 0.025,
   categoryMultiplier: 1,
 };
 
+/** The old name, kept for existing imports: the billing meter rate, under the model name "__fallback__". */
+export const FALLBACK_MODEL_PRICING: ModelPricing = { ...BILLING_METER_RATE, model: "__fallback__" };
+
+/** One AI Unit at the billing meter rate (with no unit_pricing_configs row): 10k tokens at 80/20 = 1 Unit. */
 export const FALLBACK_UNIT_PRICING: UnitPricing = {
-  // cost of 10k gpt-5-mini tokens @ 80/20 ≈ 8k·0.25/1M + 2k·2.0/1M = 0.002 + 0.004 = 0.006
+  // 10k tokens @ 80/20 at the billing meter rate (the gpt-5-mini list price) ≈ 8k·0.25/1M + 2k·2.0/1M = 0.002 + 0.004 = 0.006
   unitCostBasisUsd: 0.006,
   marginFactor: 1,
 };
@@ -141,7 +152,8 @@ async function loadModelMap(): Promise<Map<string, ModelPricing>> {
 export async function loadModelPricing(model?: string | null): Promise<ModelPricing> {
   const map = await loadModelMap();
   if (model && map.has(model)) return map.get(model)!;
-  return { ...FALLBACK_MODEL_PRICING, model: model ?? FALLBACK_MODEL_PRICING.model };
+  // No row for this model: the billing meter rate (not its cost; see BILLING_METER_RATE).
+  return { ...BILLING_METER_RATE, model: model ?? FALLBACK_MODEL_PRICING.model };
 }
 
 export async function loadUnitPricing(): Promise<UnitPricing> {
