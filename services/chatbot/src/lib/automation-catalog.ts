@@ -694,6 +694,10 @@ function nodeIssues(n: ANode, trigger: { type: string; config?: any } | null, ch
           break;
         }
       }
+      // A rule that moves the DM to the AI employee needs one picked; at run time it would quietly become a person.
+      if (Array.isArray(rules) && rules.some((r: any) => r?.then?.action === "dm_to_ai") && empty(d.aiAgentId)) {
+        out.push(err("missing_config", "Pick the AI employee who takes the DM."));
+      }
       break;
     }
     case "send_comment_reply": {

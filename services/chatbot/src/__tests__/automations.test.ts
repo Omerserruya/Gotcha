@@ -1096,4 +1096,12 @@ describe("★ the AI comment judge step in the catalogue (P4)", () => {
     const codes = ((validateAutomation(trig, bad.nodes as any, bad.edges as any) as any).errors ?? []).map((e: any) => e.code);
     expect(codes).toEqual(expect.arrayContaining(["invalid_mode", "invalid_rule"]));
   });
+  it("a rule that moves the DM to the AI employee, with none picked: Pick the AI employee who takes the DM", () => {
+    const rule = { id: "r1", when: { intents: ["price"] }, then: { action: "dm_to_ai" } };
+    const none = judgeGraph({ rules: [rule] });
+    const errs = (validateAutomation(trig, none.nodes as any, none.edges as any) as any).errors;
+    expect(errs).toEqual([expect.objectContaining({ code: "missing_config", nodeId: "j", message: "Pick the AI employee who takes the DM." })]);
+    const picked = judgeGraph({ rules: [rule], aiAgentId: "maya" });
+    expect((validateAutomation(trig, picked.nodes as any, picked.edges as any) as any).errors).toEqual([]);
+  });
 });
