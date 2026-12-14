@@ -231,7 +231,7 @@ export async function resolveWooRef(
 }
 
 /** The card message for these refs, every product re-read from the store; null when none is a published product. */
-async function buildWooCards(
+export async function buildWooCards(
   tenantId: string,
   where: { storeUrl: string; channelAccountId: string; shown: ShownProduct[]; carouselSize: number },
   addToCartEnabled: boolean,
