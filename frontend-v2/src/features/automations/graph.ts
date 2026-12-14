@@ -37,6 +37,13 @@ const FIXED: Readonly<Record<string, readonly string[]>> = {
    * `no_number` when there is no number to continue on, `failed` otherwise.
    */
   continue_on_whatsapp: ['next', 'no_number', 'failed'],
+  /**
+   * The AI comment judge (Instagram plan P4, chatbot 9876728d9): one way on
+   * per outcome. `hide` is only ever proposed (the owner hides it in the
+   * Instagram app); `person` with no line on ends the run quietly - the
+   * route warns (`judge_person_unconnected`).
+   */
+  ai_comment_judge: ['none', 'public', 'public_dm', 'dm', 'hide', 'person'],
 };
 
 export interface Graph {

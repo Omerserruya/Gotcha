@@ -164,7 +164,8 @@
     "http_request": "HTTP request",
     "ai_generate": "AI writes a message",
     "send_comment_reply": "Reply to the comment",
-    "continue_on_whatsapp": "Continue on WhatsApp"
+    "continue_on_whatsapp": "Continue on WhatsApp",
+    "ai_comment_judge": "AI decides on the comment"
   },
   "sheet": {
     "title": "Add a step",
@@ -231,7 +232,8 @@
     "http_request": "Call any API",
     "ai_generate": "One message in your employee's voice",
     "send_comment_reply": "A public reply under the post",
-    "continue_on_whatsapp": "The conversation moves to WhatsApp, in the same thread"
+    "continue_on_whatsapp": "The conversation moves to WhatsApp, in the same thread",
+    "ai_comment_judge": "Reads each comment and decides how to answer it"
   },
   "reasons": {
     "first_step_only": "Only as the first step",
@@ -388,7 +390,13 @@
     "button": "A button",
     "unreachable": "If they can't be reached",
     "no_number": "No WhatsApp number",
-    "failed": "Didn’t work"
+    "failed": "Didn’t work",
+    "none": "No reply",
+    "public": "Public reply",
+    "public_dm": "Public reply and DM",
+    "dm": "DM only",
+    "hide": "Proposed for hiding",
+    "person": "To a person"
   },
   "variables": {
     "first_name": "First name",
@@ -628,6 +636,51 @@
       "waitUpTo": "Wait for a tap up to",
       "noTimeout": "With no time set, it waits until they answer: no “No reply” branch.",
       "dropBranch": "{count, plural, =1 {This removes the step on its branch too.} other {This removes the # steps on its branch too.}}"
+    },
+    "judge": {
+      "mode": {
+        "watch": "Watch mode: proposes, sends nothing (default)",
+        "live": "Live: acts on the decision"
+      },
+      "noPricesInPublic": "No prices in public replies",
+      "instruction": "Instruction for this step",
+      "aiAgentId": "AI employee for DMs",
+      "needsEmployee": "No AI employee chosen: it goes to a person",
+      "rules": {
+        "title": "Rules (checked before the AI decides)",
+        "intent": "Intent",
+        "intents": {
+          "price": "Price",
+          "size": "Size",
+          "stock": "Stock",
+          "link": "Link",
+          "complaint": "Complaint",
+          "spam": "Spam"
+        },
+        "keywords": "Keywords",
+        "posts": "Posts",
+        "knownCustomer": "Known customer",
+        "openDm": "Has an open DM",
+        "hours": "Hours",
+        "action": {
+          "outcome": "Choose the outcome",
+          "dm_to_ai": "Move to DM with the AI employee",
+          "never_public": "Never reply in public",
+          "person": "Hand to a person"
+        },
+        "add": "Add a rule",
+        "number": "Rule {n}",
+        "up": "Move rule {n} up",
+        "down": "Move rule {n} down",
+        "remove": "Remove rule {n}",
+        "any": "Either",
+        "hoursEnd": {
+          "from": "From",
+          "to": "To"
+        },
+        "zone": "Times in {zone}",
+        "then": "What the rule does"
+      }
     }
   },
   "runLog": {
@@ -671,7 +724,34 @@
       "skipped_opted_out": "the customer unsubscribed while it waited"
     },
     "reached": "reached by {via}",
-    "fellBack": "reached by {via}, after {first} couldn't"
+    "fellBack": "reached by {via}, after {first} couldn't",
+    "judge": {
+      "decidedBy": {
+        "rule": "Decided by a rule",
+        "model": "Decided by the AI",
+        "error": "Error, nothing sent"
+      },
+      "proposed": "Proposal",
+      "approve": "Approve",
+      "reject": "Reject",
+      "dmText": "Private message",
+      "approving": "Approving",
+      "approved": "Approved",
+      "rejected": "Rejected",
+      "failed": {
+        "not_found": "Not sent: the comment is no longer there.",
+        "too_old": "Not sent: Instagram's 7 days for a private reply have passed.",
+        "already_dm": "Not sent: a private reply was already sent.",
+        "no_account": "Not sent: the Instagram account is no longer connected.",
+        "send_failed": "Not sent: Instagram refused it."
+      },
+      "refused": {
+        "decided": "Someone already answered this proposal.",
+        "gone": "This step is no longer in the run.",
+        "forbidden": "Only an owner or admin can approve or reject.",
+        "failed": "Couldn't save. Try again."
+      }
+    }
   },
   "eyebrow": {
     "trigger": "Trigger",

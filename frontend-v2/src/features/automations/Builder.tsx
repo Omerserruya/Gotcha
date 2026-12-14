@@ -97,12 +97,15 @@ export function Builder({
   stats,
   webhook,
   choices,
+  canJudge = false,
 }: {
   readonly automation: Automation;
   readonly catalog: Catalog | null;
   readonly stats: NodeStats | null;
   readonly webhook: WebhookTrigger | null;
   readonly choices: Choices;
+  /** P4: may approve or reject a comment judge's proposal in the run log (owner or admin). */
+  readonly canJudge?: boolean;
 }) {
   const t = useTranslations('automations');
   const locale = useLocale();
@@ -1027,7 +1030,7 @@ export function Builder({
 
         <aside className={styles.side}>
           {panel === 'runs' ? (
-            <RunLog automationId={automation.id} />
+            <RunLog automationId={automation.id} canJudge={canJudge} />
           ) : chosen ? (
             <Inspector
               key={chosen.id}

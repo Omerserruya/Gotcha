@@ -2019,6 +2019,9 @@ export const automationEndpoints = {
   catalog: () => endpoint('/api/automations/catalog'),
   runs: (id: string) => endpoint('/api/automations/{id}/runs', { id }),
   run: (runId: string) => endpoint('/api/automations/runs/{runId}', { runId }),
+  /** P4: approve or reject a comment judge's proposal. OWNER or ADMIN only. */
+  judge: (runId: string, nodeId: string) =>
+    endpoint('/api/automations/runs/{runId}/steps/{nodeId}/judge', { runId, nodeId }),
   nodeStats: (id: string) => endpoint('/api/automations/{id}/node-stats', { id }),
   /** GET `?workflowId=` → `{ data | null }`; POST `{ workflowId }` (ADMIN), idempotent. */
   webhookTriggers: () => endpoint('/api/webhook-triggers'),

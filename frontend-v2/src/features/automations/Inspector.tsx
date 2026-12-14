@@ -35,6 +35,7 @@ import {
 import styles from './Builder.module.css';
 import { assigneePreview } from './assignee-words';
 import { PostPicker } from './PostPicker';
+import { JudgeSection } from './JudgeSection';
 import { ChannelTypeTiles } from './ChannelTypeTiles';
 import { TriggerChannelList, type ChannelAccountRow } from './TriggerChannelList';
 import {
@@ -1086,6 +1087,38 @@ function StepFields({
             </p>
           ) : null}
         </>
+      );
+    }
+    case 'ai_comment_judge': {
+      // The trigger's comment accounts (as its post picker reads them): a rule's posts come from those.
+      const channels = strs(trigger?.config.channels);
+      const commentAccounts = (choices.accounts ?? []).filter(
+        (a) =>
+          (a.channel === 'INSTAGRAM' || a.channel === 'MESSENGER') &&
+          (channels.length === 0 || channels.includes(a.channel)),
+      );
+      return (
+        <JudgeSection
+          data={d}
+          set={set}
+          zone={Intl.DateTimeFormat().resolvedOptions().timeZone}
+          employeePicker={
+            <Pick
+              label={t('inspector.judge.aiAgentId')}
+              value={str(d.aiAgentId)}
+              options={choices.employees}
+              onChange={(aiAgentId) => set({ aiAgentId: aiAgentId || undefined })}
+              testid="judge-employee"
+            />
+          }
+          postPicker={
+            commentAccounts.length > 0
+              ? (ids, onChange) => (
+                  <PostPicker accounts={commentAccounts} postIds={[...ids]} onChange={onChange} />
+                )
+              : null
+          }
+        />
       );
     }
     case 'send_comment_reply':
