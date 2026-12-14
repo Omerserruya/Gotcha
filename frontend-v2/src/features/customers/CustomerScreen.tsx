@@ -269,6 +269,7 @@ export async function timelineRows(
   const t = await getTranslations('customers');
   const toolWords = await toolWordsOf();
   const channels = await getTranslations('channels');
+  const inbox = await getTranslations('inbox');
   const format = await getFormatter();
   const events = detail.timeline?.events ?? [];
 
@@ -319,9 +320,17 @@ export async function timelineRows(
           key: `h-${event.id}`,
           at: event.createdAt,
           tone: 'handover',
-          title: event.handover.to
-            ? t('card.handedTo', { to: event.handover.to })
-            : t('card.handover'),
+          /*
+            ★★ `to` is Backend's handler (ai_agent | flow | human), never words:
+            "הועבר ל־human" was it, raw (dev walk 2, 14.12). Each has an
+            approved line; anything else is the bare "Handed over".
+          */
+          title:
+            event.handover.to === 'human'
+              ? t('card.after.kind.handover')
+              : event.handover.to === 'ai_agent'
+                ? inbox('stream.system.returned_to_ai')
+                : t('card.handover'),
           line: channelName(event.channel, channels),
         });
       }

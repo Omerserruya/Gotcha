@@ -346,7 +346,6 @@
     "allChannels": "All channels",
     "today": "Today",
     "messages": "{count, plural, one {# message} other {# messages}}",
-    "handedTo": "Handed to {to}",
     "handover": "Handed over",
     "order": "Order {number}",
     "note": "Note · {author}",

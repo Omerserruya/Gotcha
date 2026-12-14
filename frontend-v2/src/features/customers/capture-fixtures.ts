@@ -310,11 +310,12 @@ export const FIXTURE_DETAIL: CustomerDetail = {
         createdAt: '2026-09-18T09:15:00.000Z',
         origin: 'LIVE',
         id: 'fx-4',
+        // What Backend writes: a handler (ai_agent | flow | human) and a reason code - never a name.
         handover: {
-          from: 'ai',
-          to: 'Dana',
+          from: 'ai_agent',
+          to: 'human',
           actorUserId: 'fixture-user',
-          reason: 'wholesale pricing',
+          reason: 'escalation',
         },
         action: null,
       },

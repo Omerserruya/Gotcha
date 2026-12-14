@@ -192,19 +192,21 @@ describe('★★ the outcome column, and the name that never decides it', () => 
     expect(screen.getByTestId('action-t')).not.toHaveTextContent(/process_refund/);
   });
 
-  it('★★ the server’s key, not a guess of ours: a tool row with none is its own name', async () => {
+  it('★★ the server’s key, not a guess of ours: a tool row with none is the generic word', async () => {
     // Backend's map is the one source; with no labelKey there is nothing to translate.
     await show(
       ok([event({ id: 'n', action: 'adapter.ok.shopify.process_refund', succeeded: true })]),
     );
-    expect(screen.getByTestId('action-n')).toHaveTextContent(/Store: Process refund/);
+    expect(screen.getByTestId('action-n')).toHaveTextContent(/Store: A step/);
+    expect(screen.getByTestId('action-n')).not.toHaveTextContent(/Process refund|process_refund/);
   });
 
-  it('★★ a tool with no label is its own name made legible, never "A step"', async () => {
+  it('★★ a tool with no label is "A step", never its own English name (dev walk 2, 14.12)', async () => {
     await show(
       ok([event({ id: 'u', action: 'adapter.ok.shopify.reindex_widgets', succeeded: true })]),
     );
-    expect(screen.getByTestId('action-u')).toHaveTextContent(/Store: Reindex widgets/);
+    expect(screen.getByTestId('action-u')).toHaveTextContent(/Store: A step/);
+    expect(screen.getByTestId('action-u')).not.toHaveTextContent(/Reindex|reindex/);
   });
 
   it('★★ an approval’s summary is the server’s English: isolated, so its period stays put', async () => {
@@ -613,14 +615,14 @@ describe('★★ no internal key reaches the screen', () => {
     expect(document.body.textContent).not.toMatch(/tenant_day|weekly_cap/);
   });
 
-  it('★ a tool GOTCHA used is named legibly', async () => {
+  it('★ a tool GOTCHA used with no key: the generic word, never the tool’s name', async () => {
     render(
       await CustomerActions({
         actions: ok([event({ id: 't', action: 'ai.tool_call.shopify.lookup_order' })]),
       }),
     );
-    expect(screen.getByTestId('action-t')).toHaveTextContent('GOTCHA: Lookup order');
-    expect(screen.getByTestId('action-t')).not.toHaveTextContent('shopify.lookup_order');
+    expect(screen.getByTestId('action-t')).toHaveTextContent('GOTCHA: A step');
+    expect(screen.getByTestId('action-t')).not.toHaveTextContent(/lookup|Lookup/);
   });
 
   it('★★ a policy log line is not a reason: "catalog=always" leaves the line empty', async () => {

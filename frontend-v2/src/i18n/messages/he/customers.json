@@ -346,7 +346,6 @@
     "allChannels": "כל הערוצים",
     "today": "היום",
     "messages": "{count, plural, one {הודעה אחת} other {# הודעות}}",
-    "handedTo": "הועבר ל־{to}",
     "handover": "הועבר",
     "order": "הזמנה {number}",
     "note": "הערה · {author}",

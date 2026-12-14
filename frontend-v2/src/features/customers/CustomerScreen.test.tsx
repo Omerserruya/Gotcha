@@ -5,10 +5,11 @@ import { describe, expect, it, vi } from 'vitest';
 
 import channels from '@/i18n/messages/en/channels.json';
 import customers from '@/i18n/messages/en/customers.json';
+import inbox from '@/i18n/messages/en/inbox.json';
 
 vi.mock('next-intl/server', () => ({
-  getTranslations: async (namespace: 'customers' | 'channels') =>
-    createTranslator({ locale: 'en', messages: { customers, channels }, namespace }),
+  getTranslations: async (namespace: 'customers' | 'channels' | 'inbox') =>
+    createTranslator({ locale: 'en', messages: { customers, channels, inbox }, namespace }),
   getFormatter: async () => createFormatter({ locale: 'en', timeZone: 'UTC' }),
 }));
 vi.mock('@/i18n/navigation', () => ({
@@ -224,6 +225,58 @@ describe('★★ the timeline: one stream, conversations, orders, actions and no
     });
     render(await CustomerTimelineList({ detail: detail({ approvals: [approval] }) }));
     expect(screen.getByTestId('event-p-ap2')).toHaveTextContent('Expired before anyone decided');
+  });
+
+  it('★★ a handover says who in our words: never Backend’s handler, raw (dev walk 2, 14.12)', async () => {
+    const base = detail();
+    const handover = (id: string, to: string) => ({
+      ...base.timeline!.events.find((e) => e.type === 'handover')!,
+      id,
+      createdAt: `2026-09-18T09:1${id.length}:00.000Z`,
+      handover: { from: null, to, actorUserId: null, reason: null },
+    });
+    render(
+      await CustomerTimelineList({
+        detail: detail({
+          timeline: {
+            ...base.timeline!,
+            events: [handover('a', 'human'), handover('bb', 'ai_agent'), handover('ccc', 'flow')],
+          },
+        }),
+      }),
+    );
+    const text = screen.getByTestId('customer-timeline').textContent ?? '';
+    expect(text).toContain(customers.card.after.kind.handover);
+    expect(text).toContain(inbox.stream.system.returned_to_ai);
+    expect(text).toContain(customers.card.handover);
+    expect(text).not.toMatch(/human|ai_agent|flow/);
+  });
+
+  it('★★ a tool Backend has no words for is "A step", never its own English name', async () => {
+    const base = detail();
+    const action = base.timeline!.events.find((e) => e.type === 'ai_action')!;
+    render(
+      await CustomerTimelineList({
+        detail: detail({
+          timeline: {
+            ...base.timeline!,
+            events: [
+              {
+                ...action,
+                action: {
+                  ...action.action!,
+                  tool: 'woocommerce.list_product_variations',
+                  labelKey: 'working',
+                },
+              },
+            ],
+          },
+        }),
+      }),
+    );
+    const text = screen.getByTestId('customer-timeline').textContent ?? '';
+    expect(text).toContain(inbox.wall.activity.label.working);
+    expect(text).not.toMatch(/variation/i);
   });
 
   it('an empty record says so in one line', async () => {
