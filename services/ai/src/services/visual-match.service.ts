@@ -66,6 +66,8 @@ export interface VisualDeps {
   db?: any;
   redis?: any;
   now?: () => number;
+  /** A video's analysis (video-analysis.service, P3); a seam for tests. */
+  analyzeVideo?: (tenantId: string, video: { url?: string; cacheKey?: string }, context: { caption?: string | null }) => Promise<{ status: string; match?: MatchResult | null }>;
   /** The hourly job's card lines (card-button-line.service); a seam for tests. */
   precomputeLines?: (tenantId: string, cap: number) => Promise<{ candidates: number; made: number; capped: boolean }>;
 }
@@ -340,9 +342,21 @@ export async function matchContent(tenantId: string, contentId: string, deps: Vi
   });
   if (!row) return { status: "skipped", proposals: 0, reason: "not_found" };
   if (row._count?.matches) return { status: "skipped", proposals: 0, reason: "already_matched" };
-  const url = contentPicture(row);
-  if (!url) return { status: "skipped", proposals: 0, reason: "no_picture" };
-  const r = await matchProductFromImage(tenantId, { url, cacheKey: `ig:${row.mediaId}` }, { caption: row.caption }, deps);
+  // A reel or a video story (P3): the video itself is analysed (frames, speech), once, cached by media id, so a later
+  // DM about it reads the analysis at once. Without ffmpeg or a readable video: the cover picture, as before.
+  let r: MatchResult | null = null;
+  let videoMiss: string | null = null;
+  if (row.mediaType === "video" && row.mediaUrl) {
+    const analyze = deps.analyzeVideo ?? (async (t: string, v: { url?: string; cacheKey?: string }, c: { caption?: string | null }) => (await import("./video-analysis.service")).analyzeVideo(t, v, c, deps));
+    const v = await analyze(tenantId, { url: row.mediaUrl, cacheKey: `ig:${row.mediaId}` }, { caption: row.caption }).catch(() => null);
+    if (v?.status === "ok" && v.match) r = v.match;
+    else videoMiss = `video_${v?.status ?? "failed"}`;
+  }
+  if (!r) {
+    const url = contentPicture(row);
+    if (!url) return { status: "skipped", proposals: 0, reason: videoMiss ?? "no_picture" };
+    r = await matchProductFromImage(tenantId, { url, cacheKey: `ig:${row.mediaId}` }, { caption: row.caption }, deps);
+  }
   if (r.confidence === "none") return { status: "none", proposals: 0, reason: r.reason };
   let proposals = 0;
   for (const p of r.products) {

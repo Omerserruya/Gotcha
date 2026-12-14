@@ -2,15 +2,19 @@
 import { describe, it, expect, vi } from "vitest";
 vi.mock("@chatcenter/shared", () => ({ prisma: {} }));
 vi.mock("../services/visual-match.service", () => ({ matchProductFromImage: vi.fn() }));
+vi.mock("../services/video-analysis.service", () => ({ analyzeVideo: vi.fn() }));
 import { pictureToMatch, visualNote, waitForMatch, matchTurnPicture } from "../services/reply-engine/v3/visual-note";
 
 describe("pictureToMatch", () => {
-  it("★ the story she refers to before her own photo; a video story is not matched", () => {
+  it("★ the story the customer refers to before their own photo; a reel or the customer's own video is matched as a video (P3)", () => {
     const story = { id: "a", direction: "INBOUND", messageType: "text", metadata: { igContext: { kind: "story_reply", mediaId: "st1", mediaType: "image", mediaUrl: "/api/uploads/s.jpg", caption: "new in" } } };
     const photo = { id: "b", direction: "INBOUND", messageType: "image", mediaUrl: "/api/uploads/p.jpg" };
-    expect(pictureToMatch([photo, story])).toEqual({ url: "/api/uploads/s.jpg", cacheKey: "ig:st1", mediaId: "st1", caption: "new in" });
+    expect(pictureToMatch([photo, story])).toEqual({ url: "/api/uploads/s.jpg", cacheKey: "ig:st1", mediaId: "st1", caption: "new in", kind: "image" });
     const video = { ...story, metadata: { igContext: { kind: "reel_share", mediaId: "r1", mediaType: "video", mediaUrl: "/api/uploads/r.mp4" } } };
-    expect(pictureToMatch([photo, video])).toEqual({ url: "/api/uploads/p.jpg", cacheKey: "msg:b" });
+    expect(pictureToMatch([photo, video])).toEqual({ url: "/api/uploads/r.mp4", cacheKey: "ig:r1", mediaId: "r1", caption: null, kind: "video" });
+    const own = { id: "v", direction: "INBOUND", messageType: "video", mediaUrl: "/api/uploads/v.mp4" };
+    expect(pictureToMatch([photo, own])).toEqual({ url: "/api/uploads/v.mp4", cacheKey: "msg:v", kind: "video" });
+    expect(pictureToMatch([own, photo])).toMatchObject({ cacheKey: "msg:b", kind: "image" });
     expect(pictureToMatch([{ id: "c", direction: "INBOUND", messageType: "text", body: "hi" }])).toBeNull();
   });
 });
@@ -36,5 +40,36 @@ describe("waitForMatch / matchTurnPicture", () => {
     expect(cached).toMatchObject({ confidence: "high", source: "cache" });
     const broken = await matchTurnPicture("T1", { url: "/api/uploads/p.jpg", cacheKey: "msg:b" }, null, { match: async () => { throw new Error("down"); } });
     expect(broken).toMatchObject({ confidence: "none", products: [] });
+  });
+});
+
+describe("★ a video (P3)", () => {
+  const facts = { summary: "A grey hoodie, the left sleeve is torn.", showsDefect: true, defect: "torn left sleeve", items: ["grey hoodie"] };
+  it("the customer's video of a defect: described, the defect is a complaint, speech marked as automatic", async () => {
+    const o = await matchTurnPicture("T1", { url: "/api/uploads/v.mp4", cacheKey: "msg:v", kind: "video" }, "look", {
+      video: async () => ({ status: "ok", described: facts, transcript: "הקרע הזה הגיע ככה", match: { confidence: "none", products: [], reason: "no_candidates" } as any }),
+    });
+    expect(o).toMatchObject({ confidence: "none", video: { showsDefect: true, defect: "torn left sleeve", heard: "הקרע הזה הגיע ככה" } });
+    const n = visualNote(o)!;
+    expect(n).toContain("It shows: A grey hoodie, the left sleeve is torn.");
+    expect(n).toContain("Treat it as a complaint about a damaged or wrong item.");
+    expect(n).toContain("transcribed automatically");
+    expect(n).not.toContain("store product");
+  });
+  it("a reel matched to a product: the video lines then the product lines; owner-confirmed wins over the model", async () => {
+    const v = async () => ({ status: "ok", described: { ...facts, showsDefect: false, defect: null }, transcript: null, match: { confidence: "high", products: [{ productId: "p9", title: "Cloud hoodie" }] } as any });
+    const o = await matchTurnPicture("T1", { url: "/api/uploads/r.mp4", cacheKey: "ig:r1", mediaId: "r1", kind: "video" }, null, { video: v, confirmed: async () => [] });
+    const n = visualNote(o)!;
+    expect(n.indexOf("customer's video")).toBeLessThan(n.indexOf('"Cloud hoodie" (product id p9)'));
+    expect(n).not.toContain("complaint");
+    const owned = await matchTurnPicture("T1", { url: "/api/uploads/r.mp4", cacheKey: "ig:r1", mediaId: "r1", kind: "video" }, null, { video: v, confirmed: async () => [{ productId: "p1", title: "Owner's pick" }] });
+    expect(owned).toMatchObject({ source: "confirmed", products: [{ productId: "p1" }], video: { summary: facts.summary } });
+  });
+  it("no ffmpeg or an unreadable video: no note, never a throw", async () => {
+    const o = await matchTurnPicture("T1", { url: "/api/uploads/v.mp4", cacheKey: "msg:v", kind: "video" }, null, { video: async () => ({ status: "no_ffmpeg" }) });
+    expect(o).toMatchObject({ confidence: "none", reason: "video_no_ffmpeg" });
+    expect(visualNote(o)).toBeNull();
+    const t = await matchTurnPicture("T1", { url: "u", cacheKey: "msg:v", kind: "video" }, null, { video: async () => { throw new Error("x"); } });
+    expect(t).toMatchObject({ confidence: "none" });
   });
 });

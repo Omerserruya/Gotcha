@@ -20,6 +20,7 @@ import path from "path";
 import { getRedis } from "@chatcenter/shared";
 import { generateResponse } from "./ai.service";
 import { storedUploadName } from "@chatcenter/shared/src/lib/media-url";
+import { safeFetchBuffer } from "@chatcenter/shared/src/lib/safe-fetch";
 import { matchProductFromImage, visualModel, type MatchResult, type VisualDeps } from "./visual-match.service";
 
 const run = promisify(execFile);
@@ -56,15 +57,17 @@ export interface VideoDeps extends VisualDeps {
 
 async function defaultFetchVideo(url: string): Promise<Buffer | null> {
   const name = storedUploadName(url);
-  const target = name
-    ? `${(process.env.CONVERSATION_SERVICE_URL ?? "http://conversation:4002").replace(/\/$/, "")}/api/uploads/${name}`
-    : /^https:\/\//i.test(url) ? url : null;
-  if (!target) return null;
-  const res = await fetch(target, { signal: AbortSignal.timeout(FETCH_MS) }).catch(() => null);
-  if (!res?.ok) return null;
-  const len = Number(res.headers.get("content-length") ?? 0);
-  if (len > VIDEO_MAX_BYTES) return Buffer.alloc(VIDEO_MAX_BYTES + 1);
-  return Buffer.from(await res.arrayBuffer());
+  if (name) {
+    const base = (process.env.CONVERSATION_SERVICE_URL ?? "http://conversation:4002").replace(/\/$/, "");
+    const res = await fetch(`${base}/api/uploads/${name}`, { signal: AbortSignal.timeout(FETCH_MS) }).catch(() => null);
+    if (!res?.ok) return null;
+    if (Number(res.headers.get("content-length") ?? 0) > VIDEO_MAX_BYTES) return Buffer.alloc(VIDEO_MAX_BYTES + 1);
+    return Buffer.from(await res.arrayBuffer());
+  }
+  if (!/^https:\/\//i.test(url)) return null;
+  const r = await safeFetchBuffer(url, { maxBytes: VIDEO_MAX_BYTES, timeoutMs: FETCH_MS, maxRedirects: 3 }).catch(() => null);
+  if (r?.tooLarge) return Buffer.alloc(VIDEO_MAX_BYTES + 1);
+  return r?.ok && r.buffer ? r.buffer : null;
 }
 
 /** Evenly spread times (seconds) inside the sampled length, never the very first or last instant. */

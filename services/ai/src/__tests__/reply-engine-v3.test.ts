@@ -3139,7 +3139,7 @@ describe("★ which store product is in her picture: a fixed note, only when the
     expect(ctxOf(d)).toContain("may show one of these store products");
     expect(ctxOf(d)).toContain("(product id p1)");
     expect(ctxOf(d)).toContain("(product id p2)");
-    expect(ctxOf(d)).toContain("Ask her which one she means");
+    expect(ctxOf(d)).toContain("Ask the customer which one they mean");
   });
   it("none: no note", async () => {
     const d = photoTurn({ match: vi.fn(async () => result("none", [])) });

@@ -16,6 +16,7 @@
  */
 import { prisma } from "@chatcenter/shared";
 import { matchProductFromImage, type MatchResult } from "../../visual-match.service";
+import { analyzeVideo, type VideoAnalysis } from "../../video-analysis.service";
 
 export function visualMatchWaitMs(env: NodeJS.ProcessEnv = process.env): number {
   const n = Number(env.VISUAL_MATCH_WAIT_MS);
@@ -25,25 +26,28 @@ export function visualMatchOn(env: NodeJS.ProcessEnv = process.env): boolean {
   return String(env.VISUAL_MATCH ?? "on").trim().toLowerCase() !== "off";
 }
 
-export interface MatchPicture { url: string; cacheKey: string; mediaId?: string; caption?: string | null }
+export interface MatchPicture { url: string; cacheKey: string; mediaId?: string; caption?: string | null; kind?: "image" | "video" }
 export interface MatchedProduct { productId: string; title: string }
-export interface VisualOutcome { confidence: "high" | "medium" | "none"; products: MatchedProduct[]; source: "confirmed" | "model" | "cache"; reason?: string }
+/** A video's analysis for the note (P3): what it shows, any defect seen, whether speech was heard. */
+export interface VideoFacts { summary: string; showsDefect: boolean; defect: string | null; heard: string | null }
+export interface VisualOutcome { confidence: "high" | "medium" | "none"; products: MatchedProduct[]; source: "confirmed" | "model" | "cache"; reason?: string; video?: VideoFacts }
 
+const isVideo = (m: any) => /video/i.test(String(m?.messageType ?? "")) || /^video\//i.test(String(m?.metadata?.media?.mimeType ?? ""));
 const isImage = (m: any) => /image|photo|sticker/i.test(String(m?.messageType ?? "")) || /^image\//i.test(String(m?.metadata?.media?.mimeType ?? ""));
 
 /**
- * The one picture to match: the referred item's saved picture when the turn refers to one (it is what she asks about),
- * else her latest own image of this turn. Null when the turn has none.
+ * The one picture or video to match: the referred item's saved file when the turn refers to one (it is what the customer
+ * asks about), else the customer's latest own image or video of this turn. Null when the turn has none.
  */
 export function pictureToMatch(turnRows: any[]): MatchPicture | null {
   for (const m of [...turnRows].reverse()) {
     const ig = m?.metadata?.igContext;
-    if (ig?.mediaUrl && ig.mediaType === "image" && ig.mediaId) {
-      return { url: String(ig.mediaUrl), cacheKey: `ig:${ig.mediaId}`, mediaId: String(ig.mediaId), caption: ig.caption ?? null };
+    if (ig?.mediaUrl && (ig.mediaType === "image" || ig.mediaType === "video") && ig.mediaId) {
+      return { url: String(ig.mediaUrl), cacheKey: `ig:${ig.mediaId}`, mediaId: String(ig.mediaId), caption: ig.caption ?? null, kind: ig.mediaType };
     }
   }
   for (const m of [...turnRows].reverse()) {
-    if (m?.direction === "INBOUND" && m?.mediaUrl && isImage(m) && m?.id) return { url: String(m.mediaUrl), cacheKey: `msg:${m.id}` };
+    if (m?.direction === "INBOUND" && m?.mediaUrl && m?.id && (isImage(m) || isVideo(m))) return { url: String(m.mediaUrl), cacheKey: `msg:${m.id}`, kind: isVideo(m) ? "video" : "image" };
   }
   return null;
 }
@@ -62,11 +66,24 @@ export async function confirmedFor(tenantId: string, mediaId: string, db: any = 
 export interface VisualDeps {
   match?: (tenantId: string, image: { url: string; cacheKey: string }, context: { caption?: string | null; text?: string | null }) => Promise<MatchResult>;
   confirmed?: (tenantId: string, mediaId: string) => Promise<MatchedProduct[]>;
+  video?: (tenantId: string, video: { url: string; cacheKey: string }, context: { caption?: string | null; text?: string | null }) => Promise<VideoAnalysis>;
 }
 
 /** The match for the turn's picture; never throws. */
 export async function matchTurnPicture(tenantId: string, pic: MatchPicture, text: string | null, deps: VisualDeps = {}): Promise<VisualOutcome> {
   try {
+    if (pic.kind === "video") {
+      // A video (P3): frames, speech and a description, once per video (an item's video is analysed when it is saved).
+      const owned = pic.mediaId ? await (deps.confirmed ?? ((t, m) => confirmedFor(t, m)))(tenantId, pic.mediaId).catch(() => []) : [];
+      const v = await (deps.video ?? ((t, i, c) => analyzeVideo(t, i, c)))(tenantId, { url: pic.url, cacheKey: pic.cacheKey }, { caption: pic.caption ?? null, text });
+      const video = v.described ? { summary: v.described.summary, showsDefect: v.described.showsDefect, defect: v.described.defect, heard: v.transcript ?? null } : undefined;
+      if (owned.length) return { confidence: owned.length === 1 ? "high" : "medium", products: owned.slice(0, 3), source: "confirmed", ...(video ? { video } : {}) };
+      const m = v.match;
+      return {
+        confidence: m?.confidence ?? "none", products: (m?.products ?? []).map((p) => ({ productId: p.productId, title: p.title })).slice(0, 3),
+        source: v.cached ? "cache" : "model", reason: m?.reason ?? `video_${v.status}`, ...(video ? { video } : {}),
+      };
+    }
     if (pic.mediaId) {
       const owned = await (deps.confirmed ?? ((t, m) => confirmedFor(t, m)))(tenantId, pic.mediaId).catch(() => []);
       if (owned.length) return { confidence: owned.length === 1 ? "high" : "medium", products: owned.slice(0, 3), source: "confirmed" };
@@ -92,18 +109,35 @@ const clean = (s: string) => String(s).replace(/[\r\n#]+/g, " ").replace(/\s+/g,
 
 /** The fixed internal note; null for none. */
 export function visualNote(o: VisualOutcome | null): string | null {
+  const video = videoNote(o?.video);
+  const products = productNote(o);
+  return [video, products].filter(Boolean).join("\n\n") || null;
+}
+
+/** What the video shows (P3), described automatically from its frames. A defect seen is a complaint about the item. */
+function videoNote(v: VideoFacts | undefined): string | null {
+  if (!v) return null;
+  return [
+    "## The customer's video (described automatically from its frames; details may be wrong)",
+    `It shows: ${clean(v.summary)}`,
+    ...(v.heard ? [`Said in it (transcribed automatically, may be misheard): ${clean(v.heard)}`] : []),
+    ...(v.showsDefect ? [`It appears to show a problem with an item: ${clean(v.defect ?? "damage")}. Treat it as a complaint about a damaged or wrong item.`] : []),
+  ].join("\n");
+}
+
+function productNote(o: VisualOutcome | null): string | null {
   if (!o || o.confidence === "none" || !o.products.length) return null;
   if (o.confidence === "high") {
     const p = o.products[0];
     return [
       "## The customer's picture (matched to the store's catalogue)",
-      `The picture shows this store product: "${clean(p.title)}" (product id ${clean(p.productId)}). Treat it as the product she asks about.`,
+      `The picture shows this store product: "${clean(p.title)}" (product id ${clean(p.productId)}). Treat it as the product the customer asks about.`,
       "Its price and stock come only from the store's live data, never from this note.",
     ].join("\n");
   }
   return [
     "## The customer's picture (possible matches in the store's catalogue)",
     `The picture may show one of these store products, and it is not clear which: ${o.products.map((p) => `"${clean(p.title)}" (product id ${clean(p.productId)})`).join("; ")}.`,
-    "Ask her which one she means, by name, before saying anything about its price or stock. Never say it is in stock until she has confirmed which one.",
+    "Ask the customer which one they mean, by name, before saying anything about its price or stock. Never say it is in stock until they have confirmed which one.",
   ].join("\n");
 }

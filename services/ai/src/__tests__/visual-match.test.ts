@@ -167,7 +167,21 @@ describe("matchContent (on demand, F2.1)", () => {
     const { matchContent } = await import("../services/visual-match.service");
     const model = vi.fn();
     expect(await matchContent("T1", "c1", { db: contentDb({ id: "c1", mediaId: "m1", mediaUrl: "/api/uploads/x.jpg", _count: { matches: 2 } }), model, fetchImage, redis: redis() })).toMatchObject({ status: "skipped", reason: "already_matched" });
-    expect(await matchContent("T1", "c1", { db: contentDb({ id: "c1", mediaId: "m1", mediaType: "video", mediaUrl: "/api/uploads/v.mp4", thumbnailUrl: null, _count: { matches: 0 } }), model, fetchImage, redis: redis() })).toMatchObject({ status: "skipped", reason: "no_picture" });
+    expect(await matchContent("T1", "c1", { db: contentDb({ id: "c1", mediaId: "m1", mediaType: "video", mediaUrl: "/api/uploads/v.mp4", thumbnailUrl: null, _count: { matches: 0 } }), model, fetchImage, redis: redis(), analyzeVideo: async () => ({ status: "no_ffmpeg" }) })).toMatchObject({ status: "skipped", reason: "video_no_ffmpeg" });
     expect(model).not.toHaveBeenCalled();
+  });
+
+  it("★ a reel (P3): its video is analysed once and its match proposed; without ffmpeg the cover picture is used", async () => {
+    const { matchContent } = await import("../services/visual-match.service");
+    const upserts: any[] = [];
+    const db = (row: any) => ({ ...contentDb(row), instagramContentMatch: { upsert: async (a: any) => { upserts.push(a.create); return a.create; } } });
+    const analyzeVideo = vi.fn(async () => ({ status: "ok", match: { confidence: "high", products: [{ storeKey: "woo", productId: "p9", title: "Cloud hoodie", imageUrl: null }], reason: "ok" } as any }));
+    const reel = { id: "c1", mediaId: "r1", mediaType: "video", mediaUrl: "/api/uploads/r.mp4", thumbnailUrl: null, caption: "new", _count: { matches: 0 } };
+    expect(await matchContent("T1", "c1", { db: db(reel), analyzeVideo, redis: redis() })).toMatchObject({ status: "matched", confidence: "high", proposals: 1 });
+    expect(analyzeVideo).toHaveBeenCalledWith("T1", { url: "/api/uploads/r.mp4", cacheKey: "ig:r1" }, { caption: "new" });
+    expect(upserts[0]).toMatchObject({ productRef: "p9", status: "proposed" });
+    const model = vi.fn();
+    const r = await matchContent("T1", "c1", { db: db({ ...reel, thumbnailUrl: "/api/uploads/cover.jpg" }), analyzeVideo: async () => ({ status: "no_ffmpeg" }), model, fetchImage, redis: redis() });
+    expect(r.reason).not.toBe("video_no_ffmpeg");
   });
 });
