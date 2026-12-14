@@ -26,6 +26,7 @@ const cases: Array<[string, string]> = [
   ["shopify.get_returns", "handling_return"],
   ["get_fulfillment_status", "checking_delivery"],
   ["woocommerce.update_order_status", "updating_order"],
+  ["monday.order_status", "looking_up_order"],      // a lookup, not "working"
   ["update_customer", "saving_customer"],
   ["escalate_to_human", "handing_to_team"],
   ["query_records", "working"],
