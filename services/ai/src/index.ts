@@ -7,6 +7,7 @@ import knowledgeRoutes from "./routes/knowledge";
 import cannedRepliesRoutes from "./routes/canned-replies";
 import productsIndexRoutes from "./routes/products-index";
 import instagramContentRoutes, { internalRouter as instagramContentInternalRoutes } from "./routes/instagram-content";
+import commentJudgeInternalRoutes from "./routes/comment-judge";
 import knowledgeIngestRoutes from "./routes/knowledge-ingest";
 import knowledgeOauthRoutes from "./routes/knowledge-oauth";
 import productVideosInternalRoutes from "./routes/product-videos-internal";
@@ -144,6 +145,8 @@ app.use("/api", knowledgeIngestRoutes);
 app.use("/api/knowledge", knowledgeOauthRoutes);
 app.use("/api/internal/videos", productVideosInternalRoutes);
 app.use("/api/internal/instagram-content", instagramContentInternalRoutes);
+// The comment judge (P4): outside /api, so the gateway never routes to it (Backend-Team 12-14).
+app.use("/internal/comment-judge", commentJudgeInternalRoutes);
 app.use("/api/system-chat", systemChatRoutes);
 app.use("/api/tools", toolRoutes);
 // CRM OAuth (Zoho) must mount BEFORE integrationRoutes - the latter applies
