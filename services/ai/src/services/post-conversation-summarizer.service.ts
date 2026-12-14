@@ -344,14 +344,31 @@ function sparsifyPatch(patch: unknown, mentioned: Set<string>): Record<string, u
  * The business's clock (2026-12-14). The model was given "now" in bare UTC, so "tomorrow at 10" from an Israeli
  * customer became 10:00Z, i.e. 12:00 in Israel. It now gets the workspace's time zone and local time, writes times
  * with that offset, and a time it still writes without an offset is read on the business's clock, never as UTC.
- * The zone is the business-hours one (as tenantTimeZone elsewhere), else UTC.
+ * The zone is the business-hours one (as tenantTimeZone elsewhere), else its country's when it has one zone, else UTC.
  */
 async function workspaceTimeZone(tenantId: string): Promise<string> {
   try {
-    return parseBusinessHours(await readDurableSetting(tenantId, "businessHours"))?.timezone || "UTC";
+    const hours = parseBusinessHours(await readDurableSetting(tenantId, "businessHours"))?.timezone;
+    if (hours) return hours;
+  } catch { /* fall through */ }
+  // No business hours set (both dev tenants, 2026-12-14): the zone of the workspace's country when it has only one.
+  try {
+    const t = await prisma.tenant.findUnique({ where: { id: tenantId }, select: { defaultCountryCode: true } as any });
+    return countryTimeZone((t as any)?.defaultCountryCode) ?? "UTC";
   } catch {
     return "UTC";
   }
+}
+
+/** Countries with one time zone, by ISO code; a country with several (US, BR, RU...) is not guessed. */
+const SINGLE_ZONE: Record<string, string> = {
+  IL: "Asia/Jerusalem", GB: "Europe/London", IE: "Europe/Dublin", FR: "Europe/Paris", DE: "Europe/Berlin",
+  IT: "Europe/Rome", NL: "Europe/Amsterdam", BE: "Europe/Brussels", CH: "Europe/Zurich", AT: "Europe/Vienna",
+  GR: "Europe/Athens", CY: "Asia/Nicosia", PL: "Europe/Warsaw", RO: "Europe/Bucharest", AE: "Asia/Dubai",
+  JO: "Asia/Amman", EG: "Africa/Cairo", IN: "Asia/Kolkata", ZA: "Africa/Johannesburg", SG: "Asia/Singapore",
+};
+export function countryTimeZone(code: unknown): string | null {
+  return SINGLE_ZONE[String(code ?? "").trim().toUpperCase()] ?? null;
 }
 
 /** Minutes the zone is ahead of UTC at this instant (Asia/Jerusalem: 120 in winter, 180 in summer). */

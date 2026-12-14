@@ -5,7 +5,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
-const h = vi.hoisted(() => ({ reply: "", sent: [] as any[], hours: null as string | null }));
+const h = vi.hoisted(() => ({ reply: "", sent: [] as any[], hours: null as string | null, country: null as string | null }));
 
 vi.mock("@chatcenter/shared", () => ({
   prisma: {
@@ -13,6 +13,7 @@ vi.mock("@chatcenter/shared", () => ({
       { direction: "INBOUND", body: "תחזרו אליי מחר ב-10", senderName: null, messageType: "text", createdAt: new Date() },
     ]) },
     callAnalysis: { findUnique: vi.fn(async () => null) },
+    tenant: { findUnique: vi.fn(async () => (h.country ? { defaultCountryCode: h.country } : null)) },
   },
   readDurableSetting: vi.fn(async () => h.hours),
   parseBusinessHours: (raw: string | null) => (raw ? JSON.parse(raw) : null),
@@ -22,7 +23,7 @@ vi.mock("../services/ai.service", () => ({
   generateResponse: vi.fn(async (req: any) => { h.sent.push(req); return { content: h.reply }; }),
 }));
 
-import { summarizePostConversation, parseBusinessTime, renderNowBlock, zoneOffsetMinutes } from "../services/post-conversation-summarizer.service";
+import { summarizePostConversation, parseBusinessTime, renderNowBlock, zoneOffsetMinutes, countryTimeZone } from "../services/post-conversation-summarizer.service";
 
 const reply = (send_at_iso: string) => JSON.stringify({
   summary: "הלקוח ביקש שיחזרו אליו מחר ב-10.",
@@ -35,6 +36,7 @@ describe("the business's clock", () => {
     vi.setSystemTime(new Date("2026-12-14T08:30:00Z")); // 10:30 in Israel, winter (UTC+2)
     h.sent = [];
     h.hours = JSON.stringify({ timezone: "Asia/Jerusalem" });
+    h.country = null;
   });
   afterEach(() => vi.useRealTimers());
 
@@ -59,7 +61,16 @@ describe("the business's clock", () => {
     expect(parseBusinessTime("2026-12-15T10:00:00Z", "Asia/Jerusalem")?.toISOString()).toBe("2026-12-15T10:00:00.000Z");
   });
 
-  it("no business hours: UTC, as before", async () => {
+  it("★ no business hours: the workspace's country decides when it has one zone (IL)", async () => {
+    h.hours = null;
+    h.country = "IL";
+    h.reply = reply("2026-12-15T10:00:00");
+    const out = await summarizePostConversation({ tenantId: "t1", conversationId: "c1", channel: "chat" });
+    expect(out.suggested_followup?.send_at_iso).toBe("2026-12-15T08:00:00.000Z");
+    expect(countryTimeZone("us")).toBeNull();
+  });
+
+  it("no business hours, no single-zone country: UTC, as before", async () => {
     h.hours = null;
     h.reply = reply("2026-12-15T10:00:00");
     const out = await summarizePostConversation({ tenantId: "t1", conversationId: "c1", channel: "chat" });
