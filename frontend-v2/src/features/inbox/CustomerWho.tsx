@@ -1,6 +1,8 @@
 import { PersonName } from '@/features/customers/PersonName';
 
-import { customerLabel, visitorChannel } from '@/lib/customer-label';
+import { customerLabel } from '@/lib/customer-label';
+
+export { unnamedFor } from '@/lib/customer-label';
 
 /**
  * Who the conversation is with: the name, else the handle (a phone reads
@@ -24,19 +26,4 @@ export function CustomerWho({
       {label.handle}
     </bdi>
   );
-}
-
-/**
- * The word for nobody named (14.12, Supervisor): a website or store-chat
- * visitor is "Website visitor" - the customer list's own approved word -
- * and anyone else is `someone`. Backend stores an anonymous visitor with no
- * name, so this is what most website chats read.
- */
-export function unnamedFor(
-  channel: string | null | undefined,
-  someone: string,
-  customers: (key: string) => string,
-): string {
-  const visitor = visitorChannel(channel);
-  return visitor ? customers(`list.generic.${visitor}`) : someone;
 }

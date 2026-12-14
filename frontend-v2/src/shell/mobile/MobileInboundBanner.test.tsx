@@ -3,6 +3,7 @@ import { NextIntlClientProvider } from 'next-intl';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import common from '@/i18n/messages/en/common.json';
+import customers from '@/i18n/messages/en/customers.json';
 import inbox from '@/i18n/messages/en/inbox.json';
 import type { RealtimeEvent } from '@/realtime/events';
 
@@ -36,7 +37,7 @@ const message = (conversationId: string, messageId: string): RealtimeEvent => ({
 
 function show() {
   render(
-    <NextIntlClientProvider locale="en" messages={{ inbox, common }}>
+    <NextIntlClientProvider locale="en" messages={{ inbox, common, customers }}>
       <MobileInboundBanner meId="me" />
     </NextIntlClientProvider>,
   );
@@ -74,6 +75,20 @@ describe('MobileInboundBanner', () => {
     act(() => handler.current!(message('c3', 'm3')));
     const banner = await screen.findByTestId('mobile-inbound-banner');
     expect(banner).toHaveTextContent('052-123-4567');
+  });
+
+  it('★★ a nameless website visitor: "Website visitor", never the session id (14.12)', async () => {
+    row.mockResolvedValue({
+      customerName: null,
+      customerExternalId: 'sess_02c83bc6f00d',
+      channel: 'WEBCHAT',
+      assignedAgentId: null,
+    });
+    show();
+    act(() => handler.current!(message('c5', 'm5')));
+    const banner = await screen.findByTestId('mobile-inbound-banner');
+    expect(banner).toHaveTextContent('Website visitor');
+    expect(banner.textContent).not.toMatch(/sess_/);
   });
 
   it("★ a colleague's conversation: no banner", async () => {

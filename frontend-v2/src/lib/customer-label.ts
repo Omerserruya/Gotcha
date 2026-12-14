@@ -90,3 +90,18 @@ export function customerLabelText(row: Labelled): string | null {
   if (label === null) return null;
   return label.kind === 'name' ? label.name : label.handle;
 }
+
+/**
+ * The word for nobody named (14.12, Supervisor): a website or store-chat
+ * visitor is "Website visitor" - the customer list's own approved word -
+ * and anyone else is `someone`. Backend stores an anonymous visitor with no
+ * name, so this is what most website chats read.
+ */
+export function unnamedFor(
+  channel: string | null | undefined,
+  someone: string,
+  customers: (key: string) => string,
+): string {
+  const visitor = visitorChannel(channel);
+  return visitor ? customers(`list.generic.${visitor}`) : someone;
+}

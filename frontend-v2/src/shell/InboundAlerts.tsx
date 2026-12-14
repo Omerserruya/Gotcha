@@ -32,7 +32,7 @@ import {
   desktopPermission,
   readDeviceAlerts,
 } from '@/lib/inbound-alerts/settings';
-import { customerLabelText } from '@/lib/customer-label';
+import { customerLabelText, unnamedFor } from '@/lib/customer-label';
 import { personName } from '@/lib/shopper-name';
 import { logger } from '@/observability/logger';
 import type { RealtimeEvent } from '@/realtime/events';
@@ -69,6 +69,7 @@ const zoneSchema = z.object({
 export function InboundAlerts({ tenantId }: { readonly tenantId: string | null }) {
   const tin = useTranslations('inbox');
   const common = useTranslations('common');
+  const customers = useTranslations('customers');
   const locale = useLocale();
   const appZone = useTimeZone() ?? 'Asia/Jerusalem';
   const router = useRouter();
@@ -142,9 +143,9 @@ export function InboundAlerts({ tenantId }: { readonly tenantId: string | null }
    * message arrives - an event, not a render - so the alerter below is made
    * once and keeps its memory (messages heard, the last chime).
    */
-  const words = useRef({ tin, common, locale, router });
+  const words = useRef({ tin, common, customers, locale, router });
   useEffect(() => {
-    words.current = { tin, common, locale, router };
+    words.current = { tin, common, customers, locale, router };
   });
 
   const alerter = useRef<((event: RealtimeEvent) => Promise<void>) | null>(null);
@@ -166,11 +167,13 @@ export function InboundAlerts({ tenantId }: { readonly tenantId: string | null }
       readConversation: readGlance,
       chime: () => sharedChime().play(),
       popup: (alert) => {
-        const { tin: t, common: c, locale: lang } = words.current;
+        const { tin: t, common: c, customers: cu, locale: lang } = words.current;
         const said = quoteOf({ body: alert.body ?? '', messageType: alert.messageType });
         // Nothing to say is no alert (`planAlert` already held it back).
         if (said === null) return;
-        const title = personName(alert.name, (k) => c(`person.${k}`)) ?? t('queue.unnamed');
+        const title =
+          personName(alert.name, (k) => c(`person.${k}`)) ??
+          unnamedFor(alert.channel, t('queue.unnamed'), cu);
         // Words, or what was sent instead of words ("Photo"), as the inbox list says it.
         const body = 'text' in said ? firstLine(said.text) : t(`stream.quote.kind.${said.kind}`);
         void channelIconUrl(alert.channel).then((icon) =>
