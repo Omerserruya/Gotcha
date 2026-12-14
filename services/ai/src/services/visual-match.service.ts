@@ -735,10 +735,19 @@ export async function matchProductFromImage(
   const usage: Usage = { calls: 0, inputTokens: 0, outputTokens: 0, ms: 0 };
   const none = (reason: string, described: VisualDesc | null = null, candidates = 0): MatchResult => ({ confidence: "none", products: [], reason, described, candidates, usage });
   const r = deps.redis ?? getRedis();
-  const cacheKey = image.cacheKey ? `vis:match:${tenantId}:${image.cacheKey}` : null;
+  // The customer's words are part of the key (Backend-Team 12-14): a look matched for "do you have this?" is not the
+  // answer when a later turn names one item of the same picture ("and the shoes?"). No words: the picture's own key.
+  const said = String(context.text ?? "").replace(/\s+/g, " ").trim();
+  const cacheKey = image.cacheKey ? `vis:match:${tenantId}:${image.cacheKey}${said ? `:w:${crypto.createHash("sha256").update(said).digest("hex").slice(0, 12)}` : ""}` : null;
   if (cacheKey) {
     const hit = await r.get(cacheKey).catch(() => null);
     if (hit) { try { return { ...JSON.parse(hit), cached: true }; } catch { /* recompute */ } }
+    // The picture's match with no words (an IG item's, made when it was saved) still answers, unless it is a look:
+    // only a look's answer can change with the item the words name.
+    if (said) {
+      const base = await r.get(`vis:match:${tenantId}:${image.cacheKey}`).catch(() => null);
+      if (base) { try { const b = JSON.parse(base); if (!b?.look?.length) return { ...b, cached: true }; } catch { /* recompute */ } }
+    }
   }
   const fetchImage = deps.fetchImage ?? defaultFetchImage;
   const buf = image.bytes ?? (image.url ? await fetchImage(image.url).catch(() => null) : null);
@@ -847,7 +856,13 @@ export async function matchProductFromImage(
     let result: MatchResult;
     if (targets.length <= 1) result = await matchItem(targets[0] ?? null, several ? itemLine(targets[0]) : undefined);
     else result = lookResult(await Promise.all(targets.map((d) => matchItem(d, itemLine(d)))), usage);
-    if (cacheKey) await r.set(cacheKey, JSON.stringify({ ...result, usage: { calls: 0, inputTokens: 0, outputTokens: 0, ms: 0 } }), "EX", MATCH_CACHE_S).catch(() => undefined);
+    if (cacheKey) {
+      const saved = JSON.stringify({ ...result, usage: { calls: 0, inputTokens: 0, outputTokens: 0, ms: 0 } });
+      await r.set(cacheKey, saved, "EX", MATCH_CACHE_S).catch(() => undefined);
+      // Not a look: the picture's own key too (never over one already there), so a later turn's other words ("how much
+      // is it?") get the same product back, no new match (Backend-Team 12-14). A look stays under its words only.
+      if (said && !result.look?.length) await r.set(`vis:match:${tenantId}:${image.cacheKey}`, saved, "EX", MATCH_CACHE_S, "NX").catch(() => undefined);
+    }
     return result;
   } catch (err: any) {
     return none(err?.name === "AiUnitsExhaustedError" ? "units_refused" : "model_failed");
