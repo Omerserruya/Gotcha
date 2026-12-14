@@ -32,9 +32,9 @@ vi.mock('@/permissions/permissions-context', () => ({
   usePermissions: () => ({ canSee: () => true }),
 }));
 
-import { childrenFor, PRIMARY_NAVIGATION, viewInForce } from './navigation';
-import { PrimaryNavigation } from './PrimaryNavigation';
-import { destinations } from './command-palette-model';
+import { childrenFor, PRIMARY_NAVIGATION, viewInForce } from '@/shell/navigation';
+import { PrimaryNavigation } from '@/shell/PrimaryNavigation';
+import { destinations } from '@/shell/command-palette-model';
 
 const inbox = PRIMARY_NAVIGATION.find((item) => item.id === 'inbox')!;
 
