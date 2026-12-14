@@ -1,0 +1,52 @@
+/**
+ * Product cards on Instagram and Messenger (Instagram plan, cards, 2026-12-14): the carousel a v3 reply's card row
+ * carries (metadata.channelCards, built in services/ai from the store's live read) goes to the person on the channel.
+ *
+ * Called by v3-outbox right after it wrote the card row, so after the reply was delivered and passed the ownership
+ * gate, inside the reply window the reply itself just used. One try, never retried (the reply is already out; a
+ * second carousel would be worse than none): delivered, the row gets Meta's message id; not, the row is FAILED with
+ * the reason. Never throws, never undoes the reply.
+ */
+import { prisma, getOutboundAdapter, decryptCredentials, type ProductCardElement } from "@chatcenter/shared";
+
+export const CHANNEL_CARD_CHANNELS: ReadonlySet<string> = new Set(["INSTAGRAM", "MESSENGER"]);
+
+export interface ChannelCardsJob { tenantId: string; channel: string; channelAccountId: string; recipientExternalId?: string | null; turnId?: string | null }
+
+export interface ChannelCardsDeps {
+  db?: any;
+  adapterFor?: (channel: string) => any;
+}
+
+/** The carousel on a card row, or null. */
+export function channelCardsOf(metadata: unknown): ProductCardElement[] | null {
+  const c = (metadata as Record<string, unknown> | null)?.channelCards;
+  return Array.isArray(c) && c.length ? (c as ProductCardElement[]) : null;
+}
+
+export type ChannelCardsOutcome = "sent" | "not_sent" | "skipped";
+
+export async function sendChannelCards(job: ChannelCardsJob, rowId: string, cards: ProductCardElement[], deps: ChannelCardsDeps = {}): Promise<ChannelCardsOutcome> {
+  const db = deps.db ?? prisma;
+  if (!CHANNEL_CARD_CHANNELS.has(String(job.channel)) || !cards?.length) return "skipped";
+  const fail = async (why: string): Promise<ChannelCardsOutcome> => {
+    console.warn(`[channel-cards] turn=${job.turnId ?? "-"} row=${rowId} ${job.channel}: product cards not sent (${why})`);
+    await db.message.update({ where: { id: rowId }, data: { status: "FAILED", errorMessage: `Product cards not sent: ${why}` } }).catch(() => null);
+    return "not_sent";
+  };
+  try {
+    if (!job.recipientExternalId) return fail("no recipient");
+    const account = await db.channelAccount.findFirst({ where: { id: job.channelAccountId, tenantId: job.tenantId }, select: { credentials: true, externalId: true, isActive: true } });
+    if (!account || account.isActive === false) return fail("channel account missing or off");
+    const adapter = (deps.adapterFor ?? getOutboundAdapter)(job.channel);
+    if (typeof adapter?.sendProductCards !== "function") return fail("the channel has no product cards");
+    const raw = account.credentials;
+    const credentials = typeof raw === "string" ? decryptCredentials(raw) : raw;
+    const id = await adapter.sendProductCards(credentials, account.externalId, job.recipientExternalId, cards);
+    if (!id) return fail("Meta refused or nothing to send");
+    await db.message.update({ where: { id: rowId }, data: { externalMessageId: String(id) } }).catch(() => null);
+    return "sent";
+  } catch (err: any) {
+    return fail(String(err?.message ?? err).slice(0, 120));
+  }
+}
