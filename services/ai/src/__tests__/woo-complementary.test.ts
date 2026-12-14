@@ -218,6 +218,18 @@ describe("★ bought together (Instagram plan item 1)", () => {
     const got: any = await wooComplementaryProducts("T", "1", 3, { together: lookup([pair("4", 0.7), pair("2", 0.5), pair("5", 0.3)]), wooStoreKey: store });
     expect(got.result.map((p: any) => p.id)).toEqual([2, 5]);
   });
+  it("★ a new product with no pairs of its own: products of the kinds bought with its kind, marked as such, no share", async () => {
+    H.products = { "1": product(1), "8": product(8, { categories: [{ id: 9 }] }) };
+    const kinds = vi.fn(async () => ["8"]);
+    const got: any = await wooComplementaryProducts("T", "1", 3, { together: lookup([]), kinds, wooStoreKey: store });
+    expect(got.result.map((p: any) => [p.id, p.recommendation_source, "bought_together_share" in p])).toEqual([[8, "bought_together_kind", false]]);
+    expect(kinds.mock.calls[0].slice(0, 3)).toEqual(["T", KEY, "1"]);
+    expect(got.sources).toMatchObject({ boughtTogetherKind: 1 });
+    expect(got.sources.boughtTogether).toBeUndefined();
+    const notCalled = vi.fn(async () => ["8"]);
+    await wooComplementaryProducts("T", "1", 3, { together: lookup([pair("8", 0.5)]), kinds: notCalled, wooStoreKey: store });
+    expect(notCalled).not.toHaveBeenCalled();
+  });
   it("a share under 1 % is not stated at all (never 0 %)", async () => {
     H.products = { "1": product(1), "4": product(4, { categories: [{ id: 9 }] }) };
     const got: any = await wooComplementaryProducts("T", "1", 3, { together: lookup([pair("4", 0.004)]), wooStoreKey: store });

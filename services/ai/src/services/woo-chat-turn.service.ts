@@ -26,7 +26,7 @@ import {
   type WooProductCard,
 } from "@chatcenter/shared";
 import { executeAdapterTool, loadConnection } from "./connectors/integration-framework";
-import { boughtTogether, btLookupSize, withShare } from "./bought-together.service";
+import { boughtTogether, btLookupSize, withShare, kindPartners } from "./bought-together.service";
 import { recentlyListedWooProduct } from "./connectors/woo-listed-products";
 import { pagePriceFor, priceString, wholePercentOff } from "./woo-rendered-price.service";
 import { connectedWooStore } from "./website-widget.service";
@@ -307,7 +307,8 @@ export const WOO_COMPLEMENTARY_TOOL = {
       "Products from this store that go with one product: what the store links to it (cross-sells and upsells), " +
       "else what this store's customers often bought with it, else in-stock products from its category. Returns products to show as cards. " +
       "A product with recommendation_source \"bought_together\" is one other customers bought with it (bought_together_share: the percent of " +
-      "those orders); you may say so in general words, never as a promise.\n\n" +
+      "those orders); you may say so in general words, never as a promise. \"bought_together_kind\" is a product of a kind customers often buy with " +
+      "this kind; never say other customers bought this exact product with it.\n\n" +
       "WHEN TO USE: the customer has settled on a product you showed them (they said they will take it, asked how to order it, or added it to the cart). " +
       "Offer the add-ons once, briefly, after answering what they asked.\n\n" +
       "DO NOT USE: before the customer chose something, for a product you never showed them, or again for the same product.",
@@ -383,8 +384,8 @@ export async function wooComplementaryProducts(
   tenantId: string,
   productId: string,
   limit = WOO_COMPLEMENTARY_LIMIT,
-  opts: { exclude?: string[]; audience?: "men" | "women" | null; lang?: string; pick?: typeof aiRelatedPick; together?: typeof boughtTogether; wooStoreKey?: (tenantId: string) => Promise<string | null> } = {},
-): Promise<{ ok: true; result: any[]; anchorName: string; sources: { linked: number; otherKinds: number; boughtTogether?: number; picked?: "ai" | "cache" | "fallback" | null } } | { ok: false; reason: string }> {
+  opts: { exclude?: string[]; audience?: "men" | "women" | null; lang?: string; pick?: typeof aiRelatedPick; together?: typeof boughtTogether; kinds?: typeof kindPartners; wooStoreKey?: (tenantId: string) => Promise<string | null> } = {},
+): Promise<{ ok: true; result: any[]; anchorName: string; sources: { linked: number; otherKinds: number; boughtTogether?: number; boughtTogetherKind?: number; picked?: "ai" | "cache" | "fallback" | null } } | { ok: false; reason: string }> {
   const id = String(productId ?? "").trim();
   if (!/^\d{1,12}$/.test(id)) return { ok: false, reason: "complementary_products needs the numeric product_id of the product the customer chose." };
   const read = (toolFunctionName: string, args: Record<string, unknown>) =>
@@ -422,6 +423,18 @@ export async function wooComplementaryProducts(
     const bought = partnerIds.map((x) => byId.get(x)).filter(Boolean).slice(0, limit)
       .map((p: any) => withShare({ ...p, recommendation_source: "bought_together" }, share.get(String(p.id))));
     if (bought.length) return { ok: true, result: bought, anchorName: String(raw?.name ?? ""), sources: { linked: 0, otherKinds: 0, boughtTogether: bought.length, picked: null } };
+  }
+  // A product with no pairs of its own yet (a new one): products of the kinds customers buy with its kinds.
+  if (storeKey && !together.length) {
+    const kindIds = (await (opts.kinds ?? kindPartners)(tenantId, storeKey, id, btLookupSize(limit, excluded.size)).catch(() => [])).filter((x) => !excluded.has(x));
+    if (kindIds.length) {
+      const got = await read("woocommerce.list_products", { include: kindIds, in_stock: true, per_page: Math.min(100, kindIds.length) });
+      const found = (got.ok && Array.isArray(got.result) ? (got.result as any[]) : []).filter(sellable);
+      const forWhom = found.length ? await audienceGate(raw, opts.audience ?? null, read) : () => true;
+      const byId = new Map(found.filter(forWhom).map((p) => [String(p.id), p]));
+      const kinds = kindIds.map((x) => byId.get(x)).filter(Boolean).slice(0, limit).map((p: any) => ({ ...p, recommendation_source: "bought_together_kind" }));
+      if (kinds.length) return { ok: true, result: kinds, anchorName: String(raw?.name ?? ""), sources: { linked: 0, otherKinds: 0, boughtTogetherKind: kinds.length, picked: null } };
+    }
   }
 
   let otherKinds: any[] = [];

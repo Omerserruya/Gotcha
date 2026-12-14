@@ -11,6 +11,7 @@
  *   source and share, so the reply can say "most customers who took this also took...".
  * - No model call. Off unless BOUGHT_TOGETHER=on; BOUGHT_TOGETHER_TENANTS limits it (dev: GOTCHA Demo only).
  */
+import { createHash } from "crypto";
 import { prisma } from "@chatcenter/shared";
 import { executeAdapterTool } from "./connectors/integration-framework";
 
@@ -21,6 +22,8 @@ export const BT_MIN_CONFIDENCE = 0.1;
 /** Partners kept per product (the best by confidence, then lift). */
 export const BT_MAX_PARTNERS = 10;
 const SHOPIFY_SLICE_DAYS = 10;
+const SHOPIFY_PAGE = 250;
+const SHOPIFY_MIN_SLICE_MS = 3600 * 1000;
 const DAY = 24 * 3600 * 1000;
 
 export interface PairRow { productId: string; partnerId: string; together: number; anchorOrders: number; confidence: number; lift: number }
@@ -89,7 +92,7 @@ const defaultRead: ReadTool = (tenantId, tool, args) => executeAdapterTool({ ten
 const itemsOf = (o: any): string[] => (Array.isArray(o?.line_items) ? o.line_items : []).map((li: any) => li?.product_id).filter((x: any) => x != null && String(x) !== "0").map(String);
 
 /** A Woo store's paid orders of the window, newest first, up to the cap. */
-export async function wooOrders(tenantId: string, now: number, read: ReadTool = defaultRead): Promise<string[][]> {
+export async function wooOrders(tenantId: string, now: number, read: ReadTool = defaultRead): Promise<string[][] & { capped?: boolean }> {
   const after = new Date(now - BT_WINDOW_DAYS * DAY).toISOString();
   const out: string[][] = [];
   for (const status of ["completed", "processing"]) {
@@ -100,36 +103,59 @@ export async function wooOrders(tenantId: string, now: number, read: ReadTool = 
       if (rows.length < 100) break;
     }
   }
-  return out.slice(0, BT_MAX_ORDERS);
+  const kept: string[][] & { capped?: boolean } = out.slice(0, BT_MAX_ORDERS);
+  if (out.length >= BT_MAX_ORDERS) kept.capped = true;
+  return kept;
 }
 
-/** A Shopify store's paid orders of the window, read in slices (its tool returns at most 250 per period). */
-export async function shopifyOrders(tenantId: string, now: number, read: ReadTool = defaultRead): Promise<string[][]> {
-  const out: string[][] = [];
+/**
+ * A Shopify store's paid orders of the window. Shopify gives at most SHOPIFY_PAGE (250) orders a page, and our
+ * search_orders tool reads one page (the API itself pages further), so a slice that comes back full is split in two
+ * until it is not, down to SHOPIFY_MIN_SLICE_MS. The real limit is then BT_MAX_ORDERS, our choice; `capped` says it
+ * was reached (the newest orders are read first). Without read_all_orders Shopify shows 60 days, our window anyway.
+ */
+export async function shopifyOrders(tenantId: string, now: number, read: ReadTool = defaultRead): Promise<string[][] & { capped?: boolean }> {
+  const out: string[][] & { capped?: boolean } = [];
+  const slice = async (from: number, to: number): Promise<void> => {
+    if (out.length >= BT_MAX_ORDERS) { out.capped = true; return; }
+    const r = await read(tenantId, "shopify.search_orders", { created_from: new Date(from).toISOString(), created_to: new Date(to).toISOString(), financial_status: "paid", limit: SHOPIFY_PAGE });
+    const rows = r.ok && Array.isArray(r.result) ? r.result : [];
+    if (rows.length >= SHOPIFY_PAGE && to - from > SHOPIFY_MIN_SLICE_MS) {
+      const mid = Math.floor((from + to) / 2);
+      await slice(mid, to);
+      await slice(from, mid);
+      return;
+    }
+    if (rows.length >= SHOPIFY_PAGE) out.capped = true; // a full hour: more orders than one read can see
+    for (const o of rows) { if (out.length >= BT_MAX_ORDERS) { out.capped = true; break; } out.push(itemsOf(o)); }
+  };
   for (let end = now; end > now - BT_WINDOW_DAYS * DAY && out.length < BT_MAX_ORDERS; end -= SHOPIFY_SLICE_DAYS * DAY) {
-    const start = Math.max(now - BT_WINDOW_DAYS * DAY, end - SHOPIFY_SLICE_DAYS * DAY);
-    const r = await read(tenantId, "shopify.search_orders", { created_from: new Date(start).toISOString(), created_to: new Date(end).toISOString(), financial_status: "paid", limit: 250 });
-    for (const o of r.ok && Array.isArray(r.result) ? r.result : []) out.push(itemsOf(o));
+    await slice(Math.max(now - BT_WINDOW_DAYS * DAY, end - SHOPIFY_SLICE_DAYS * DAY), end);
   }
-  return out.slice(0, BT_MAX_ORDERS);
+  if (out.length >= BT_MAX_ORDERS) out.capped = true;
+  return out;
 }
 
 export interface BtDeps { db?: any; read?: ReadTool; now?: () => number; store?: (tenantId: string) => Promise<string | null> }
 const defaultStore = async (tenantId: string) => (await (await import("./product-index-screen.service")).tenantStore(tenantId))?.storeKey ?? null;
 
 /** Recount one store's pairs and replace its rows. Never throws. */
-export async function refreshStorePairs(tenantId: string, storeKey: string, deps: BtDeps = {}): Promise<{ ordersSeen: number; pairs: number } | { error: string }> {
+export async function refreshStorePairs(tenantId: string, storeKey: string, deps: BtDeps = {}): Promise<{ ordersSeen: number; pairs: number; kindPairs: number; capped: boolean } | { error: string }> {
   const db = deps.db ?? prisma;
   const now = (deps.now ?? Date.now)();
   try {
     const orders = storeKey.startsWith("shopify:") ? await shopifyOrders(tenantId, now, deps.read) : await wooOrders(tenantId, now, deps.read);
     const { pairs, ordersSeen } = countPairs(orders);
+    // The same orders at the level of the products' groups (categories, type, tags in the index), for a product with no
+    // pairs of its own yet (a new one): stored in the same table under group keys (KIND_PREFIX).
+    const groups = await groupsOfStore(db, tenantId, storeKey);
+    const kinds = countGroupPairs(orders, groups);
     const at = new Date(now);
     await db.$transaction([
       db.productPair.deleteMany({ where: { tenantId, storeKey } }),
-      db.productPair.createMany({ data: pairs.map((p) => ({ tenantId, storeKey, ...p, ordersSeen, computedAt: at })) }),
+      db.productPair.createMany({ data: [...pairs, ...kinds].map((p) => ({ tenantId, storeKey, ...p, ordersSeen, computedAt: at })) }),
     ]);
-    return { ordersSeen, pairs: pairs.length };
+    return { ordersSeen, pairs: pairs.length, kindPairs: kinds.length, capped: !!orders.capped };
   } catch (err: any) {
     return { error: String(err?.message ?? err).slice(0, 160) };
   }
@@ -163,7 +189,7 @@ export async function runBoughtTogetherTick(deps: BtDeps = {}): Promise<void> {
     const store = await (deps.store ?? defaultStore)(tenantId).catch(() => null);
     if (!store) continue;
     const r = await refreshStorePairs(tenantId, store, deps);
-    console.log(`[bought-together] tenant=${tenantId} ${"error" in r ? `failed: ${r.error}` : `orders=${r.ordersSeen} pairs=${r.pairs}`}`);
+    console.log(`[bought-together] tenant=${tenantId} ${"error" in r ? `failed: ${r.error}` : `orders=${r.ordersSeen} pairs=${r.pairs} kind_pairs=${r.kindPairs}${r.capped ? ` capped_at=${BT_MAX_ORDERS} (only the newest orders of the window were read)` : ""}`}`);
   }
 }
 
@@ -183,6 +209,84 @@ export async function startBoughtTogetherScheduler(): Promise<void> {
     .catch((err) => console.error("[bought-together] failed to schedule tick:", err?.message));
   createWorker(QUEUE, async () => { await runBoughtTogetherTick(); }, 1);
   console.log(`[bought-together] scheduler started (cron="${CRON}")`);
+}
+
+// ── Kinds: the fallback for a product with no pairs of its own (Supervisor 12-14, the plan's second step) ──────────
+//
+// A group is any of a product's categories in the index (Woo categories, Shopify type, tags). Within an order, a pair
+// of groups counts only ACROSS two different products (a product's own groups always come together). Kept with at
+// least BT_MIN_TOGETHER orders, confidence BT_MIN_CONFIDENCE and lift KIND_MIN_LIFT (a group that comes with everything,
+// such as an audience, is no signal). Stored under KIND_PREFIX + a short hash of the group's name.
+
+export const KIND_PREFIX = "k:";
+export const KIND_MIN_LIFT = 1.5;
+const KIND_GROUPS_MAX = 12;
+const KIND_ORDER_PRODUCTS_MAX = 20;
+const KIND_INDEX_MAX = 5000;
+
+export const kindKey = (group: string) => KIND_PREFIX + createHash("sha1").update(group.trim().toLowerCase()).digest("hex").slice(0, 16);
+
+async function groupsOfStore(db: any, tenantId: string, storeKey: string): Promise<Map<string, string[]>> {
+  const rows: any[] = await Promise.resolve(db.productIndex?.findMany?.({ where: { tenantId, storeKey }, select: { productId: true, categories: true }, take: KIND_INDEX_MAX }) ?? []).catch(() => []);
+  return new Map(rows.map((r) => [String(r.productId), (Array.isArray(r.categories) ? r.categories : []).slice(0, KIND_GROUPS_MAX).map((c: string) => kindKey(c))]));
+}
+
+export function countGroupPairs(orders: string[][], groupsOf: Map<string, string[]>, min = { together: BT_MIN_TOGETHER, confidence: BT_MIN_CONFIDENCE, lift: KIND_MIN_LIFT }): PairRow[] {
+  const per = new Map<string, number>();
+  const both = new Map<string, number>();
+  let seen = 0;
+  for (const raw of orders) {
+    const ids = [...new Set(raw.map(String))].filter((id) => groupsOf.get(id)?.length).slice(0, KIND_ORDER_PRODUCTS_MAX);
+    if (!ids.length) continue;
+    seen++;
+    const inOrder = new Set(ids.flatMap((id) => groupsOf.get(id)!));
+    for (const g of inOrder) per.set(g, (per.get(g) ?? 0) + 1);
+    const cross = new Set<string>();
+    for (const a of ids) for (const b of ids) {
+      if (a === b) continue;
+      const gb = new Set(groupsOf.get(b)!);
+      for (const x of groupsOf.get(a)!) for (const y of gb) if (x !== y && !groupsOf.get(a)!.includes(y)) cross.add(`${x}\u0000${y}`);
+    }
+    for (const k of cross) both.set(k, (both.get(k) ?? 0) + 1);
+  }
+  const out: PairRow[] = [];
+  for (const [k, n] of both) {
+    if (n < min.together) continue;
+    const [x, y] = k.split("\u0000");
+    const confidence = n / per.get(x)!;
+    const lift = confidence / (per.get(y)! / seen);
+    if (confidence < min.confidence || lift < min.lift) continue;
+    out.push({ productId: x, partnerId: y, together: n, anchorOrders: per.get(x)!, confidence: round(confidence), lift: round(lift) });
+  }
+  const byGroup = new Map<string, PairRow[]>();
+  for (const r of out) (byGroup.get(r.productId) ?? byGroup.set(r.productId, []).get(r.productId)!).push(r);
+  return [...byGroup.values()].flatMap((rows) => rows.sort((p, q) => q.lift - p.lift || q.together - p.together).slice(0, BT_MAX_PARTNERS));
+}
+
+/**
+ * Products of the kinds this store's customers buy with the anchor's kinds, for a product with no pairs of its own.
+ * A candidate in one of the anchor's telling groups (one with kind pairs) is a substitute and never offered; the best partner
+ * group decides the order. Ids only; the caller reads stock and marks them "bought_together_kind".
+ */
+export async function kindPartners(tenantId: string, storeKey: string, productId: string, limit = 3, db: any = prisma): Promise<string[]> {
+  const rows: any[] = await db.productIndex.findMany({ where: { tenantId, storeKey }, select: { productId: true, categories: true }, take: KIND_INDEX_MAX }).catch(() => []);
+  const groups = new Map(rows.map((r) => [String(r.productId), new Set<string>((Array.isArray(r.categories) ? r.categories : []).slice(0, KIND_GROUPS_MAX).map((c: string) => kindKey(c)))]));
+  const mine = groups.get(String(productId));
+  if (!mine?.size) return [];
+  const pairs: any[] = await db.productPair.findMany({ where: { tenantId, storeKey, productId: { in: [...mine] } }, orderBy: [{ lift: "desc" }], take: 50 }).catch(() => []);
+  const score = new Map<string, number>();
+  for (const p of pairs) if (!mine.has(p.partnerId)) score.set(p.partnerId, Math.max(score.get(p.partnerId) ?? 0, Number(p.lift) || 0));
+  if (!score.size) return [];
+  // The anchor's telling groups: those with kind pairs of their own (a group on everything, such as an audience, has none).
+  const telling = new Set(pairs.map((p) => String(p.productId)));
+  const ranked: Array<{ id: string; s: number }> = [];
+  for (const [id, g] of groups) {
+    if (id === String(productId) || !g.size) continue;
+    if ([...g].some((x) => telling.has(x))) continue; // the same kind as the anchor: a substitute, not a partner
+    const s = Math.max(0, ...[...g].map((x) => score.get(x) ?? 0));
+    if (s > 0) ranked.push({ id, s });
+  }
+  return ranked.sort((a, b) => b.s - a.s).slice(0, limit).map((r) => r.id);
 }
 
 export interface ScreenPartner { productId: string; title: string; imageUrl: string | null; confidencePct: number; orderCount: number }

@@ -4,7 +4,7 @@ import { describe, it, expect, vi } from "vitest";
 vi.mock("@chatcenter/shared", () => ({ prisma: {}, createWorker: vi.fn() }));
 vi.mock("../services/connectors/integration-framework", () => ({ executeAdapterTool: vi.fn(async () => { throw new Error("tests pass read"); }) }));
 
-import { countPairs, refreshStorePairs, boughtTogether, wooOrders, shopifyOrders, runBoughtTogetherTick, boughtTogetherOn, boughtTogetherTenant, withShare, btLookupSize, BT_MAX_PARTNERS, BT_WINDOW_DAYS } from "../services/bought-together.service";
+import { countPairs, refreshStorePairs, boughtTogether, wooOrders, shopifyOrders, runBoughtTogetherTick, boughtTogetherOn, boughtTogetherTenant, withShare, btLookupSize, countGroupPairs, kindPartners, kindKey, BT_MAX_PARTNERS, BT_WINDOW_DAYS, BT_MAX_ORDERS } from "../services/bought-together.service";
 
 const NOW = Date.parse("2026-12-14T10:00:00Z");
 const many = (n: number, ids: string[]) => Array.from({ length: n }, () => ids);
@@ -76,7 +76,7 @@ describe("refreshStorePairs / boughtTogether", () => {
     const d = db();
     const orders = [...many(5, ["hoodie", "beanie"]), ...many(4, ["hoodie", "gone"]), ...many(3, ["hoodie", "scarf"])];
     const read = async (_t: string, _tool: string, a: any) => ({ ok: true, result: a.status === "completed" && a.page === 1 ? orders.map((ids) => ({ id: 99, billing: { email: "x@y.z" }, total: "100", line_items: ids.map((product_id) => ({ product_id })) })) : [] });
-    expect(await refreshStorePairs("T", "s", { db: d, read, now: () => NOW })).toEqual({ ordersSeen: 12, pairs: 6 });
+    expect(await refreshStorePairs("T", "s", { db: d, read, now: () => NOW })).toMatchObject({ ordersSeen: 12, pairs: 6, capped: false });
     expect(d.rows.some((r) => r.productId === "old")).toBe(false);
     expect(Object.keys(d.rows[0]).sort()).toEqual(["anchorOrders", "computedAt", "confidence", "lift", "ordersSeen", "partnerId", "productId", "storeKey", "tenantId", "together"]);
     const partners = await boughtTogether("T", "s", "hoodie", 3, d);
@@ -141,5 +141,69 @@ describe("the products screen (F4.1)", () => {
       source: "bought_together", windowDays: 60, partners: [{ productId: "4", title: "Beanie", imageUrl: "https://x/b.jpg", confidencePct: 60, orderCount: 6 }],
     });
     expect((await boughtTogetherForScreen("T", "1", { db, store: async () => null })).partners).toEqual([]);
+  });
+});
+
+describe("★ kinds: the fallback for a product with no pairs of its own", () => {
+  // Hoodies (h1, h2) go with hats (t1); everything is tagged "Men"; h3 is a new hoodie nobody bought yet.
+  const cats: Record<string, string[]> = { h1: ["Hoodies", "Men", "Navy"], h2: ["Hoodies", "Men", "Grey"], h3: ["Hoodies", "Men", "Cream"], t1: ["Hats", "Men"], t2: ["Hats", "Men"], s1: ["Socks", "Men"], j1: ["Jeans", "Men"] };
+  const groupsOf = new Map(Object.entries(cats).map(([id, c]) => [id, c.map(kindKey)]));
+  const orders = [...many(3, ["h1", "t1"]), ...many(2, ["h2", "t2"]), ...many(6, ["j1"]), ...many(4, ["s1"]), ["h1", "s1"]];
+  it("pairs of groups only across two products; a group that comes with everything is no signal", () => {
+    const rows = countGroupPairs(orders, groupsOf);
+    const has = (a: string, b: string) => rows.some((r) => r.productId === kindKey(a) && r.partnerId === kindKey(b));
+    expect(has("Hoodies", "Hats")).toBe(true);
+    expect(has("Hoodies", "Navy")).toBe(false); // the same product's own tags
+    expect(rows.some((r) => r.partnerId === kindKey("Men") || r.productId === kindKey("Men"))).toBe(false); // lift 1
+    expect(has("Hoodies", "Socks")).toBe(false); // once only
+  });
+  it("a new hoodie gets a hat; never another hoodie (a substitute); nothing without kind pairs", async () => {
+    const pairs = countGroupPairs(orders, groupsOf).map((p) => ({ tenantId: "T", storeKey: "s", ...p }));
+    const db = {
+      productIndex: { findMany: async () => Object.entries(cats).map(([productId, categories]) => ({ productId, categories })) },
+      productPair: { findMany: async (a: any) => pairs.filter((p) => a.where.productId.in.includes(p.productId)) },
+    };
+    const got = await kindPartners("T", "s", "h3", 3, db);
+    expect(got.slice(0, 2).sort()).toEqual(["t1", "t2"]);
+    expect(got.some((x) => x.startsWith("h"))).toBe(false);
+    expect(await kindPartners("T", "s", "j1", 3, db)).toEqual([]);
+  });
+  it("the refresh writes the kind rows beside the product rows, and says when the order cap was reached", async () => {
+    const written: any[] = [];
+    const db = {
+      $transaction: async (o: any[]) => Promise.all(o),
+      productIndex: { findMany: async () => Object.entries(cats).map(([productId, categories]) => ({ productId, categories })) },
+      productPair: { deleteMany: async () => ({}), createMany: async (a: any) => { written.push(...a.data); } },
+    };
+    const read = async (_t: string, _tool: string, a: any) => ({ ok: true, result: a.status === "completed" && a.page === 1 ? orders.map((ids) => ({ line_items: ids.map((product_id) => ({ product_id })) })) : [] });
+    const r: any = await refreshStorePairs("T", "s", { db, read, now: () => NOW });
+    expect(r).toMatchObject({ ordersSeen: 16, capped: false });
+    expect(r.kindPairs).toBeGreaterThan(0);
+    expect(written.some((w) => w.productId === kindKey("Hoodies"))).toBe(true);
+    expect(written.some((w) => w.productId === "h1" && w.partnerId === "t1")).toBe(true);
+  });
+});
+
+describe("★ Shopify: a full slice is split until it is not; the real limit is our BT_MAX_ORDERS", () => {
+  it("a 10-day slice with 250 orders is read again in halves; under 250 each, all are kept", async () => {
+    const calls: Array<[number, number]> = [];
+    const read = vi.fn(async (_t: string, _tool: string, a: any) => {
+      const from = Date.parse(a.created_from), to = Date.parse(a.created_to);
+      calls.push([from, to]);
+      const days = (to - from) / 86400000;
+      // the newest 10 days hold 300 orders (one read sees 250), every other slice 10
+      const inNewest = to > NOW - 10 * 86400000;
+      const n = inNewest ? Math.min(250, Math.round(300 * days / 10)) : 10;
+      return { ok: true, result: Array.from({ length: n }, () => ({ line_items: [{ product_id: 1 }, { product_id: 2 }] })) };
+    });
+    const orders = await shopifyOrders("T", NOW, read);
+    expect(orders.length).toBe(300 + 5 * 10);
+    expect(orders.capped).toBeFalsy();
+    expect(calls.length).toBe(1 + 2 + 5);
+  });
+  it("capped when the cap is reached", async () => {
+    const read = vi.fn(async () => ({ ok: true, result: Array.from({ length: 200 }, () => ({ line_items: [{ product_id: 1 }] })) }));
+    const orders = await shopifyOrders("T", NOW, read);
+    expect(orders.length).toBeLessThanOrEqual(BT_MAX_ORDERS);
   });
 });

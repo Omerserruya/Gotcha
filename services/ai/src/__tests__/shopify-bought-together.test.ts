@@ -24,10 +24,11 @@ vi.mock("@chatcenter/shared", () => ({
   decryptCredentials: (v: unknown) => v,
 }));
 
-const BT = vi.hoisted(() => ({ rows: [] as any[], calls: [] as any[] }));
+const BT = vi.hoisted(() => ({ rows: [] as any[], calls: [] as any[], kinds: [] as string[], kindCalls: [] as any[] }));
 vi.mock("../services/bought-together.service", async (orig) => ({
   ...((await orig()) as any),
   boughtTogether: async (...a: any[]) => { BT.calls.push(a); return BT.rows; },
+  kindPartners: async (...a: any[]) => { BT.kindCalls.push(a); return BT.kinds; },
 }));
 
 import ShopifyAdapter from "../services/connectors/shopify.adapter";
@@ -54,7 +55,7 @@ function stub(o: { curated?: string[] } = {}) {
 }
 const run = (args: any): Promise<any[]> => ShopifyAdapter.execute({ ctx: CTX, toolName: "complementary_products", args, credentials: { accessToken: "shpat_test" }, config: { shopDomain: "test-shop.myshopify.com" } } as any) as Promise<any[]>;
 
-beforeEach(() => { BT.rows = []; BT.calls = []; });
+beforeEach(() => { BT.rows = []; BT.calls = []; BT.kinds = []; BT.kindCalls = []; });
 
 describe("★ Shopify complementary_products: merchant, then bought together, then inferred", () => {
   it("bought together, in stock, the most frequent first, with its share; asked for this store's key", async () => {
@@ -72,5 +73,17 @@ describe("★ Shopify complementary_products: merchant, then bought together, th
     BT.rows = [];
     stub();
     expect((await run({ product_id: "1" })).map((p: any) => [String(p.id), p.recommendation_source])).toEqual([["7", "inferred"]]);
+  });
+  it("★ a new product with no pairs: products of the kinds bought with its kind, in stock, no share; then inferred", async () => {
+    BT.kinds = ["3", "8"];
+    stub();
+    const out: any[] = await run({ product_id: "1" });
+    expect(out.map((p) => [String(p.id), p.recommendation_source, "bought_together_share" in p])).toEqual([["8", "bought_together_kind", false]]);
+    expect(BT.kindCalls[0].slice(0, 3)).toEqual(["t1", "shopify:test-shop.myshopify.com", "1"]);
+    BT.rows = [{ partnerId: "4", confidence: 0.6 }];
+    BT.kindCalls = [];
+    stub();
+    await run({ product_id: "1" });
+    expect(BT.kindCalls).toEqual([]);
   });
 });
