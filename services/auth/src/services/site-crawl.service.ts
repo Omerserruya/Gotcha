@@ -311,7 +311,7 @@ export async function fetchPageForCrawl(
 // details, and knowledge actually live. Bilingual (EN + HE) because Hebrew
 // stores label these in Hebrew even when the slug is English.
 export const LINK_KEYWORDS =
-  /(about|faq|help|support|contact|shipping|deliver|return|refund|exchange|warranty|policy|policies|terms|privacy|legal|pricing|plans|q-?a|אודות|צור.?קשר|יצירת.?קשר|שאלות|עזרה|תמיכה|משלוח|החזר|החזרה|החזרות|ביטול|תקנון|מדיניות|פרטיות|אחריות|תנאי)/i;
+  /(about|faq|help|support|contact|size|sizing|guide|מידות|מדריך|shipping|deliver|return|refund|exchange|warranty|policy|policies|terms|privacy|legal|pricing|plans|q-?a|אודות|צור.?קשר|יצירת.?קשר|שאלות|עזרה|תמיכה|משלוח|החזר|החזרה|החזרות|ביטול|תקנון|מדיניות|פרטיות|אחריות|תנאי)/i;
 
 // Well-known convention paths we always TRY even if not linked from the home
 // page - most false negatives on Shopify/WordPress stores are policies that
@@ -324,6 +324,8 @@ export const CANDIDATE_PATHS = [
   "/pages/shipping", "/pages/returns", "/pages/warranty", "/pages/terms", "/pages/accessibility",
   "/contact", "/contact-us", "/faq", "/about", "/terms", "/privacy",
   "/shipping", "/returns", "/refund-policy", "/policies", "/help", "/support",
+  // A size guide is the page a fashion store's customers ask about most (2026-12-14, test org: never read).
+  "/size-guide", "/pages/size-guide", "/size-chart",
 ];
 
 /**
