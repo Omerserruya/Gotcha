@@ -7,6 +7,7 @@ import knowledgeRoutes from "./routes/knowledge";
 import cannedRepliesRoutes from "./routes/canned-replies";
 import productsIndexRoutes from "./routes/products-index";
 import instagramContentRoutes, { internalRouter as instagramContentInternalRoutes } from "./routes/instagram-content";
+import commentJudgeInternalRoutes from "./routes/comment-judge";
 import knowledgeIngestRoutes from "./routes/knowledge-ingest";
 import knowledgeOauthRoutes from "./routes/knowledge-oauth";
 import productVideosInternalRoutes from "./routes/product-videos-internal";
@@ -144,6 +145,8 @@ app.use("/api", knowledgeIngestRoutes);
 app.use("/api/knowledge", knowledgeOauthRoutes);
 app.use("/api/internal/videos", productVideosInternalRoutes);
 app.use("/api/internal/instagram-content", instagramContentInternalRoutes);
+// The comment judge (P4): outside /api, so the gateway never routes to it (Backend-Team 12-14).
+app.use("/internal/comment-judge", commentJudgeInternalRoutes);
 app.use("/api/system-chat", systemChatRoutes);
 app.use("/api/tools", toolRoutes);
 // CRM OAuth (Zoho) must mount BEFORE integrationRoutes - the latter applies
@@ -310,6 +313,8 @@ startProductIndexScheduler();
 // Product photos described once for matching a customer's picture (Instagram plan P2). VISUAL_DESCRIBE=off turns it off.
 import { startVisualDescribeScheduler } from "./services/visual-match.service";
 startVisualDescribeScheduler().catch((err) => console.error("[visual-describe] failed to start:", err?.message));
+import { startBoughtTogetherScheduler } from "./services/bought-together.service";
+startBoughtTogetherScheduler().catch((err) => console.error("[bought-together] failed to start:", err?.message));
 // Relevance labels for every conversation of every tenant unless RELEVANCE_CLASSIFY_EXCLUDE names it ("*" = none).
 import { startRelevanceWorker } from "./workers/relevance/worker";
 startRelevanceWorker();

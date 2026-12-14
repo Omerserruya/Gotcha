@@ -8774,3 +8774,30 @@ model InstagramContentMatch {
   @@index([tenantId, status])
   @@map("instagram_content_matches")
 }
+
+/// Bought together (2026-12-14, Instagram plan item 1): which products this store's customers buy in the same order.
+/// Aggregates only, recounted daily by services/ai bought-together.service from the last 60 days of paid orders: no
+/// order ids, customers, amounts or single order dates. A tenant's store rows are replaced together. No foreign key, as
+/// product_index: storeKey is the store URL (WooCommerce) or "shopify:<shop domain>".
+model ProductPair {
+  id           String   @id @default(cuid())
+  tenantId     String   @map("tenant_id")
+  storeKey     String   @map("store_key")
+  productId    String   @map("product_id")
+  partnerId    String   @map("partner_id")
+  /// Orders with both products.
+  together     Int
+  /// Orders with productId.
+  anchorOrders Int      @map("anchor_orders")
+  /// together / anchorOrders.
+  confidence   Float
+  /// confidence / (the partner's share of all orders).
+  lift         Float
+  /// Orders read in this count.
+  ordersSeen   Int      @map("orders_seen")
+  computedAt   DateTime @map("computed_at")
+
+  @@unique([tenantId, storeKey, productId, partnerId])
+  @@index([tenantId, storeKey, productId])
+  @@map("product_pairs")
+}

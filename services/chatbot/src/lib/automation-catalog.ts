@@ -255,6 +255,9 @@ const NODES: NodeDef[] = [
   { type: "send_buttons", group: "send", label: "Buttons", description: "Up to 3, each a branch", channels: ["WHATSAPP", "INSTAGRAM", "MESSENGER", "WEBCHAT"], outputs: ["next"], synonyms: ["buttons", "quick reply", "options", "menu"], sends: true, needsWindow: true, limits: { maxButtons: LIMITS.buttons, titleMax: LIMITS.buttonTitle } },
   { type: "send_list", group: "send", label: "List", description: "Up to 10 options", channels: ["WHATSAPP"], outputs: ["next"], synonyms: ["list", "menu", "options"], sends: true, needsWindow: true, limits: { maxOptions: LIMITS.listOptions, titleMax: LIMITS.listTitle } },
   { type: "ai_generate", group: "send", label: "AI writes a message", description: "One message in your employee's voice, no hand-over", channels: MESSAGING, outputs: ["next"], synonyms: ["ai", "write", "generate", "personal message", "gpt"], sends: true, needsWindow: true },
+  // The AI decides on a comment (P4, 2026-12-14): one branch per outcome; the run log shows each decision (watch
+  // mode proposes, live acts). Comment automations only; it runs in the comment walker.
+  { type: "ai_comment_judge", group: "logic", label: "AI decides on the comment", description: "No reply, public, DM, hide or a person", channels: ["INSTAGRAM", "MESSENGER"], outputs: ["none", "public", "public_dm", "dm", "hide", "person"], synonyms: ["ai", "comment", "judge", "decide", "moderate", "hide", "spam"] },
   { type: "send_comment_reply", group: "send", label: "Reply to the comment", description: "A reply under the post, a private message, or both, as text or by AI", channels: ["INSTAGRAM", "MESSENGER"], outputs: ["next"], synonyms: ["reply", "comment", "public", "post"], sends: true },
   { type: "send_message_template", group: "send", label: "Template", description: "Approved, outside 24 h", channels: ["WHATSAPP"], outputs: ["next"], synonyms: ["template", "approved", "24h", "reminder"], sends: true },
   { type: "send_location", group: "send", label: "Location", description: "A branch on the map", channels: ["WHATSAPP"], outputs: ["next"], synonyms: ["location", "map", "address"], sends: true, coming: true },
@@ -326,7 +329,7 @@ export function triggerAvailability(type: TriggerType, ctx: Pick<CatalogContext,
 function nodeAvailability(def: NodeDef, ctx: CatalogContext): { available: boolean; reason: Reason | null } {
   if (def.coming) return { available: false, reason: "coming_later" };
   if (ctx.onComment && !COMMENT_WALK_TYPES.has(def.type)) return { available: false, reason: "after_customer_replies" };
-  if (def.type === "send_comment_reply" && !ctx.onComment) return { available: false, reason: "comment_automation_only" };
+  if ((def.type === "send_comment_reply" || def.type === "ai_comment_judge") && !ctx.onComment) return { available: false, reason: "comment_automation_only" };
   if (def.sends && ctx.triggerType && CUSTOMERLESS_TRIGGERS.has(ctx.triggerType)) return { available: false, reason: "no_customer_on_path" };
   if (ctx.channel && def.channels.length && !def.channels.includes(ctx.channel)) return { available: false, reason: "channel_not_supported" };
   // A schedule or a tag can fire long after the customer last wrote: on
@@ -675,6 +678,28 @@ function nodeIssues(n: ANode, trigger: { type: string; config?: any } | null, ch
     case "ai_generate":
       if (empty(d.aiAgentId)) out.push(err("missing_config", "Pick the AI employee who writes it."));
       break;
+    case "ai_comment_judge": {
+      // node.data: mode "watch" (default) | "live", noPricesInPublic, instruction, aiAgentId, timeZone, rules[] (P4).
+      if (d.mode != null && !["watch", "live"].includes(d.mode)) out.push(err("invalid_mode", "Choose watch or live."));
+      if (d.instruction != null && (typeof d.instruction !== "string" || d.instruction.trim().length > COMMENT_INSTRUCTIONS_MAX)) {
+        out.push(err("instructions_too_long", `The instructions are at most ${COMMENT_INSTRUCTIONS_MAX} characters.`));
+      }
+      const rules = d.rules ?? [];
+      const outcomes = ["none", "public", "public_dm", "dm", "hide", "person"], actions = ["dm_to_ai", "never_public", "person"];
+      if (!Array.isArray(rules) || rules.length > 20) out.push(err("invalid_rules", "At most 20 rules."));
+      else for (const r of rules) {
+        const then = r?.then ?? {};
+        if ((then.outcome != null && !outcomes.includes(then.outcome)) || (then.action != null && !actions.includes(then.action)) || (then.outcome == null && then.action == null)) {
+          out.push(err("invalid_rule", "Every rule chooses an outcome or an action."));
+          break;
+        }
+      }
+      // A rule that moves the DM to the AI employee needs one picked; at run time it would quietly become a person.
+      if (Array.isArray(rules) && rules.some((r: any) => r?.then?.action === "dm_to_ai") && empty(d.aiAgentId)) {
+        out.push(err("missing_config", "Pick the AI employee who takes the DM."));
+      }
+      break;
+    }
     case "send_comment_reply": {
       // The comment walker's own fields (2026-12-01, Omer: where the reply goes and the AI's instructions for it):
       //   mode "text": data.text (the public reply), data.dmText (the DM); mode "ai": data.agentId, data.instructions
@@ -708,7 +733,7 @@ function nodeIssues(n: ANode, trigger: { type: string; config?: any } | null, ch
  */
 const COMMENT_WALK_TYPES = new Set([
   TRIGGER_NODE_TYPE, "condition_group", "set_variable", "send_message_text", "send_message_file", "send_message_image",
-  "send_message_interactive", "send_buttons", "wait_for_reply", "send_comment_reply",
+  "send_message_interactive", "send_buttons", "wait_for_reply", "send_comment_reply", "ai_comment_judge",
   // The AI employee takes the DM, with the comment in view (2026-12-01, Omer): it writes the first DM itself when none
   // was sent yet, else it answers the customer's next message.
   "hand_to_ai",
@@ -883,6 +908,15 @@ export function validateAutomation(
     const open = outs.filter((o) => !(edges ?? []).some((e) => e.source === n.id && e.sourceHandle === o));
     if (outs.length > 1 && open.length) {
       warnings.push({ severity: "warning", code: "branch_unconnected", nodeId: n.id, message: `"${labelOfNode(n.type)}" has a branch with no next step (${open.join(", ")}): a customer who takes it gets no answer.` });
+    }
+  }
+
+  // The comment judge (P4): "none" and "hide" are often left open on purpose; a "person" outcome with no step after it
+  // ends the run and nobody is told (Backend-Team review, 12-14). Allowed, but said.
+  for (const n of nodes ?? []) {
+    if (n.type !== "ai_comment_judge") continue;
+    if (!(edges ?? []).some((e) => e.source === n.id && e.sourceHandle === "person")) {
+      warnings.push({ severity: "warning", code: "judge_person_unconnected", nodeId: n.id, message: "\"AI decides on the comment\" has no step for \"To a person\": when it decides a person should answer, nobody is told." });
     }
   }
 

@@ -1394,6 +1394,13 @@ export async function dispatch(job: Job<IncomingMessageJob | IncomingCommentJob 
     await processCommentTrigger(job as Job<IncomingCommentJob>);
     return;
   }
+  // A person approved a comment judge proposal (P4 phase 2): acted on once, never retried (a resend would be worse).
+  if (job.name === "comment-judge-approve") {
+    const { resumeJudgedComment } = await import("../services/comment-trigger.service");
+    const d = (job.data ?? {}) as { tenantId?: string; runId?: string; nodeId?: string; by?: string };
+    if (d.tenantId && d.runId && d.nodeId) await resumeJudgedComment({ tenantId: d.tenantId, runId: d.runId, nodeId: d.nodeId, by: String(d.by ?? "") });
+    return;
+  }
   if (job.name === "process-echo") {
     // A reaction or a delete from the Business App names an earlier message: applied to it, no row (support gap 5).
     const ev = (job.data as OutboundEchoJob)?.echo?.messageEvent;

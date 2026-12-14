@@ -27,6 +27,7 @@ import {
   type ChannelCredentials,
 } from "@chatcenter/shared";
 import { generateOneShotReply } from "./ai-bot.service";
+import { decideComment, PRIVATE_REPLY_DAYS, type JudgeDecision } from "./comment-judge";
 import { hasButtonBranches } from "./button-branches";
 
 interface GraphNode {
@@ -354,6 +355,8 @@ interface WalkArgs {
   run?: CommentRunCtx;
   /** What this walk said and where (the comment, our public reply, our DMs): kept on the conversation it creates. */
   story?: CommentStory;
+  /** An approved comment judge proposal (phase 2): the step it was made at and the decision to act on. */
+  judged?: { nodeId: string; decision: JudgeDecision };
 }
 
 /**
@@ -364,6 +367,81 @@ export interface CommentStory { commentText: string; postCaption: string | null;
 export const COMMENT_CONTEXT_VAR = "__commentContext";
 export const COMMENT_FROM_VAR = "__commentFrom";
 export const COMMENT_POST_VAR = "__commentPost";
+
+// ─── Approving a comment judge proposal (P4 phase 2, Backend-Team agreed 12-14) ────────────────────────────────
+//
+// The chatbot service's route (OWNER/ADMIN) only enqueues COMMENT_JUDGE_APPROVE_JOB with jobId approve:<run>:<node>,
+// so a double click is one job. Here, at approval time: the step is claimed atomically (still "proposed"), then the
+// checks the judge made are made again (Meta's 7-day private reply window, no private reply sent yet for this comment,
+// the account still on), and the walk re-enters at the judge step with the stored decision, acted on now. A send Meta
+// refuses (the comment gone, "not found") is a failed step; the job is never retried. hide, none and person send
+// nothing: hide is never done by us, the person hides it in the app. Who approved and when go in the step's output.
+
+export const COMMENT_JUDGE_APPROVE_JOB = "comment-judge-approve";
+export type JudgeApproval = "approved" | "not_proposed" | "not_found" | "too_old" | "already_dm" | "no_account" | "send_failed";
+
+export async function resumeJudgedComment(opts: { tenantId: string; runId: string; nodeId: string; by: string }): Promise<JudgeApproval> {
+  const { tenantId, runId, nodeId } = opts;
+  const step: any = await prisma.automationRunStep.findFirst({ where: { tenantId, runId, nodeId, nodeType: "ai_comment_judge" } });
+  if (!step) return "not_found";
+  const out = (step.output ?? {}) as JudgeDecision & { action?: string };
+  const claimed = await prisma.automationRunStep.updateMany({
+    where: { id: step.id, tenantId, output: { path: ["action"], equals: "proposed" } } as any,
+    data: { output: { ...out, action: "approving" } as any },
+  });
+  if (!claimed.count) return "not_proposed";
+  const settle = async (result: JudgeApproval, status: "ok" | "failed", extra: Record<string, unknown> = {}) => {
+    await prisma.automationRunStep.update({
+      where: { id: step.id },
+      data: { status, output: { ...out, ...extra, action: result === "approved" ? "approved" : `approve_${result}`, approvedBy: opts.by, approvedAt: new Date().toISOString() } as any },
+    });
+    console.log(`[comment-judge] approve run=${runId} node=${nodeId} outcome=${out.outcome} -> ${result}`);
+    return result;
+  };
+
+  // Anything that throws after the claim settles the step as failed (Backend-Team): never left "approving".
+  try {
+    return await actOnApproval();
+  } catch (err: any) {
+    console.warn(`[comment-judge] approve run=${runId} node=${nodeId} threw: ${String(err?.message ?? err).slice(0, 160)}`);
+    return settle("send_failed", "failed", { error: String(err?.message ?? err).slice(0, 300) }).catch(() => "send_failed" as const);
+  }
+
+  async function actOnApproval(): Promise<JudgeApproval> {
+  const dm = out.outcome === "dm" || out.outcome === "public_dm" || !!out.aiAgentId;
+  const sends = dm || out.outcome === "public";
+  if (!sends) return settle("approved", "ok");
+  const run: any = await prisma.automationRun.findFirst({ where: { id: runId, tenantId } });
+  const flow: any = run ? await prisma.chatbotFlow.findFirst({ where: { id: run.flowId, tenantId } }) : null;
+  const src = out.source;
+  if (!run || !flow || !src?.comment?.commentId) return settle("not_found", "failed");
+  const at = Date.parse(String(src.comment.timestamp ?? ""));
+  if (dm && Number.isFinite(at) && Date.now() - at > PRIVATE_REPLY_DAYS * 24 * 3600 * 1000) return settle("too_old", "failed");
+  if (dm && run.conversationId) return settle("already_dm", "failed");
+  const account: any = await prisma.channelAccount.findFirst({ where: { id: src.channelAccountId, tenantId } });
+  if (!account || account.isActive === false) return settle("no_account", "failed");
+  const raw = account.credentials;
+  const credentials = (typeof raw === "string" ? decryptCredentials(raw) : raw || {}) as ChannelCredentials;
+
+  const ctx: CommentRunCtx = { id: runId, flowId: flow.id, trace: [], status: "completed", conversationId: null };
+  await runCommentFlow({
+    tenantId, nodes: (flow.nodes as GraphNode[]) || [], edges: (flow.edges as GraphEdge[]) || [],
+    startNodeId: nodeId,
+    comment: { ...src.comment, timestamp: src.comment.timestamp ?? null } as unknown as IncomingCommentJob["comment"],
+    sourceChatbotFlowId: flow.id,
+    send: { channel: (src.channel || account.channel) as any, channelAccountId: account.id, channelAccountExternalId: account.externalId, credentials, commentId: src.comment.commentId, recipientPsid: null },
+    run: ctx,
+    judged: { nodeId, decision: out },
+  }).catch((err: any) => { ctx.status = "failed"; console.warn(`[comment-judge] approve run=${runId}: ${err?.message ?? err}`); });
+  const { stepsFromTrace } = await import("./automation-runner.service");
+  const later = stepsFromTrace(ctx.trace).filter((x) => x.nodeId !== nodeId);
+  if (later.length) await prisma.automationRunStep.createMany({ data: later.map((x) => ({ tenantId, runId, ...x })) }).catch(() => undefined);
+  if (ctx.conversationId) await prisma.automationRun.update({ where: { id: runId }, data: { conversationId: ctx.conversationId } }).catch(() => undefined);
+  const judgeEntry = ctx.trace.find((t) => t.nodeId === nodeId);
+  const failed = ctx.status === "failed" || judgeEntry?.action === "send_failed" || later.some((x) => x.status === "failed");
+  return failed ? settle("send_failed", "failed") : settle("approved", "ok");
+  }
+}
 
 /**
  * A walk for this commenter on this post is already waiting for their DM reply (2026-12-01, prod shani-social: she
@@ -614,6 +692,41 @@ async function runCommentFlow(args: WalkArgs): Promise<void> {
         const entry = args.run?.trace[args.run.trace.length - 1];
         if (entry && entry.nodeId === node.id) { entry.action = "handed_to_ai"; entry.detail = { aiAgentId }; }
         return;
+      }
+
+      case "ai_comment_judge": {
+        // "AI decides on the comment" (Instagram plan P4, Backend-Team agreed 12-14; comment-judge.ts decides, never
+        // throws). Watch mode (the default) and hide: logged as a proposal, nothing sent, nothing hidden. Live: a rule
+        // that moves the person to DM hands the conversation to the AI employee; otherwise the outcome's branch.
+        // An approved proposal (phase 2) re-enters here with its stored decision, acted on now.
+        const d = args.judged && args.judged.nodeId === node.id
+          ? { ...args.judged.decision, mode: "live" as const, proposedOnly: args.judged.decision.outcome === "hide" }
+          : await decideComment({
+            tenantId: args.tenantId, channel: args.send.channel, channelAccountId: args.send.channelAccountId, accountExternalId: args.send.channelAccountExternalId,
+            comment: args.comment, postCaption: commentPostCaption(args.nodes) || null, node,
+          });
+        const judge = { outcome: d.outcome, publicText: d.publicText ?? "", dmText: d.dmText ?? "" };
+        vars.judge = judge;
+        vars["judge.outcome"] = judge.outcome; vars["judge.publicText"] = judge.publicText; vars["judge.dmText"] = judge.dmText;
+        const entry = args.run?.trace[args.run.trace.length - 1];
+        if (entry && entry.nodeId === node.id) {
+          entry.action = d.proposedOnly ? "proposed" : "decided";
+          entry.detail = { branch: d.outcome, ...d };
+        }
+        if (d.proposedOnly) return;
+        if (d.aiAgentId) {
+          if (!args.send.recipientPsid) {
+            const first = (await generateOneShotReply(args.tenantId, d.aiAgentId, args.comment.text || "", {
+              feature: "comment_private_reply",
+              comment: { target: "dm", postCaption: storyOf(args).postCaption ?? undefined },
+            }) || "").trim();
+            if (!first || !(await sendOutbound(args.send, first))) { sendFailed(args); return; }
+          }
+          await handToAi(args, d.aiAgentId, vars, node.id);
+          return;
+        }
+        nextId = outgoing.find((e) => e.sourceHandle === d.outcome)?.target || null;
+        break;
       }
 
       case "end":
