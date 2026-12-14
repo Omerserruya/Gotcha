@@ -98,7 +98,7 @@ describe('★★ 04b’s header', () => {
     );
     const header = screen.getByTestId('customer-header');
     expect(header.textContent).not.toMatch(/sess_/);
-    expect(header.querySelector('h1')?.textContent).toBeTruthy();
+    expect(header.querySelector('h1')).toHaveTextContent(/^Website visitor$/);
   });
 
   it('⚠ no summary keeps the line, quietly - not an omission', async () => {

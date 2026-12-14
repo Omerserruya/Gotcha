@@ -14,7 +14,7 @@ import { ChannelMark } from './channel-marks';
 import { initials } from './initials';
 import styles from './Inbox.module.css';
 import { ltr } from '@/lib/bidi';
-import { CustomerWho } from '@/features/inbox/CustomerWho';
+import { CustomerWho, unnamedFor } from '@/features/inbox/CustomerWho';
 import { customerLabel } from '@/lib/customer-label';
 import { CustomerFace } from './CustomerFace';
 
@@ -64,6 +64,7 @@ export async function ConversationHeader({
   readonly chip?: ReactNode;
 }) {
   const t = await getTranslations('inbox');
+  const customers = await getTranslations('customers');
   const label = customerLabel(conversation);
   const channels = await getTranslations('channels');
 
@@ -93,9 +94,14 @@ export async function ConversationHeader({
              * Then the facts below do not say the handle a second time.
              */}
             {label === null ? (
-              <span className={styles.openUnnamed}>{t('queue.unnamed')}</span>
+              <span className={styles.openUnnamed}>
+                {unnamedFor(conversation.channel, t('queue.unnamed'), customers)}
+              </span>
             ) : (
-              <CustomerWho row={conversation} unnamed={t('queue.unnamed')} />
+              <CustomerWho
+                row={conversation}
+                unnamed={unnamedFor(conversation.channel, t('queue.unnamed'), customers)}
+              />
             )}
           </h2>
 

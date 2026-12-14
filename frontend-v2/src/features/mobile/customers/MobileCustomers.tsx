@@ -24,6 +24,7 @@ import ui from '../mobile-ui.module.css';
 import styles from './mobile-customers.module.css';
 import { loadContactOrders, ORDERS_SHOWN } from './load-contact-orders';
 import { orderStatus, ordersNote, phoneOf, worthOf, type OrdersNote } from './mobile-customers';
+import { unnamedFor } from '@/features/inbox/CustomerWho';
 
 /** A phone shows the newest of the history; the rest is the website's. */
 const HISTORY_SHOWN = 15;
@@ -285,7 +286,9 @@ export async function MobileCustomerProfile({
         <span className={styles.disc} aria-hidden="true">
           {initialsOf(name)}
         </span>
-        <h1 className={styles.name}>{name ? <PersonName name={name} /> : t('list.unnamed')}</h1>
+        <h1 className={styles.name}>
+          {name ? <PersonName name={name} /> : unnamedFor(contact?.channel, t('list.unnamed'), t)}
+        </h1>
         {phone ? (
           <span className={styles.phone} dir="ltr" data-testid="mobile-customer-phone">
             {displayHandle(phone.channel, phone.externalId)}

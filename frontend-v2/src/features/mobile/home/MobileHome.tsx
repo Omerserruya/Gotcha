@@ -5,7 +5,7 @@ import type { ReactNode } from 'react';
 import { channelName } from '@/api/contracts/inbox';
 import { Logo } from '@/design-system/brand/Logo';
 import { UserText } from '@/design-system/primitives/text/UserText';
-import { CustomerWho } from '@/features/inbox/CustomerWho';
+import { CustomerWho, unnamedFor } from '@/features/inbox/CustomerWho';
 import { clockTime, describe } from '@/features/home/ActivityCard';
 import { homeFace } from '@/features/home/first-steps';
 import { loadHomeData, loadViewerFirstName } from '@/features/home/load-home-data';
@@ -49,6 +49,7 @@ export async function MobileHome({ account }: { readonly account: ReactNode }) {
   const home = await getTranslations('home');
   const needsYou = await getTranslations('home.needsYou');
   const inbox = await getTranslations('inbox');
+  const customers = await getTranslations('customers');
   const working = await getTranslations('home.working');
   const channelNames = await getTranslations('channels');
   const format = await getFormatter();
@@ -168,7 +169,7 @@ export async function MobileHome({ account }: { readonly account: ReactNode }) {
                               customerExternalId: item.customer.id,
                               channel: item.channel,
                             }}
-                            unnamed={inbox('queue.unnamed')}
+                            unnamed={unnamedFor(item.channel, inbox('queue.unnamed'), customers)}
                           />
                         </span>
                         <span className={styles.needTime}>

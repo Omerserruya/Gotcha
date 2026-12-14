@@ -24,6 +24,7 @@ import { loadConversationActions } from './load-conversation-actions';
 import { isShownHandle } from './phone';
 import { ChannelPlate } from '@/design-system/brand/channel-plate';
 import { UserText } from '@/design-system/primitives/text/UserText';
+import { unnamedFor } from '@/features/inbox/CustomerWho';
 
 /**
  * 04c-04f's shared shell: a COMPACT header - 04b's large one is the
@@ -64,7 +65,11 @@ export async function CustomerTopBar({
         <span>
           {/* The page's one h1: the person, as 04b's large header has it. */}
           <h1 className={styles.topName}>
-            {name ? <UserText>{name}</UserText> : t('list.unnamed')}
+            {name ? (
+              <UserText>{name}</UserText>
+            ) : (
+              unnamedFor(contact?.channel, t('list.unnamed'), t)
+            )}
           </h1>
           {facts.length > 0 ? (
             <span className={styles.topFacts} data-testid="customer-top-facts">

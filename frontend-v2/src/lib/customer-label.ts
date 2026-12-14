@@ -27,6 +27,14 @@ const PHONE = /^\+?\d{8,15}$/;
  */
 const SESSION_ID_CHANNELS = new Set(['WEBCHAT', 'SHOPIFY_LIVE_CHAT']);
 
+/** A website or store chat: a nameless person there is a visitor, said in the screen's words. */
+export function visitorChannel(
+  channel: string | null | undefined,
+): 'WEBCHAT' | 'SHOPIFY_LIVE_CHAT' | null {
+  const upper = channel?.toUpperCase();
+  return upper === 'WEBCHAT' || upper === 'SHOPIFY_LIVE_CHAT' ? upper : null;
+}
+
 function isPhoneChannel(channel: string | null | undefined): boolean {
   return !!channel && PHONE_CHANNELS.has(channel.toUpperCase());
 }

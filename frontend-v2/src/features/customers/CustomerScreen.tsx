@@ -15,6 +15,7 @@ import { PersonName } from './PersonName';
 import { LinkedAccounts } from './LinkedAccounts';
 import type { IdentityLinks } from '@/api/contracts/identity';
 import { storedShopper } from '@/lib/shopper-name';
+import { unnamedFor } from '@/features/inbox/CustomerWho';
 
 /**
  * 04b - a person with a history, not a record.
@@ -150,7 +151,9 @@ export async function CustomerHeader({
       <div className={styles.cardWho}>
         <CustomersCrumb label={t('card.crumb')} />
         {/* A name, or a handle standing in for one: isolated, so a phone reads left to right. */}
-        <h1 className={styles.cardName}>{name ? <PersonName name={name} /> : t('list.unnamed')}</h1>
+        <h1 className={styles.cardName}>
+          {name ? <PersonName name={name} /> : unnamedFor(contact?.channel, t('list.unnamed'), t)}
+        </h1>
         <p className={styles.cardFacts}>{facts.length > 0 ? facts.join(' · ') : '-'}</p>
         {/* The one place in the product that is serif italic: the character summary. */}
         <p

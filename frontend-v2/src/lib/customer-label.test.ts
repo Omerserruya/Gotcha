@@ -130,3 +130,13 @@ describe('★★ a website visitor with no name is unnamed - never their session
     ).toEqual({ kind: 'handle', handle: '052-123-4567' });
   });
 });
+
+describe('★ visitorChannel: which nameless people are website visitors', () => {
+  it('website and store chat, any case; nothing else', async () => {
+    const { visitorChannel } = await import('./customer-label');
+    expect(visitorChannel('WEBCHAT')).toBe('WEBCHAT');
+    expect(visitorChannel('shopify_live_chat')).toBe('SHOPIFY_LIVE_CHAT');
+    expect(visitorChannel('WHATSAPP')).toBeNull();
+    expect(visitorChannel(null)).toBeNull();
+  });
+});
