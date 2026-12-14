@@ -160,8 +160,10 @@ describe("★ A2 (12-14): words, kinds of item and models", () => {
     expect(ranked.find((c) => c.productId === "i")!.score).toBeGreaterThan(ranked.find((c) => c.productId === "m")!.score);
     // Blazers are not shut out by the customer's word "jacket".
     expect(ranked.find((c) => c.productId === "m")!.score).toBeGreaterThan(3);
-    // With a shortlist of one, the model's other colour still comes along.
-    expect(rankCandidates(rows, d, "", 1).map((c) => c.productId)).toEqual(["i", "b"]);
+    // With a shortlist of two, the model's other colour comes right after it, ahead of a closer-scoring other model,
+    // and never past the shortlist's size.
+    expect(rankCandidates(rows, d, "", 2).map((c) => c.productId)).toEqual(["i", "b"]);
+    expect(rankCandidates(rows, d, "", 1).map((c) => c.productId)).toEqual(["i"]);
   });
 });
 
@@ -360,5 +362,18 @@ describe("★ the family rule's edges (Supervisor 12-14)", () => {
     const { visualModel } = await import("../services/visual-match.service");
     expect(visualModel({ VISUAL_MATCH_MODEL: "gpt-5-mini" } as any)).not.toMatch(/^gpt-5-(mini|nano)/);
     expect(visualModel({} as any)).toBe("gpt-6-luna");
+  });
+});
+
+describe("store photos for the comparison (2026-12-14: a live turn waits for the match)", () => {
+  it("read all at once, and once an hour per photo", async () => {
+    const { storePhoto } = await import("../services/visual-match.service");
+    let n = 0;
+    const slow = async (_u: string) => { n++; await new Promise((r) => setTimeout(r, 20)); return PNG; };
+    const t0 = Date.now();
+    await Promise.all(["https://s/1.jpg", "https://s/2.jpg", "https://s/3.jpg"].map((u) => storePhoto(u, slow)));
+    expect(Date.now() - t0).toBeLessThan(55);
+    await storePhoto("https://s/1.jpg", slow);
+    expect(n).toBe(3);
   });
 });
