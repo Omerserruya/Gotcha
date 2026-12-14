@@ -1068,3 +1068,32 @@ describe("★ a comment judge proposal: approve or reject (P4 phase 2)", () => {
     expect(H.queued).toEqual([]);
   });
 });
+
+describe("★ the AI comment judge step in the catalogue (P4)", () => {
+  const judgeGraph = (judgeData: any = {}, extraEdges: any[] = []) => ({
+    nodes: [
+      { id: "t", type: "automation_trigger", data: {} },
+      { id: "j", type: "ai_comment_judge", data: judgeData },
+      { id: "r", type: "send_comment_reply", data: { replyIn: "both", text: "{{judge.publicText}}", dmText: "{{judge.dmText}}" } },
+    ],
+    edges: [{ id: "e1", source: "t", target: "j" }, { id: "e2", source: "j", target: "r", sourceHandle: "public_dm" }, ...extraEdges],
+  });
+  const trig = { type: "comment_received", config: {} } as any;
+  it("six branches; only in comment automations", () => {
+    expect(outputsOf({ id: "j", type: "ai_comment_judge", data: {} } as any, [], [])).toEqual(["none", "public", "public_dm", "dm", "hide", "person"]);
+    const onComment = catalogFor({ triggerType: "comment_received", onComment: true } as any).groups.flatMap((g: any) => g.items).find((n: any) => n.type === "ai_comment_judge");
+    expect(onComment).toMatchObject({ available: true });
+    const elsewhere = catalogFor({ triggerType: "message_received" } as any).groups.flatMap((g: any) => g.items).find((n: any) => n.type === "ai_comment_judge");
+    expect(elsewhere).toMatchObject({ available: false, reason: "comment_automation_only" });
+  });
+  it("valid as built; a person branch with no step is a warning, not an error; bad mode or rules are errors", () => {
+    const v = validateAutomation(trig, judgeGraph().nodes as any, judgeGraph().edges as any) as any;
+    expect(v.errors ?? []).toEqual([]);
+    expect((v.warnings ?? []).map((w: any) => w.code)).toContain("judge_person_unconnected");
+    const withPerson = judgeGraph({}, [{ id: "e3", source: "j", target: "r", sourceHandle: "person" }]);
+    expect(((validateAutomation(trig, withPerson.nodes as any, withPerson.edges as any) as any).warnings ?? []).map((w: any) => w.code)).not.toContain("judge_person_unconnected");
+    const bad = judgeGraph({ mode: "auto", rules: [{ id: "x", when: {}, then: {} }] });
+    const codes = ((validateAutomation(trig, bad.nodes as any, bad.edges as any) as any).errors ?? []).map((e: any) => e.code);
+    expect(codes).toEqual(expect.arrayContaining(["invalid_mode", "invalid_rule"]));
+  });
+});
