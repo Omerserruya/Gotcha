@@ -3164,13 +3164,64 @@ describe("★ which store product is in her picture: a fixed note, only when the
     expect(match).toHaveBeenCalledTimes(1);
     expect((r.trace as any).visualMatch).toMatchObject({ confidence: "high", products: ["2544"] });
   });
-  it("★ medium: up to three to ask which, never in stock before she confirms", async () => {
+  it("★ medium (look-alikes, Omer 12-14): all of them offered as options, none singled out, never in stock before she chooses", async () => {
     const d = photoTurn({ match: vi.fn(async () => result("medium", [["p1", "Black dress"], ["p2", "White dress"]])) });
     await runV3Turn({ ...IN, incomingMessage: "יש את זה?" }, d);
-    expect(ctxOf(d)).toContain("may show one of these store products");
+    expect(ctxOf(d)).toContain("which look alike");
     expect(ctxOf(d)).toContain("(product id p1)");
     expect(ctxOf(d)).toContain("(product id p2)");
-    expect(ctxOf(d)).toContain("Ask the customer which one they mean");
+    expect(ctxOf(d)).toContain("Offer all of them to the customer as options");
+    expect(ctxOf(d)).toContain("Do not single one out");
+  });
+  const look = (parts: Array<[string, "high" | "medium", Array<[string, string]>]>) => {
+    const r: any = result("medium", parts.map(([, , ps]) => ps[0]));
+    r.look = parts.map(([item, confidence, ps]) => ({ item, confidence, products: result("medium", ps).products, reason: "" }));
+    return r;
+  };
+  const cardsOf = (send: any) => (send.mock.calls[0] as any)[0].products.map((x: any) => x.productId);
+  it("★ a look (Omer 12-14): every item named and carded, high items first, each product once", async () => {
+    const m = look([["pants", "medium", [["31", "מכנס רחב"], ["32", "מכנס ישר"]]], ["blazer", "high", [["21", "בלייזר סלינה"]]], ["shirt", "high", [["11", "חולצת פשתן"]]]]);
+    const d = photoTurn({ match: vi.fn(async () => m) }, "איזה לוק יפה!");
+    const sendShopifyProducts = vi.fn(async () => ({ ok: true }));
+    (d as any).productTurn = vi.fn(async () => ({ sendShopifyProducts }));
+    const r = await runV3Turn({ ...IN, incomingMessage: "יש לכם את זה?" }, d);
+    expect(ctxOf(d)).toContain("a look with several items");
+    expect(ctxOf(d)).toContain('- blazer: the store product \\"בלייזר סלינה\\" (product id 21)');
+    expect(ctxOf(d)).toContain("- pants: possibly");
+    expect(r.reply).toBe("איזה לוק יפה!\n• בלייזר סלינה\n• חולצת פשתן\n• מכנס רחב");
+    expect((r.trace as any).picturePicks).toEqual({ source: "look", n: 3 });
+    expect(cardsOf(sendShopifyProducts)).toEqual(["21", "11", "31"]);
+  });
+  it("a look the reply already names: nothing added, the cards still come", async () => {
+    const said = "זה בלייזר סלינה עם חולצת פשתן";
+    const m = look([["blazer", "high", [["21", "בלייזר סלינה"]]], ["shirt", "high", [["11", "חולצת פשתן"]]]]);
+    const d = photoTurn({ match: vi.fn(async () => m) }, said);
+    const sendShopifyProducts = vi.fn(async () => ({ ok: true }));
+    (d as any).productTurn = vi.fn(async () => ({ sendShopifyProducts }));
+    const r = await runV3Turn({ ...IN, incomingMessage: "יש לכם את זה?" }, d);
+    expect(r.reply).toBe(said);
+    expect((r.trace as any).mediumNamesAdded).toBeUndefined();
+    expect(cardsOf(sendShopifyProducts).sort()).toEqual(["11", "21"]);
+  });
+  it("a look carries at most four cards; a medium match stays at three", async () => {
+    const m = look([["a", "high", [["1", "מוצר אחד"]]], ["b", "high", [["2", "מוצר שתיים"]]], ["c", "high", [["3", "מוצר שלוש"]]], ["d", "high", [["4", "מוצר ארבע"]]], ["e", "high", [["5", "מוצר חמש"]]]]);
+    const d1 = photoTurn({ match: vi.fn(async () => m) }, "יפה!");
+    const s1 = vi.fn(async () => ({ ok: true }));
+    (d1 as any).productTurn = vi.fn(async () => ({ sendShopifyProducts: s1 }));
+    await runV3Turn({ ...IN, incomingMessage: "יש לכם את זה?" }, d1);
+    expect(cardsOf(s1)).toEqual(["1", "2", "3", "4"]);
+    const d2 = photoTurn({ match: vi.fn(async () => result("medium", [["1", "מוצר אחד"], ["2", "מוצר שתיים"], ["3", "מוצר שלוש"], ["4", "מוצר ארבע"]])) }, "יפה!");
+    const s2 = vi.fn(async () => ({ ok: true }));
+    (d2 as any).productTurn = vi.fn(async () => ({ sendShopifyProducts: s2 }));
+    const r2 = await runV3Turn({ ...IN, incomingMessage: "יש לכם את זה?" }, d2);
+    expect(cardsOf(s2)).toEqual(["1", "2", "3"]);
+    expect((r2.trace as any).picturePicks).toEqual({ source: "medium", n: 3 });
+  });
+  it("no look and no medium: no picture picks, the reply unchanged", async () => {
+    const d = photoTurn({ match: vi.fn(async () => result("none", [])) }, "מה שם הפריט?");
+    const r = await runV3Turn({ ...IN, incomingMessage: "יש לכם את זה?" }, d);
+    expect(r.reply).toBe("מה שם הפריט?");
+    expect((r.trace as any).picturePicks).toBeUndefined();
   });
   it("★ medium answered with a bare \"which one?\": the names are added and both are carded (2026-12-14, out-2557)", async () => {
     const d = photoTurn({ match: vi.fn(async () => result("medium", [["2793", "שמלת לילך שחורה"], ["2557", "שמלת ארינה שחורה"]])) }, "לאיזה מהם התכוונת?");
