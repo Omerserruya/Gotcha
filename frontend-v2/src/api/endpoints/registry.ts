@@ -499,6 +499,18 @@ export const productsEndpoints = {
   },
   /** Starts a refresh of the copy from the store. 409 no store; 429 running or too soon. */
   sync: () => endpoint('/api/products/index/sync'),
+  /** Instagram content matched to products (F2.1): one route name whatever the filter. */
+  instagramContent: (kind: string | null, cursor: string | null) => {
+    const query = new URLSearchParams();
+    if (kind) query.set('kind', kind);
+    if (cursor) query.set('cursor', cursor);
+    const search = query.toString();
+    const base = endpoint('/api/products/instagram-content');
+    return search ? { ...base, path: `${base.path}?${search}` } : base;
+  },
+  /** Confirm or reject one match. OWNER and ADMIN only. */
+  instagramMatch: (id: string, productId: string) =>
+    endpoint('/api/products/instagram-content/{id}/matches/{productId}', { id, productId }),
 } as const;
 
 /** Daily learning (Backend, 29.11): see `api/contracts/learning.ts`. */

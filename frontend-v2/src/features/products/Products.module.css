@@ -339,4 +339,173 @@
     clip-path: inset(50%);
     white-space: nowrap;
   }
+
+  /*
+   * F2.1 · Instagram content and the products matched to it (14.12). A grid of
+   * cards: the picture, what it is, the caption, then one row per product with
+   * its decision or the two buttons.
+   */
+  .igBack {
+    color: var(--text-secondary);
+    font-weight: var(--font-weight-medium);
+    white-space: nowrap;
+  }
+
+  .igFilter {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-8);
+  }
+
+  .igFilterItem {
+    padding: 6px var(--space-12);
+    border: var(--border-width-thin) solid var(--border-subtle);
+    border-radius: 999px;
+    color: var(--text-secondary);
+  }
+
+  .igFilterItem[aria-current='page'] {
+    border-color: var(--border-default);
+    background-color: var(--panel-inset);
+    color: var(--text-primary);
+    font-weight: var(--font-weight-semibold);
+  }
+
+  .igNote {
+    color: var(--text-secondary);
+  }
+
+  .igGrid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+    gap: var(--space-16);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .igCard {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-12);
+    min-inline-size: 0;
+    padding: var(--space-14);
+    border: var(--border-width-thin) solid var(--border-subtle);
+    border-radius: var(--radius-card);
+    background-color: var(--panel-field);
+  }
+
+  .igMedia {
+    display: grid;
+    place-items: center;
+    aspect-ratio: 4 / 5;
+    overflow: clip;
+    border-radius: 8px;
+    background-color: var(--panel-inset);
+  }
+
+  .igPicture {
+    inline-size: 100%;
+    block-size: 100%;
+    object-fit: cover;
+  }
+
+  .igNoPicture {
+    color: var(--text-subtle);
+  }
+
+  .igAbout {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-inline-size: 0;
+  }
+
+  .igKind {
+    color: var(--text-secondary);
+    font-weight: var(--font-weight-semibold);
+  }
+
+  .igCaption {
+    display: -webkit-box;
+    margin: 0;
+    overflow: hidden;
+    color: var(--text-secondary);
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+
+  .igMatches {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-10);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .igMatch {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-8) var(--space-10);
+    align-items: center;
+    padding-block-start: var(--space-10);
+    border-block-start: var(--border-width-thin) solid var(--border-subtle);
+  }
+
+  .igProductImage {
+    flex: none;
+    inline-size: 40px;
+    block-size: 40px;
+    border-radius: 6px;
+    object-fit: cover;
+  }
+
+  .igProduct {
+    display: flex;
+    flex: 1 1 140px;
+    flex-direction: column;
+    gap: 2px;
+    min-inline-size: 0;
+  }
+
+  .igProductName {
+    color: var(--text-primary);
+    font-weight: var(--font-weight-medium);
+  }
+
+  .igConfidence {
+    color: var(--text-subtle);
+  }
+
+  .igDecide {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-8);
+    align-items: center;
+  }
+
+  .igRefused {
+    flex-basis: 100%;
+    margin: 0;
+    color: var(--intent-blocked-text);
+  }
+
+  .igDecided {
+    padding: 2px var(--space-8);
+    border-radius: 999px;
+    background-color: var(--approval-chip-surface);
+    color: var(--text-secondary);
+    white-space: nowrap;
+  }
+
+  .igMatch[data-status='confirmed'] .igDecided {
+    background-color: var(--signal-done-surface);
+    color: var(--signal-done-text);
+  }
+
+  .igPager {
+    display: flex;
+    gap: var(--space-16);
+  }
 }

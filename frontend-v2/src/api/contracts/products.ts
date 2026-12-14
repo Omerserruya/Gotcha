@@ -84,3 +84,50 @@ export const productIndexSchema = z.object({
 export type ProductIndex = z.infer<typeof productIndexSchema>;
 
 export const syncStartedSchema = z.looseObject({ started: z.boolean().catch(true) });
+
+/**
+ * ★★ INSTAGRAM CONTENT MATCHED TO PRODUCTS (Instagram plan F2.1, 14.12).
+ * Instagram-Team's route, services/ai/src/routes/instagram-content.ts on
+ * dev/1211 11aac2b43:
+ *
+ *   GET  /api/products/instagram-content?kind=&cursor=&limit= -> { items, nextCursor }
+ *   POST /api/products/instagram-content/:id/matches/:productId { action } -> the item
+ *        OWNER and ADMIN only (403 otherwise); 404 not the tenant's;
+ *        409 { error: "not_proposed", status } when already decided.
+ *
+ * Only the content customers wrote about is kept, newest arrival first;
+ * `publishedAt` is usually null. `thumbnailUrl` is always our own uploads
+ * link, or null when the file could not be kept (a placeholder, then).
+ *
+ * ⚠ Strings, not enums, for kind, mediaType and status: one value the UI
+ *   never named would reject the whole page. The screen acts only on the
+ *   values it knows - buttons only on `proposed`.
+ */
+export const IG_CONTENT_KINDS = ['story', 'post', 'reel', 'mention'] as const;
+export type IgContentKind = (typeof IG_CONTENT_KINDS)[number];
+
+export const igContentMatchSchema = z.object({
+  productId: z.string(),
+  title: z.string().nullable().catch(null).default(null),
+  imageUrl: z.string().nullable().catch(null).default(null),
+  confidence: z.string().nullable().catch(null).default(null),
+  status: z.string().catch('').default(''),
+});
+export type IgContentMatch = z.infer<typeof igContentMatchSchema>;
+
+export const igContentItemSchema = z.object({
+  id: z.string(),
+  kind: z.string().catch('').default(''),
+  mediaType: z.string().nullable().catch(null).default(null),
+  thumbnailUrl: z.string().nullable().catch(null).default(null),
+  permalink: z.string().nullable().catch(null).default(null),
+  caption: z.string().nullable().catch(null).default(null),
+  matches: z.array(igContentMatchSchema).catch([]).default([]),
+});
+export type IgContentItem = z.infer<typeof igContentItemSchema>;
+
+export const igContentPageSchema = z.object({
+  items: z.array(igContentItemSchema),
+  nextCursor: z.string().nullable().catch(null).default(null),
+});
+export type IgContentPage = z.infer<typeof igContentPageSchema>;
