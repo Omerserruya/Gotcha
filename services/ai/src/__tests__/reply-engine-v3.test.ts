@@ -3,7 +3,7 @@
  * switch, the cues ("היי" fetches nothing), one call by default, the router, the budget, the verifier (one re-ask,
  * then a hand-over; nothing deleted), the done-action rule, the card, the abort until the first side effect.
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const H = vi.hoisted(() => ({
   history: [] as any[],
@@ -3114,6 +3114,9 @@ describe("★ Instagram context: the story or post she means is seen, and said o
 
 describe("★ which store product is in her picture: a fixed note, only when there is a picture (2026-12-14, P2)", () => {
   const ctxOf = (d: any) => JSON.stringify((d.generate.mock.calls[0] as any[])[0].messages);
+  // Matching runs only for tenants with product cards on (Supervisor 12-14).
+  beforeEach(() => { process.env.MESSAGING_CARDS = "on"; delete process.env.MESSAGING_CARDS_TENANTS; });
+  afterEach(() => { delete process.env.MESSAGING_CARDS; delete process.env.MESSAGING_CARDS_TENANTS; });
   const IMG = "/api/uploads/0f8fad5b-d9cb-469f-a165-70867728950e.jpg";
   const part = { type: "image_url", image_url: { url: "data:image/png;base64,AAAA", detail: "auto" } };
   const photoTurn = (visual: any, reply = "זו השמלה שלנו, באיזו מידה?") => {
@@ -3155,6 +3158,17 @@ describe("★ which store product is in her picture: a fixed note, only when the
       expect(Date.now() - t0).toBeLessThan(2000);
       expect(ctxOf(d)).not.toContain("The customer's picture");
     } finally { delete process.env.VISUAL_MATCH_WAIT_MS; }
+  });
+  it("★ a tenant without product cards (switch unset, or not in the list): never matched, no note", async () => {
+    for (const set of [() => { delete process.env.MESSAGING_CARDS; }, () => { process.env.MESSAGING_CARDS_TENANTS = "someone-else"; }]) {
+      set();
+      const match = vi.fn(async () => result("high", [["p7", "Linen midi dress"]]));
+      const d = photoTurn({ match });
+      await runV3Turn({ ...IN, incomingMessage: "יש את זה?" }, d);
+      expect(match).not.toHaveBeenCalled();
+      expect(ctxOf(d)).not.toContain("The picture shows this store product");
+      process.env.MESSAGING_CARDS = "on"; delete process.env.MESSAGING_CARDS_TENANTS;
+    }
   });
   it("★ no picture in the turn: never called", async () => {
     H.stores = [];
