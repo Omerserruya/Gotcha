@@ -6,7 +6,7 @@ import { describe, it, expect, vi } from "vitest";
 vi.mock("@chatcenter/shared", () => ({ prisma: {} }));
 vi.mock("../services/ai.service", () => ({ generateResponse: vi.fn(), getDefaultModel: () => "gpt-6-luna" }));
 vi.mock("../services/product-index.service", () => ({ columnReady: async () => false }));
-import { matchProductFromImage, describeCatalog, detailExamples, VISUAL_SEED, withMeaning, rankCandidates, catalogueVocabulary, catalogueVariants, imageHash, descText, words, withKinds, familyKey, families, ownColourWords, describeViews, viewsHash } from "../services/visual-match.service";
+import { matchProductFromImage, describeCatalog, detailExamples, VISUAL_SEED, withMeaning, coloursAgree, colourFamilies, productColours, rankCandidates, catalogueVocabulary, catalogueVariants, imageHash, descText, words, withKinds, familyKey, families, ownColourWords, describeViews, viewsHash } from "../services/visual-match.service";
 
 const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
 const fetchImage = async () => PNG;
@@ -14,6 +14,7 @@ const desc = (type: string, colours: string[], details: string[] = []) => JSON.s
 const products = [
   { productId: "p1", storeKey: "s", title: "Linen midi dress black", docText: "dress", visualText: "dress שמלה black שחור midi linen", imageUrl: "https://shop.example/p1.jpg", permalink: null },
   { productId: "p2", storeKey: "s", title: "Linen midi dress white", docText: "dress", visualText: "dress שמלה white לבן midi linen", imageUrl: "https://shop.example/p2.jpg", permalink: null },
+  { productId: "p4", storeKey: "s", title: "Satin slip dress", docText: "dress", visualText: "dress שמלה midi satin", imageUrl: "https://shop.example/p4.jpg", permalink: null },
   { productId: "p3", storeKey: "s", title: "Leather sneakers", docText: "shoes", visualText: "sneakers נעליים white leather", imageUrl: "https://shop.example/p3.jpg", permalink: null },
 ];
 const db = { productIndex: { findMany: vi.fn(async () => products), update: vi.fn(async () => ({})) } };
@@ -81,20 +82,23 @@ describe("matchProductFromImage", () => {
   });
 
   it("★ two opinions: high on different products is medium with both; high against none is medium", async () => {
-    const split = await matchProductFromImage("T1", { bytes: PNG }, {}, { model: modelAnswering({ pick: "p1", confidence: "high" }, { pick: "p2", confidence: "high" }), fetchImage, db, redis: redis() });
+    const split = await matchProductFromImage("T1", { bytes: PNG }, {}, { model: modelAnswering({ pick: "p1", confidence: "high" }, { pick: "p4", confidence: "high" }), fetchImage, db, redis: redis() });
     expect(split.confidence).toBe("medium");
-    expect(split.products.map((p) => p.productId).sort()).toEqual(["p1", "p2"]);
+    expect(split.products.map((p) => p.productId).sort()).toEqual(["p1", "p4"]);
     const half = await matchProductFromImage("T1", { bytes: PNG }, {}, { model: modelAnswering({ pick: "p1", confidence: "high" }, { pick: null, confidence: "none" }), fetchImage, db, redis: redis() });
     expect(half).toMatchObject({ confidence: "medium" });
+    // Two colours of one model, split: each pick is taken in the colour seen, so both name the black one (Omer's Ralen photo 12-14).
+    const sib = await matchProductFromImage("T1", { bytes: PNG }, {}, { model: modelAnswering({ pick: "p1", confidence: "high" }, { pick: "p2", confidence: "high" }), fetchImage, db, redis: redis() });
+    expect(sib.products.map((p) => p.productId)).toEqual(["p1"]);
   });
 
   it("★ consistent (Omer 12-14): a split's list is in the same order whichever opinion said what, and the seed is fixed", async () => {
-    const ab = await matchProductFromImage("T1", { bytes: PNG }, {}, { model: modelAnswering({ pick: "p1", confidence: "high" }, { pick: "p2", confidence: "high" }), fetchImage, db, redis: redis() });
-    const ba = await matchProductFromImage("T1", { bytes: PNG }, {}, { model: modelAnswering({ pick: "p2", confidence: "high" }, { pick: "p1", confidence: "high" }), fetchImage, db, redis: redis() });
+    const ab = await matchProductFromImage("T1", { bytes: PNG }, {}, { model: modelAnswering({ pick: "p1", confidence: "high" }, { pick: "p4", confidence: "high" }), fetchImage, db, redis: redis() });
+    const ba = await matchProductFromImage("T1", { bytes: PNG }, {}, { model: modelAnswering({ pick: "p4", confidence: "high" }, { pick: "p1", confidence: "high" }), fetchImage, db, redis: redis() });
     expect(ab.products.map((p) => p.productId)).toEqual(ba.products.map((p) => p.productId));
     // A product both opinions name comes before one only one names.
-    const two = await matchProductFromImage("T1", { bytes: PNG }, {}, { model: modelAnswering({ pick: "p2", confidence: "medium", alternatives: [] }, { pick: "p1", confidence: "medium", alternatives: ["p2"] }), fetchImage, db, redis: redis() });
-    expect(two.products[0].productId).toBe("p2");
+    const two = await matchProductFromImage("T1", { bytes: PNG }, {}, { model: modelAnswering({ pick: "p4", confidence: "medium", alternatives: [] }, { pick: "p1", confidence: "medium", alternatives: ["p4"] }), fetchImage, db, redis: redis() });
+    expect(two.products[0].productId).toBe("p4");
     expect(VISUAL_SEED).toBe(1214);
   });
   it("★ a second way in: the description's meaning brings a product its words missed into the last places", async () => {
@@ -110,6 +114,54 @@ describe("matchProductFromImage", () => {
     expect(out.slice(0, 9).map((c) => c.productId)).toEqual(words.slice(0, 9).map((c) => c.productId));
     // A failed or slow search leaves the shortlist as it was.
     expect(await withMeaning("T1", rows, words, d, { meaning: async () => { throw new Error("down"); } })).toEqual(words);
+  });
+  describe("★ Omer's beige Ralen jacket (live IG photo, 2026-12-14 17:37): the store's own colour word and the model's siblings", () => {
+    // The real rows of the test store (titles and their photos' colours), and the description of Omer's photo as it was made live.
+    const vd = (type: string, colours: string[], details: string[] = []) => ({ type, colours, cut: "", material: "", details, textOnItem: "" });
+    const rows: any[] = [
+      ["2601", "ג'קט ראלן שחור", vd("jacket (ז׳קט)", ["black (שחור)"], ["wide pointed collar with embossed basket-weave texture", "front snap-button closure"])],
+      ["2618", "ג'קט ראלן חום", vd("jacket (מעיל)", ["brown (חום)", "black (שחור)"], ["black textured pointed collar", "zip-front closure with snap-button placket"])],
+      ["2584", "ג'קט ראלן בז'", vd("jacket (מעיל)", ["tan (שזוף)", "black (שחור)"], ["black woven-texture pointed collar", "zip-front closure", "snap-button storm flap"])],
+      ["2675", "ג'קט אלורי בז'", vd("jacket (ז׳קט)", ["beige (בז׳)", "blue (כחול)"])],
+      ["2922", "מעיל רובי דמוי עור שחור", vd("coat (מעיל)", ["black (שחור)"])],
+      ["2933", "מעיל רובי דמוי עור חום כהה", vd("coat (מעיל)", ["dark brown (חום כהה)"])],
+      ["2960", "מעיל רודי דמוי עור שחור", vd("coat (מעיל)", ["black (שחור)"])],
+      ["2974", "מעיל אלביס שחור", vd("coat (מעיל)", ["black (שחור)"])],
+      ["2990", "מעיל אלביס חום", vd("coat (מעיל)", ["dark brown (חום כהה)"])],
+      ["3013", "מעיל ברנדון דמוי עור חום כהה", vd("coat (מעיל)", ["dark brown (חום כהה)", "white (לבן)"])],
+    ].map(([productId, title, visualDesc]) => ({ productId, storeKey: "s", title, visualDesc, visualText: descText(visualDesc as any), imageUrl: `https://x/${productId}.jpg` }));
+    const seen = vd("jacket (ז׳קט)", ["beige (בז׳)", "black (שחור)"], ["zip-front closure", "wide black pointed collar", "fine diagonal stripes on collar", "snap button near collar", "long sleeves"]);
+
+    it("the three Ralen colours are one model, and all three are compared", () => {
+      const fam = families(rows);
+      expect([...fam.values()].find((ids) => ids.includes("2584"))?.sort()).toEqual(["2584", "2601", "2618"]);
+      const ids = rankCandidates(rows, seen as any, "יש לכם את זה?").map((c) => c.productId);
+      expect(ids).toEqual(expect.arrayContaining(["2584", "2601", "2618"]));
+    });
+    it("beige, tan, camel, sand and בז' are one colour; brown is another", () => {
+      expect(coloursAgree(seen as any, ["tan (שזוף)"])).toBe(true);
+      expect(coloursAgree(seen as any, ["camel"])).toBe(true);
+      expect(coloursAgree(vd("jacket", ["beige (בז׳)"]) as any, ["brown (חום)"])).toBe(false);
+      expect(colourFamilies(["בז'"])).toEqual(new Set(["beige"]));
+    });
+    it("the title's colour word wins over the photo's description", () => {
+      expect(productColours(rows.find((r) => r.productId === "2584"))).toEqual(["בז"]);
+      expect(productColours({ title: "Selina blazer", visualDesc: { colours: ["ivory"] } })).toEqual(["ivory"]);
+    });
+    it("a medium pick of the brown one is answered with the beige one the photo shows", async () => {
+      const db2 = { productIndex: { findMany: async () => rows, update: async () => ({}) } } as any;
+      const descModel = vi.fn(async ({ messages }: any) => {
+        const content = messages[0].content;
+        const isCompare = content.some((p: any) => typeof p.text === "string" && p.text.startsWith("Image C1"));
+        if (!isCompare) return { content: JSON.stringify(seen), inputTokens: 1, outputTokens: 1 };
+        // Both opinions say "the brown Ralen, medium", as the live turn did.
+        const hit = content.find((p: any) => typeof p.text === "string" && /^Image C\d+: ג'קט ראלן חום/.test(p.text));
+        return { content: JSON.stringify({ pick: hit ? hit.text.match(/^Image (C\d+):/)[1] : null, confidence: "medium", alternatives: [], reason: "similar collar" }), inputTokens: 1, outputTokens: 1 };
+      });
+      const r = await matchProductFromImage("T1", { bytes: PNG }, { text: "יש לכם את זה?" }, { model: descModel, fetchImage, db: db2, redis: redis() });
+      expect(r.products[0].productId).toBe("2584");
+      expect(r.products.map((p) => p.productId)).not.toContain("2601");
+    });
   });
   it("★ the main item (Omer 12-14): both prompts say to match the largest, central, in-focus item unless the customer names another", async () => {
     const seen: string[] = [];
