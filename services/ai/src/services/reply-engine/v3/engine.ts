@@ -540,6 +540,15 @@ export const UNCLEAR_ASK_NOTE = "## What is the customer asking about?\nTheir me
 export const V3_CATALOGUE_READ_MS = 1500;
 /** The store-word cue's read of the store's names (the category list is cached; a cold one may miss this turn). */
 export const V3_STORE_NAMES_MS = 700;
+/** The read of the product a picture matched (below, "the product in her picture"); its own bound. */
+export const V3_MATCH_READ_MS = 2500;
+/** Each connected store's read of ONE product by its id: the tool and its id argument. A store not listed reads nothing. */
+export const PRODUCT_BY_ID: Record<string, { tool: string; arg: string }> = {
+  woocommerce: { tool: "woocommerce.get_product", arg: "product_id" },
+  shopify: { tool: "shopify.get_product", arg: "product_id" },
+  wix: { tool: "wix.get_product", arg: "product_id" },
+  konimbo: { tool: "konimbo.get_item", arg: "item_id" },
+};
 
 /** A shipping ask, in her words or in the follow-up's folded query ("וכמה עולה משלוח" then "ואם מזמינה בפחות"). */
 export const SHIPPING_ASK = /(?<![\u0590-\u05FF])[והבלמש]{0,2}(?:משלוח|משלוחים|שילוח|דמי משלוח|שליח|הובלה)(?![\u0590-\u05FF])|\b(?:shipping|delivery|postage)\b/iu;
@@ -1719,7 +1728,32 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const igNote = igKind ? IG_CONTEXT_NOTES[igKind] : igTurnRows.length && SHARED_MEDIA.test(String(incoming ?? "")) ? SHARED_MEDIA_NOTE : null;
   const matched = matchP ? await waitForMatch(matchP, matchStarted) : null;
   const pictureNote = visualNote(matched);
-  const context = [context0, igNote, pictureNote].filter(Boolean).join("\n\n");
+  // The product in her picture, read by its id (2026-12-14, test org ec0e14cc: "יש לכם את זה?" with a high match on a
+  // blazer in stock, nothing read it, and the reply handed over for "no stock data"). The note says its price and stock
+  // come from the store's live data: this is that data, a source like any product block. Any connected store that reads
+  // a product by its id (PRODUCT_BY_ID), the first one connected; bounded; a product the turn already read is not read again.
+  let matchRead: string | null = null;
+  const matchedTop = matched?.confidence === "high" ? matched.products[0] : null;
+  let matchedBlock: string | null = null;
+  const byId = connectedSlugs.map((slug) => PRODUCT_BY_ID[slug]).find(Boolean) ?? null;
+  if (matchedTop && byId && String(matchedTop.productId ?? "").trim() && !pf.shown.some((x) => x.ref === String(matchedTop.productId))) {
+    const got: any = await Promise.race([
+      d.adapter({ tenantId: input.tenantId, conversationId: input.conversationId, contactId: (contact as any)?.id, accessScope: "customer", toolFunctionName: byId.tool, args: { [byId.arg]: String(matchedTop.productId), lang: locale } }).catch(() => null),
+      new Promise((r) => setTimeout(() => r(null), V3_MATCH_READ_MS)),
+    ]);
+    const p = itemsOf(got)[0];
+    if (p?.id != null) {
+      const text = JSON.stringify(compactProduct(p));
+      const name = String(p.name ?? p.title ?? matchedTop.title);
+      const title = `Product: ${name.slice(0, 100)} (the product in the customer's picture)`;
+      pf.blocks.push({ id: "M1", title, text: text.slice(0, 3000) });
+      pf.sources.set("M1", { id: "M1", kind: "product", text });
+      pf.shown.push({ ref: String(p.id), title: name, url: typeof p.permalink === "string" ? p.permalink : typeof p.url === "string" ? p.url : null, handle: typeof p.slug === "string" ? p.slug : typeof p.handle === "string" ? p.handle : null });
+      matchedBlock = `## [M1] ${title}\n${text.slice(0, 3000)}`;
+      matchRead = String(p.id);
+    } else matchRead = "unread";
+  }
+  const context = [context0, matchedBlock, igNote, pictureNote].filter(Boolean).join("\n\n");
   // Never silent: which photo did not reach the model and why (ids and reasons only).
   for (const f of gotImages.failed) console.warn(`[reply-engine:v3] image not attached tenant=${input.tenantId} message=${f.id} reason=${f.reason}${f.detail ? ` detail=${f.detail}` : ""}`);
   const attachedIds = new Set(gotImages.attached);
@@ -1757,7 +1791,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   if (queryFrom) (trace as any).queryFrom = queryFrom;
   if (knowledgeQuery !== searchText && !aboutFocus) (trace as any).followUpQuery = knowledgeQuery.slice(0, 160);
   if (imageParts.length) (trace as any).images = imageParts.length;
-  if (matchP) (trace as any).visualMatch = matched ? { confidence: matched.confidence, source: matched.source, products: matched.products.map((p) => p.productId) } : { late: true };
+  if (matchP) (trace as any).visualMatch = matched ? { confidence: matched.confidence, source: matched.source, products: matched.products.map((p) => p.productId), ...(matchRead ? { read: matchRead } : {}) } : { late: true };
   if (voiceRows.length) (trace as any).voice = { notes: voiceRows.length, heard: [...voice.texts.values()].filter(Boolean).length, empty: [...voice.texts.values()].filter((t) => !t).length, failed: voice.failed.map((f) => f.reason) };
   if (gotImages.attached.some((id) => earlierRows.some((m) => m.id === id))) (trace as any).imagesEarlier = gotImages.attached.filter((id) => earlierRows.some((m) => m.id === id)).length;
   if (gotImages.failed.length) (trace as any).imagesFailed = gotImages.failed.map((f) => f.reason);

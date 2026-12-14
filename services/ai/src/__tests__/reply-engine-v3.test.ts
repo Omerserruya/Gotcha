@@ -3172,6 +3172,50 @@ describe("★ which store product is in her picture: a fixed note, only when the
     expect(ctxOf(d)).toContain("(product id p2)");
     expect(ctxOf(d)).toContain("Ask the customer which one they mean");
   });
+  it("★ high on a store product: it is read by id and its stock is a source (2026-12-14, ec0e14cc handed over for no stock data)", async () => {
+    const match = vi.fn(async () => result("high", [["2544", "בלייזר סלינה בז׳"]]));
+    const adapter = vi.fn(async (a: any) => a.toolFunctionName === "woocommerce.get_product" && a.args.product_id === "2544"
+      ? { ok: true, result: { id: 2544, name: "בלייזר סלינה בז׳", price: "270", stock_status: "instock" } }
+      : { ok: true, result: [] });
+    const d = photoTurn({ match });
+    (d as any).adapter = adapter;
+    H.stores = [{ integration: { slug: "woocommerce" } }];
+    await runV3Turn({ ...IN, incomingMessage: "יש לכם את זה?" }, d);
+    expect(adapter.mock.calls.some((c: any) => c[0].toolFunctionName === "woocommerce.get_product" && c[0].args.product_id === "2544")).toBe(true);
+    expect(ctxOf(d)).toContain("[M1] Product: בלייזר סלינה בז׳ (the product in the customer's picture)");
+    expect(ctxOf(d)).toContain("instock");
+  });
+  it("★ the same on a Shopify store: shopify.get_product by id, [M1] with its stock", async () => {
+    const match = vi.fn(async () => result("high", [["7712345678", "Wool coat"]]));
+    const adapter = vi.fn(async (a: any) => a.toolFunctionName === "shopify.get_product" && a.args.product_id === "7712345678"
+      ? { ok: true, result: { id: "7712345678", title: "Wool coat", handle: "wool-coat", price: "480.00", available: true, inventory: 4 } }
+      : { ok: true, result: [] });
+    const d = photoTurn({ match });
+    (d as any).adapter = adapter;
+    H.stores = [{ integration: { slug: "shopify" } }];
+    await runV3Turn({ ...IN, incomingMessage: "יש לכם את זה?" }, d);
+    expect(adapter.mock.calls.some((c: any) => c[0].toolFunctionName === "shopify.get_product")).toBe(true);
+    expect(ctxOf(d)).toContain("[M1] Product: Wool coat (the product in the customer's picture)");
+    expect(ctxOf(d)).toContain("480.00");
+  });
+  it("a store that cannot read a product by id reads nothing; the note stays", async () => {
+    const adapter = vi.fn(async () => ({ ok: true, result: [] }));
+    const d = photoTurn({ match: vi.fn(async () => result("high", [["9", "Linen dress"]])) });
+    (d as any).adapter = adapter;
+    H.stores = [{ integration: { slug: "baldar" } }];
+    await runV3Turn({ ...IN, incomingMessage: "יש לכם את זה?" }, d);
+    expect(adapter.mock.calls.some((c: any) => /get_product|get_item/.test(c[0].toolFunctionName))).toBe(false);
+    expect(ctxOf(d)).toContain("The picture shows this store product");
+  });
+  it("a possible (not high) match reads nothing", async () => {
+    const adapter = vi.fn(async () => ({ ok: true, result: [] }));
+    const d = photoTurn({ match: vi.fn(async () => result("possible", [["2544", "a"], ["2545", "b"]])) });
+    (d as any).adapter = adapter;
+    H.stores = [{ integration: { slug: "woocommerce" } }];
+    await runV3Turn({ ...IN, incomingMessage: "יש לכם את זה?" }, d);
+    expect(adapter.mock.calls.some((c: any) => c[0].toolFunctionName === "woocommerce.get_product")).toBe(false);
+    expect(ctxOf(d)).not.toContain("[M1]");
+  });
   it("none: no note", async () => {
     const d = photoTurn({ match: vi.fn(async () => result("none", [])) });
     await runV3Turn({ ...IN, incomingMessage: "יש את זה?" }, d);
