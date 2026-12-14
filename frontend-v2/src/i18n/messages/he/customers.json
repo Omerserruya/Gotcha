@@ -333,7 +333,7 @@
   "card": {
     "since": "איתך מאז {when}",
     "reaches": "פונה אליכם ב־{channels}",
-    "noSummary": "עדיין אין סיכום - GOTCHA תכתוב אחד כשיהיה מספיק מידע.",
+    "noSummary": "עדיין אין סיכום. GOTCHA תכתוב אחד כשיהיה מספיק מידע.",
     "addNote": "הוספת הערה",
     "message": "הודעה",
     "tabs": {

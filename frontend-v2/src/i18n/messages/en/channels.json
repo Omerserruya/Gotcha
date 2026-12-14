@@ -180,7 +180,7 @@
         "rewritten": "Reworded for clarity.",
         "live_data": "Marked as needing a live check."
       },
-      "conflict": "Your team gave more than one answer to this. Choose or write the right one - GOTCHA will not pick for you.",
+      "conflict": "Your team gave more than one answer to this. Choose or write the right one. GOTCHA will not pick for you.",
       "duplicateOf": "You already have an answer to this in your knowledge base.",
       "approve": "Approve",
       "reject": "Reject",
@@ -188,7 +188,7 @@
       "bulkSafe": "This only takes suggestions with no conflict and enough evidence behind them. The list is worked out here, not on this page, so it cannot approve a conflict however it is pressed.",
       "rerun": "Look again",
       "rerunSafe": "Looking again updates the counts on these suggestions. It does not ask you about anything you have already rejected.",
-      "noLanguageShortcut": "The design offers to add a missing reply language from here. There is nowhere to add one - GOTCHA stores a single language and answers each customer in their own regardless."
+      "noLanguageShortcut": "The design offers to add a missing reply language from here. There is nowhere to add one. GOTCHA stores a single language and answers each customer in their own regardless."
     },
     "close": "Close",
     "panelLine": "WhatsApp Business account · {count, plural, =0 {no numbers yet} one {one number} other {# numbers}}",
@@ -439,8 +439,8 @@
       "resuming": "One moment, checking where you left off…"
     },
     "decide": {
-      "approved": "Approved - GOTCHA answers with it now.",
-      "rejected": "Set aside - GOTCHA won’t use it.",
+      "approved": "Approved. GOTCHA answers with it now.",
+      "rejected": "Set aside. GOTCHA won’t use it.",
       "saveApprove": "Save and approve",
       "cancel": "Cancel",
       "refused": {
