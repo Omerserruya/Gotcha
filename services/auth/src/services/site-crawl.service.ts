@@ -94,6 +94,23 @@ export function htmlToText(html: string): string {
 }
 
 /**
+ * The page's own content, without the site's chrome (2026-12-14, the size-guide document carried the whole menu and
+ * footer): its <main>, else its <article>s, else the body without <header>, <nav>, <footer>, <aside> and the
+ * navigation / banner / contentinfo roles. Text, as htmlToText reads it. Empty when the page has no body to read.
+ */
+export function mainContentText(html: string): string {
+  const main = /<main\b[^>]*>([\s\S]*)<\/main>/i.exec(html);
+  if (main) return htmlToText(`<body>${main[1]}</body>`);
+  const article = /<article\b[^>]*>([\s\S]*)<\/article>/i.exec(html);
+  if (article) return htmlToText(`<body>${article[1]}</body>`);
+  const bodyMatch = /<body[^>]*>([\s\S]*)<\/body>/i.exec(html);
+  if (!bodyMatch) return "";
+  const chrome = /<(header|nav|footer|aside)\b[^>]*>[\s\S]*?<\/\1>/gi;
+  const roles = /<([a-z][a-z0-9]*)\b[^>]*\brole=["'](?:navigation|banner|contentinfo)["'][^>]*>[\s\S]*?<\/\1>/gi;
+  return htmlToText(`<body>${bodyMatch[1]!.replace(chrome, " ").replace(roles, " ")}</body>`);
+}
+
+/**
  * Cloudflare's email protection, decoded (2026-10-14). A site behind Cloudflare
  * has every address rewritten to `<span class="__cf_email__"
  * data-cfemail="HEX">[email&#160;protected]</span>` and links to

@@ -69,7 +69,7 @@ vi.mock("@chatcenter/shared", async (importOriginal) => {
 
 import { learnStages, pagesFor, siteLanguage, unreadPages, pageDoc, PAGE_DOCS_MAX } from "../services/onboarding-discover/learn";
 import { kindOf } from "../services/onboarding-discover/sitemap";
-import { extractInternalLinks } from "../services/site-crawl.service";
+import { extractInternalLinks, mainContentText } from "../services/site-crawl.service";
 import { readLearned, editLearned, faqId, learnFromFile } from "../services/onboarding-discover/learned";
 import type { AiCall } from "../services/onboarding-discover/learn";
 
@@ -281,6 +281,25 @@ describe("★ pages no extraction reads become knowledge (2026-12-14, the size g
     expect(unreadPages([...PAGES, SIZE, thin] as any).map((p) => p.url)).toEqual([`${O}/size-guide`]);
     const many = Array.from({ length: 9 }, (_, n) => ({ ...SIZE, url: `${O}/guide-${n}` }));
     expect(unreadPages([PAGES[0], ...many] as any)).toHaveLength(PAGE_DOCS_MAX);
+  });
+
+  it("★ only the page's own content: the menu, header and footer every page repeats are left out", () => {
+    const html = `<html><body><header><nav>חולצות מכנסיים שמלות</nav></header><main><h1>מדריך מידות</h1><h2>מידות אחידות</h2><p>מידה P מתאימה למידות 32-34</p><p>מידה OS מתאימה למידות 36-40</p><p>מידה OS+ מתאימה למידות 40-46</p></main><footer>משלוח חינם בקנייה מעל 300 ש"ח · © 2026</footer></body></html>`;
+    const d = pageDoc({ ...SIZE, text: "חולצות מכנסיים שמלות " + SIZE.text + " משלוח חינם בקנייה מעל 300", html } as any);
+    expect(d.content).toContain("מידה OS+ מתאימה למידות 40-46");
+    expect(d.content).not.toContain("חולצות מכנסיים");
+    expect(d.content).not.toContain("משלוח חינם");
+  });
+
+  it("no <main>: <article>, else the body without header, nav, footer, aside and their roles", () => {
+    expect(mainContentText(`<body><nav>menu words</nav><article><p>${"x ".repeat(5)}the article body</p></article><footer>foot</footer></body>`)).toBe("x x x x x the article body");
+    const body = mainContentText(`<body><div role="navigation">menu</div><header>top</header><div><p>the guide itself</p></div><aside>side</aside><footer>foot</footer></body>`);
+    expect(body).toBe("the guide itself");
+  });
+
+  it("a page whose main content reads too little keeps its whole text", () => {
+    const d = pageDoc({ ...SIZE, html: "<body><main>short</main></body>" } as any);
+    expect(d.content).toContain("OS+ מתאימה למידות 40-46");
   });
 
   it("the document keeps the page's lines and its address", () => {
