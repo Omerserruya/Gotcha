@@ -448,6 +448,15 @@ export function namedAcrossScripts(text: string, catalogue: ShownProduct[], skip
 const DEAD_CHOICE = /(?<![\u0590-\u05FF])(?:איזו|איזה|אילו)\s+(?:מ?ה?)?(?:אפשרות|אפשרויות|מהם|מהן|מהאפשרויות|מהדגמים|מהמוצרים|דגם|מוצר)[^?？\n]{0,30}[?？]|\b(?:which (?:one|option|of (?:them|these))|what option)\b[^?\n]{0,30}\?/iu;
 /** A request to the customer for a detail, without a question mark ("אם תשלח את המידות", "שלחו לי", "אפשר לשלוח"). */
 const ASKS_FOR = /(?<![\u0590-\u05FF])(?:(?:אם\s+)?(?:תשלח|תשלחי|תשלחו|תכתוב|תכתבי|תכתבו|תמדוד|תמדדי|תמדדו)|שלח(?:י|ו)?\s+(?:לי|לנו|את)|כתב(?:י|ו)\s+(?:לי|לנו)|אפשר\s+לשלוח|אשמח\s+(?:ש|ל)(?:תשלח|תשלחי|תשלחו|קבל))(?![\u0590-\u05FF])|\b(?:(?:if you )?(?:send|tell) (?:me|us)|please send)\b/iu;
+/** An owner_rule hand-over: the business's own rule says a person continues ("owner_rule: ...", "owner rule 3: ..."). */
+export function isOwnerRuleHandoff(h: unknown): boolean {
+  return /^owner[_ ]rule\b/i.test(String(h ?? "").trim());
+}
+/** Still collecting what an owner's hand-over rule asks for: this reply asks, and the previous bot line did not ask. */
+export function stillCollecting(reply: string, lastBotLine: string): boolean {
+  const asks = (x: string) => /[?？]/.test(x) || ASKS_FOR.test(x);
+  return asks(String(reply ?? "")) && !asks(String(lastBotLine ?? ""));
+}
 /** A check we would do, promised ("נוכל לבדוק התאמה", "נבדוק", "אבדוק"): never beside the hand-over line. */
 const PROMISES_CHECK = /(?<![\u0590-\u05FF])(?:נוכל|אוכל|נשמח)\s+(?:לבדוק|לברר|להתאים|למצוא|לוודא)|[וש]?(?:נבדוק|אבדוק|נברר|אברר)(?![\u0590-\u05FF])|\b(?:we can check|we(?:'ll| will) (?:check|find))\b/iu;
 /** What may stay beside the approved line: a statement, not a question, a request or a promised check. */
@@ -1809,7 +1818,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // part is read from its system first, then another connected system that serves the part; an unmapped part is not
   // guessed (renderBusinessCoreBlock states it).
   // The code was right: the order it opens is the customer's now (the guard reads the grant); answer about it.
-  if (verifiedOrder) messages.splice(messages.length - 1, 0, { role: "system", content: `## The customer just verified order ${verifiedOrder.split(":").slice(2).join(":")} with a code sent to the phone or email stored on it\nRead that order with the store's order tools and answer what they asked about it in their earlier messages. Do not say anything about the code or the verification: a fixed line already thanks them.` });
+  if (verifiedOrder) messages.splice(messages.length - 1, 0, { role: "system", content: `## The customer just verified order ${verifiedOrder.split(":").slice(2).join(":")} with a code sent to the phone or email stored on it\nRead that order with the ${verifiedOrder.split(":")[1]} order tools and answer what they asked about it in their earlier messages. Do not say anything about the code or the verification: a fixed line already thanks them.` });
   const coreBlock = !skipModel && (cues.orders || invoiceTurn || !!deliveryNote || !!verifiedOrder) ? renderBusinessCoreBlock(coreMap) : "";
   if (coreBlock) messages.splice(messages.length - 1, 0, { role: "system", content: `${coreBlock}\nA fact of a part comes from its system above first, then from another connected system that serves that part; only then a person.` });
   let out: { reply: string; claims: V3Claim[]; handoff: string | null; card?: CardUpdate; quickReplies?: unknown; sendVideo?: unknown; answered?: unknown; products?: unknown } | null = null;
@@ -2546,17 +2555,25 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // question with the line after it). A hand-over decided in code keeps the approved line alone.
   // The model's hand-over beside a grounded answer (2026-11-23, replay: "הטינט עמיד. על עמידות הגלוס לא מצוין" + a
   // hand-over): the answer stands and the hand-over goes. One rule: hand over only when the reply does not answer.
-  if (handoff && out?.handoff && !skipModel && !handoffWhy && reply && !(trace as any).damaged && !(trace as any).toolHandoff && groundedAnswer(reply, out.claims, sources) && (!missingWhatSheAsked(reply, incoming) || variantAnswered(reply, pf.shown))) {
+  // Never an owner_rule hand-over (2026-12-14, dev GOTCHA Demo ce46cf4d turn 3: the rule said "ask the order number and
+  // the full name, then hand over"; the reply restated the rule, counted as grounded, and the hand-over was dropped: a
+  // dead end). The business's rule decides that a person continues, whatever the reply answers.
+  const ownerRuleHandoff = isOwnerRuleHandoff(out?.handoff);
+  if (handoff && out?.handoff && !skipModel && !handoffWhy && reply && !ownerRuleHandoff && !(trace as any).damaged && !(trace as any).toolHandoff && groundedAnswer(reply, out.claims, sources) && (!missingWhatSheAsked(reply, incoming) || variantAnswered(reply, pf.shown))) {
     (trace as any).handoffDroppedForAnswer = out.handoff;
     handoff = null;
   }
   // Only a real question: a "not known" or a pass beside it is a missing answer, and that is the hand-over.
   // A request for what the business asks for, with or without a "?" ("אם תשלח את מידות הבסיס נוכל לבדוק התאמה"; 2026-11-24,
   // prod replay of 419ae0c8: the first "יש משטח בגודל 40*40?" was handed over at once) is the question too.
-  if (handoff && out?.handoff && !skipModel && !handoffWhy && reply && (/[?？]/.test(reply) || ASKS_FOR.test(reply)) && !(trace as any).damaged && !(trace as any).toolHandoff && !saysNotKnown(reply) && !V3_NOT_KNOWN.test(reply) && !claimsTeam(reply) && !PUSH_BACK.test(reply)) {
+  // An owner_rule hand-over goes with a question only while the rule's details are still being collected: this reply
+  // asks and the previous one did not. Asked once already: the hand-over stands (2026-12-14).
+  if (handoff && out?.handoff && !skipModel && !handoffWhy && reply && (!ownerRuleHandoff || stillCollecting(reply, lastBotLine)) && (/[?？]/.test(reply) || ASKS_FOR.test(reply)) && !(trace as any).damaged && !(trace as any).toolHandoff && !saysNotKnown(reply) && !V3_NOT_KNOWN.test(reply) && !claimsTeam(reply) && !PUSH_BACK.test(reply)) {
     (trace as any).handoffDroppedForQuestion = out.handoff;
     handoff = null;
   }
+  // Kept by the two rules above only because it is the owner's (the trace says so, for the replay).
+  if (ownerRuleHandoff && handoff && !skipModel && !handoffWhy && reply) (trace as any).ownerRuleHandoffKept = true;
   // The reply says the matter goes to the store, the team or a check (2026-11-25, replay of e9c01a90: "התאמה לפי מידות
   // נבדקת בחנות, ולכן צריך להעביר את הבחירה לבדיקה.", "...והחנות בוחרת את המשטח המתאים לפי המידות. אפשר לשלוח..."), with
   // no hand-over behind it: Omer's rule (2026-11-23), a real hand-over, the approved line alone, whatever it asks after.

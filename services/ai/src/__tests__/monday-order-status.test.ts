@@ -224,11 +224,72 @@ describe("the lookup", () => {
     expect(out.found).toBe(true);
   });
 
-  it("a number board with no owner phone column cannot prove the owner", async () => {
+  it("a number board with no owner phone column answers the exact number with the status wording only (2026-12-13)", async () => {
     const noOwner: OrderStatusConfig = { boards: [{ ...cfg.boards[1], ownerPhoneColumnId: undefined }] };
-    const { find } = fakeFind({ "200": [row("9", { order: "1001", phone: PHONE, st: "Shipped" })] });
-    const out = await lookupOrderStatus({ token: "t", config: noOwner, orderNumber: "1001", scope: "customer", identity: identity(), find });
-    expect(out.refused).toMatch(/^access_denied_cross_customer/);
+    const { find } = fakeFind({ "200": [row("9", { order: "1001", phone: OTHER, st: "Shipped" })] });
+    // Website chat: nothing proven, and no phone column to prove anything with. The number is the key.
+    const out = await lookupOrderStatus({ token: "t", config: noOwner, orderNumber: "1001", scope: "customer", identity: identity({ senderIsPhone: false, phoneSuffixes: new Set() }), find });
+    expect(out.orders).toEqual([{ ref: "1001", rows: 1, status: ["Your order is on its way"], hiddenStatuses: 0 }]);
+    // Never the item name (often the customer's own name).
+    expect(JSON.stringify(out)).not.toContain("Row 9");
+  });
+
+  it("an anonymous number board answers only an EXACT number, never a partial one", async () => {
+    const contains: OrderStatusConfig = { boards: [{ ...cfg.boards[1], match: "contains", ownerPhoneColumnId: undefined }] };
+    const { find } = fakeFind({ "200": [row("9", { order: "10011", st: "Shipped" })] });
+    const out = await lookupOrderStatus({ token: "t", config: contains, orderNumber: "1001", scope: "customer", identity: identity({ senderIsPhone: false }), find });
+    expect(out.found).toBe(false);
+    expect(JSON.stringify(out)).not.toContain("on its way");
+  });
+
+  describe("website chat, an owner phone column: the order verification code", () => {
+    const web = () => identity({ senderIsPhone: false, phoneSuffixes: new Set(), channelSenderId: "visitor-1" });
+    const ownerOnly: OrderStatusConfig = { boards: [cfg.boards[1]] };
+    const say = { he: "קוד", en: "code" };
+
+    it("someone else's order opens a code to the phone on the order, and says nothing of it", async () => {
+      const { find } = fakeFind({ "200": [row("9", { order: "1001", phone: OTHER, st: "Shipped" })] });
+      const verify = vi.fn(async () => ({ outcome: "requested" as const, say }));
+      const out = await lookupOrderStatus({ token: "t", config: ownerOnly, orderNumber: "1001", scope: "customer", identity: web(), find, verify });
+      expect(verify).toHaveBeenCalledWith("1001");
+      expect(out).toMatchObject({ found: false, verification: "code_sent", say });
+      expect(JSON.stringify(out)).not.toContain("on its way");
+    });
+
+    it("a missing order gets the very same answer (nothing tells which)", async () => {
+      const { find } = fakeFind({});
+      const verify = vi.fn(async () => ({ outcome: "requested" as const, say }));
+      const out = await lookupOrderStatus({ token: "t", config: ownerOnly, orderNumber: "4242", scope: "customer", identity: web(), find, verify });
+      expect(out).toMatchObject({ found: false, verification: "code_sent", say });
+    });
+
+    it("with code verification off it hands over up front and asks for nothing", async () => {
+      const { find } = fakeFind({ "200": [row("9", { order: "1001", phone: OTHER, st: "Shipped" })] });
+      const out = await lookupOrderStatus({ token: "t", config: ownerOnly, orderNumber: "1001", scope: "customer", identity: web(), find, verify: async () => ({ outcome: "off" }) });
+      expect(out).toMatchObject({ found: false, refused: "verification_unavailable", handoff: ORDER_STATUS_HANDOFF });
+    });
+
+    it("past the code cap it hands over", async () => {
+      const { find } = fakeFind({});
+      const out = await lookupOrderStatus({ token: "t", config: ownerOnly, orderNumber: "1001", scope: "customer", identity: web(), find, verify: async () => ({ outcome: "capped" }) });
+      expect(out.handoff).toBe(ORDER_STATUS_HANDOFF);
+    });
+
+    it("once verified (the grant), the order is answered", async () => {
+      const { find } = fakeFind({ "200": [row("9", { order: "1001", phone: OTHER, st: "Shipped" })] });
+      const verify = vi.fn();
+      const out = await lookupOrderStatus({ token: "t", config: ownerOnly, orderNumber: "1001", scope: "customer", identity: identity({ ...web(), grantedOrders: new Set(["monday:1001"]) }), find, verify: verify as any });
+      expect(out.found).toBe(true);
+      expect(verify).not.toHaveBeenCalled();
+    });
+
+    it("WhatsApp proves the phone: someone else's order is refused, no code is sent", async () => {
+      const { find } = fakeFind({ "200": [row("9", { order: "1001", phone: OTHER, st: "Shipped" })] });
+      const verify = vi.fn();
+      const out = await lookupOrderStatus({ token: "t", config: ownerOnly, orderNumber: "1001", scope: "customer", identity: identity(), find, verify: verify as any });
+      expect(out.refused).toMatch(/^access_denied_cross_customer/);
+      expect(verify).not.toHaveBeenCalled();
+    });
   });
 
   it("a customer conversation with no identity is refused; our own code is not owner-checked", async () => {

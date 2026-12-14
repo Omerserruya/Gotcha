@@ -29,7 +29,7 @@ export const ACTIVITY_LABEL_RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/payment_status|financial_status|^(get|list)_transactions$/, "checking_payment"],
   [/send_invoice|create_invoice|resend_confirmation/, "sending_order_email"],
   // ORDERS before CUSTOMERS: get_customer_orders must land here.
-  [/order_lookup|find_latest_order|(^|_)get_orders?$|customer_orders|order_items|(list|search)_orders/, "looking_up_order"],
+  [/order_lookup|^order_status$|find_latest_order|(^|_)get_orders?$|customer_orders|order_items|(list|search)_orders/, "looking_up_order"],
   [/search_products|variant_information|list_products|get_product|inventory_status/, "checking_products"],
   [/^(create|issue)_\w*(coupon|discount)/, "creating_discount"],
   [/^(validate|list)_discounts?$|customer_discounts/, "checking_discount"],

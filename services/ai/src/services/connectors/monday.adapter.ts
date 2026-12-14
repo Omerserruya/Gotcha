@@ -31,6 +31,7 @@ import {
   type ProviderAdapter,
   type ToolDefinition,
 } from "./integration-framework";
+import { prisma } from "@chatcenter/shared";
 import { lookupOrderStatus, orderStatusConfigOf } from "./monday-order-status";
 import { resolveRequesterIdentity } from "./customer-access-guard";
 
@@ -229,7 +230,8 @@ const TOOLS: ToolDefinition[] = [
       "Searches by the customer's own phone, or by an order number the customer gave, and answers only with the business's own status wording.",
     whenToUse:
       "The customer asks where their order is or what its status is. Call it with no arguments first (it uses the customer's phone); " +
-      "if it answers needs: order_number, ask the customer for the order number and call it again with order_number.",
+      "if it answers needs: order_number, ask the customer for the order number and call it again with order_number. " +
+      "It needs nothing else: never ask for a name, an email or a phone for it.",
     whenNotToUse:
       "Never tell the customer a status that is not in the result's status list, and never guess one. When the result is refused or not shareable, " +
       "follow its note. Not for changing anything in Monday.",
@@ -373,6 +375,9 @@ export async function findItems(token: string, args: any, gql: typeof mondayGql 
 const MondayAdapter: ProviderAdapter = {
   slug: "monday",
   tools: () => TOOLS,
+  // A customer conversation may only ask its order status (2026-12-14): every other tool reads or writes any row
+  // of the board, so it runs only for our own code and the team (copilot, automations).
+  customerTools: ["order_status"],
 
   async refreshTokens(creds) {
     const clientId = process.env.MONDAY_CLIENT_ID;
@@ -563,6 +568,7 @@ const MondayAdapter: ProviderAdapter = {
           phone: args.phone == null ? null : String(args.phone),
           scope,
           identity,
+          verify: scope === "customer" ? (ref) => startMondayOrderVerification(ctx.tenantId, ctx.conversationId!, ref) : undefined,
         });
       }
       default:
@@ -570,6 +576,29 @@ const MondayAdapter: ProviderAdapter = {
     }
   },
 };
+
+/**
+ * The order verification code flow for a Monday order (provider "monday"), when the conversation's AI employee
+ * verifies orders by code (the same setting as store orders). Loaded lazily: the verification service reaches
+ * the adapters through the integration framework.
+ */
+async function startMondayOrderVerification(tenantId: string, conversationId: string, ref: string) {
+  const ov = await import("../order-verification.service");
+  const conv = await prisma.conversation.findFirst({
+    where: { id: conversationId, tenantId },
+    select: { assignedAiAgentId: true, customerExternalId: true },
+  });
+  if (!conv) return { outcome: "off" as const };
+  const agents = await prisma.aIAgent.findMany({
+    where: conv.assignedAiAgentId ? { id: conv.assignedAiAgentId, tenantId } : { tenantId, status: "ACTIVE" as any },
+    select: { interactiveMessages: true },
+  });
+  if (!agents.some((a) => ov.readOrderVerification(a.interactiveMessages).enabled)) return { outcome: "off" as const };
+  const lang = await prisma.tenant.findUnique({ where: { id: tenantId }, select: { defaultLocale: true } }).catch(() => null);
+  const locale = String(lang?.defaultLocale ?? "").toLowerCase().startsWith("he") ? "he" as const : "en" as const;
+  const outcome = await ov.startOrderVerification({ tenantId, conversationId, provider: "monday", ref, locale, channelSenderId: conv.customerExternalId ?? null });
+  return { outcome, say: ov.ORDER_VERIFY_LINES.sent };
+}
 
 export async function mondayGql(token: string, query: string, variables?: any): Promise<any> {
   const res = await fetch(MONDAY_GQL, {

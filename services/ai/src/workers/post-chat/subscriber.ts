@@ -16,6 +16,7 @@ import { runPostChatPipeline } from "../../services/post-chat-pipeline.service";
 import { refreshCustomerBriefFromConversation } from "../../services/customer-brief.service";
 import { resolveEffectiveLocale } from "@chatcenter/shared";
 import { syncCloseToCrm } from "../../routes/crm-panel";
+import { recordCloseActivity } from "../../services/post-conversation-actions.service";
 import { analyzeConversationOnClose } from "../../services/conversation-analysis.service";
 import { isConversationHidden, logHiddenSkip } from "@chatcenter/shared/src/lib/relevance-hidden";
 
@@ -129,6 +130,7 @@ export async function handleClosed(evt: ServiceEvent): Promise<void> {
   // conversations need it fired from here, otherwise they never log to CRM.
   // Best-effort: a failure must not affect anything else.
   syncCloseToCrm(String(tenantId), String(conversationId))
+    .then((out) => recordCloseActivity(String(tenantId), String(conversationId), "post-chat", out as any))
     .catch((err) => {
       console.warn(
         `[crm-sync-close] background fire failed conv=${conversationId}:`,

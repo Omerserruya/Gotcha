@@ -39,7 +39,7 @@ export function orderRefIn(text: string): string | null {
 }
 
 function scopeParts(scope: string): { provider: OrderProvider; ref: string } | null {
-  const m = /^order:(shopify|woocommerce):(.+)$/.exec(scope);
+  const m = /^order:(shopify|woocommerce|monday):(.+)$/.exec(scope);
   return m ? { provider: m[1] as OrderProvider, ref: m[2] } : null;
 }
 
@@ -56,7 +56,6 @@ export async function orderVerifyGate(i: {
 }, deps: OrderGateDeps): Promise<OrderGate> {
   if (!i.enabled) return { kind: "none", why: "off" };
   if (PHONE_PROVING_CHANNELS.has(String(i.channel ?? "").toUpperCase())) return { kind: "none", why: "channel_proves_identity" };
-  if (!i.storePlatform) return { kind: "none", why: "no_store" };
   const text = String(i.incoming ?? "");
   const challenge = await deps.latest(i.tenantId, i.conversationId);
   const part = challenge ? scopeParts(challenge.scope) : null;
@@ -76,7 +75,10 @@ export async function orderVerifyGate(i: {
   const askedNew = i.lastOut.trim() === ORDER_VERIFY_LINES.spent.he || i.lastOut.trim() === ORDER_VERIFY_LINES.spent.en;
   if (askedNew && part && YES.test(text)) return open(i, part, deps);
 
-  // An order number, not yet verified here: a challenge, and the neutral line.
+  // An order number, not yet verified here: a challenge, and the neutral line. Only for a store: an order on
+  // the business's own boards (Monday order status) is challenged by its tool, which knows the boards. The code
+  // and "yes" checks above serve those challenges too.
+  if (!i.storePlatform) return { kind: "none", why: "no_store" };
   const ref = orderRefIn(text);
   if (!ref) return { kind: "none", why: "no_order_ref" };
   const want = { provider: i.storePlatform, ref };

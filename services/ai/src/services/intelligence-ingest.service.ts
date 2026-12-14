@@ -63,6 +63,9 @@ export interface IngestResult {
   logged: number;           // IntelligenceFact rows appended
   reviewed: number;         // routed to the human-review queue
   skipped: number;          // empty/unknown-key/scope-rejected
+  /** Field keys that landed / were queued for review (the timeline names them). */
+  writtenKeys?: string[];
+  reviewedKeys?: string[];
 }
 
 // ── Conflict-resolution policy constants ──
@@ -349,6 +352,8 @@ export async function ingestConversationFacts(params: {
   let written = 0;
   let logged = 0;
   let reviewed = 0;
+  const writtenKeys: string[] = [];
+  const reviewedKeys: string[] = [];
 
   // Resolve an opportunity only if we have opportunity-scoped facts to write.
   let opportunity: any = null;
@@ -391,6 +396,7 @@ export async function ingestConversationFacts(params: {
         logged++;
         next[it.key] = decision.entry;
         written++;
+        writtenKeys.push(it.key);
       } else if (decision.action === "review") {
         await queueReview({
           entityType, entityId, fieldKey: it.key,
@@ -399,6 +405,7 @@ export async function ingestConversationFacts(params: {
           reason: decision.reason,
         });
         reviewed++;
+        reviewedKeys.push(it.key);
       }
       // action === "ignore" → nothing.
     }
@@ -465,6 +472,6 @@ export async function ingestConversationFacts(params: {
     ok: true,
     profileId: profile.id,
     opportunityId: opportunity?.id ?? null,
-    written, logged, reviewed, skipped,
+    written, logged, reviewed, skipped, writtenKeys, reviewedKeys,
   };
 }

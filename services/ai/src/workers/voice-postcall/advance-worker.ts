@@ -27,6 +27,22 @@ import { loadExistingActionItems } from "../../services/existing-action-items.se
 import { resolveActiveStage } from "../../services/intelligence/stage-resolver.service";
 import { recordStageTransition } from "../../services/stage-transition-audit.service";
 import { syncCloseToCrm } from "../../routes/crm-panel";
+import { ingestConversationFacts } from "../../services/intelligence-ingest.service";
+import {
+  recordPostConversationAction,
+  recordCloseActivity,
+  crmIntegrationSlug,
+  isNowhereReason,
+  statusFromExecution,
+  recordIntelIngest,
+  recordVendorPatch,
+} from "../../services/post-conversation-actions.service";
+
+/** The customer card's after-close timeline (post-conversation-actions.service). */
+function recorder(ctx: AdvanceContext) {
+  return (a: Omit<Parameters<typeof recordPostConversationAction>[0], "tenantId" | "conversationId" | "phase">) =>
+    recordPostConversationAction({ tenantId: ctx.tenantId, conversationId: ctx.conversationId, phase: "post-call", ...a });
+}
 
 /**
  * Phase 1 - Live Call CoPilot post-call pipeline worker.
@@ -309,6 +325,8 @@ async function handleActionItemsExtracted(ctx: AdvanceContext): Promise<Record<s
   //    summarizer LLM is given existing tasks + pending follow-ups as
   //    context and only emits suggestions that aren't already covered.
   const identity = await getCrmIdentity(ctx.tenantId, ctx.conversationId);
+  const rec = recorder(ctx);
+  const crmSlug = await crmIntegrationSlug(ctx.tenantId);
   let vendorTasksCreated = 0;
   const vendorTaskFailures: string[] = [];
   for (const task of structured.suggested_tasks) {
@@ -327,6 +345,18 @@ async function handleActionItemsExtracted(ctx: AdvanceContext): Promise<Record<s
     else if (r.reason && r.reason !== "no-adapter-task" && r.reason !== "no-crm-link") {
       vendorTaskFailures.push(`${task.subject}:${r.reason}`);
     }
+    // Every suggested task is at least a VoiceCallActionItem (the call
+    // workspace's follow-up card), so with no CRM to take it the task still
+    // exists, internally.
+    const nowhere = !r.ok && isNowhereReason(r.reason);
+    await rec({
+      kind: "task", key: task.subject.toLowerCase().trim(), verb: "create_task",
+      integration: r.ok ? crmSlug : nowhere ? "internal" : crmSlug,
+      status: r.ok || nowhere ? "completed" : "failed",
+      reason: r.ok || nowhere ? undefined : r.reason,
+      detail: { title: task.subject }, rationale: task.reason,
+      result: r.ok && r.taskId ? { taskId: String(r.taskId) } : undefined,
+    });
   }
 
   return {
@@ -342,6 +372,29 @@ async function handleCrmWritten(ctx: AdvanceContext): Promise<Record<string, unk
   const structured = await loadStructured(ctx.conversationId);
   if (!structured || structured.empty) {
     return { crmWriteSkipped: "no-summary" };
+  }
+
+  const rec = recorder(ctx);
+  const crmSlug = await crmIntegrationSlug(ctx.tenantId);
+
+  // The GOTCHA-side customer profile (Customer Intelligence ingest), the same
+  // step post-chat runs. Calls never reached it, so a call's extracted fields
+  // landed only in a CRM, and with no CRM, nowhere. Best-effort.
+  let intel: string | undefined;
+  try {
+    const extracted = Object.entries(structured.crm_patch ?? {}).map(([key, value]) => ({ key, value }));
+    if (extracted.length > 0) {
+      const ing = await ingestConversationFacts({
+        tenantId: ctx.tenantId,
+        conversationId: ctx.conversationId,
+        fields: extracted,
+        source: "llm_close",
+      });
+      intel = ing.ok ? `w${ing.written}/r${ing.reviewed}` : ing.reason;
+      await recordIntelIngest(rec, ing);
+    }
+  } catch (err: any) {
+    intel = `err:${err?.message ?? "unknown"}`;
   }
 
   // Build the sparse field patch. Add `status` only when status_change is
@@ -370,7 +423,7 @@ async function handleCrmWritten(ctx: AdvanceContext): Promise<Record<string, unk
   }
 
   if (Object.keys(fields).length === 0 && !stageOutcome.taskCreated) {
-    return { crmWriteSkipped: "no-fields", stage: stageOutcome.summary };
+    return { crmWriteSkipped: "no-fields", stage: stageOutcome.summary, intel };
   }
 
   // Kind-aware vendor write - Leads vs Contacts route to the right module.
@@ -381,6 +434,14 @@ async function handleCrmWritten(ctx: AdvanceContext): Promise<Record<string, unk
     fields,
     sourceInteractionId: ctx.conversationId,
   });
+  await recordVendorPatch(rec, crmSlug, vendorResult, fields, structured.status_change);
+  if (stageOutcome.applyValue && !(vendorResult.ok === false && isNowhereReason(vendorResult.reason))) {
+    await rec({
+      kind: "status_change", key: "stage", verb: "update_contact", integration: crmSlug,
+      status: vendorResult.ok ? "completed" : "failed", reason: vendorResult.reason,
+      detail: { statusTo: String(stageOutcome.applyValue) },
+    });
+  }
 
   // ALSO patch the GOTCHA-side mirror Contact (this is what the local Contact
   // table holds - separate from the vendor row). Skipped when there's no
@@ -437,6 +498,7 @@ async function handleCrmWritten(ctx: AdvanceContext): Promise<Record<string, unk
     additionalContactsUpdated: additionalUpdates.updated,
     additionalContactsSkipped: additionalUpdates.skipped,
     stage: stageOutcome.summary,
+    intel,
   };
 }
 
@@ -718,10 +780,9 @@ async function handleFollowupGenerated(ctx: AdvanceContext): Promise<Record<stri
     return { followupSkipped: "no-followup" };
   }
 
+  // No local Contact row is needed: the executor resolves the recipient from
+  // the conversation. Requiring one silently dropped the follow-up.
   const contactId = await findContactId(ctx);
-  if (!contactId) {
-    return { followupSkipped: "no-contact" };
-  }
 
   // Dedup against any PENDING ScheduledMessage already queued for this
   // conversation - the copilot/bot may have called schedule_followup
@@ -739,7 +800,8 @@ async function handleFollowupGenerated(ctx: AdvanceContext): Promise<Record<stri
   const action: PlannedAction = {
     tool: "schedule_followup",
     params: {
-      contactId,
+      ...(contactId ? { contactId } : {}),
+      conversationId: ctx.conversationId,
       body: followup.message,
       scheduleAt: followup.send_at_iso,
     },
@@ -748,6 +810,12 @@ async function handleFollowupGenerated(ctx: AdvanceContext): Promise<Record<stri
   };
   const result = await executeAction(ctx.tenantId, action, {
     actorId: `voice-postcall:${ctx.sessionId}`,
+  });
+  await recorder(ctx)({
+    kind: "followup_scheduled", key: "followup", verb: "schedule_followup", integration: "internal",
+    status: statusFromExecution(result), reason: result.skipReason ?? result.error,
+    detail: { scheduledAt: followup.send_at_iso }, rationale: followup.reason,
+    result: (result.output as any)?.id ? { scheduledMessageId: String((result.output as any).id) } : undefined,
   });
   return {
     followupScheduled: result.ok,
@@ -799,6 +867,7 @@ async function handleFinalized(ctx: AdvanceContext): Promise<Record<string, unkn
       synced: false,
       reason: err?.message ?? "sync_failed",
     }));
+  await recordCloseActivity(ctx.tenantId, ctx.conversationId, "post-call", crmNote as any);
   return {
     finishedAt: new Date().toISOString(),
     crmNoteStatus: crmNote.status,
