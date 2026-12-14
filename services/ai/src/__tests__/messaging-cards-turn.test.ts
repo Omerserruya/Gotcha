@@ -15,6 +15,7 @@ vi.mock("../services/woo-chat-turn.service", () => ({
 vi.mock("../services/card-button-line.service", () => ({ cardButtonLines: vi.fn(async () => new Map([["11", "נטה נייבי 💙"]])) }));
 import { cardSubtitle, channelCardsFor, prepareMessagingCardsTurn } from "../services/messaging-cards-turn.service";
 import { connectedWooStore } from "../services/website-widget.service";
+import { MAX_CAROUSEL_ITEMS } from "@chatcenter/shared";
 
 const woo = (x: Record<string, unknown> = {}) => ({ productId: "11", title: "מכנסי נטה נייבי", price: "120.00", currency: "ILS", available: true, imageUrl: "https://shop.example/11.jpg", productUrl: "https://shop.example/product/nata/", ...x }) as any;
 
@@ -61,15 +62,23 @@ describe("★ prepareMessagingCardsTurn", () => {
     expect((turn!.staged[0].metadata as any).commerce).toEqual({ kind: "woo_commerce" });
     expect((turn!.staged[0].metadata as any).channelCards[0]).toMatchObject({ subtitle: "₪120 · במלאי", button: "נטה נייבי 💙" });
   });
-  it("Messenger too; the widget, WhatsApp, no store or the switch off: null", async () => {
+  it("★ WhatsApp too (2026-12-14), at most 3 cards; Instagram keeps the carousel's size", async () => {
+    H.conv = { channel: "WHATSAPP", channelAccountId: "ca4" };
+    const wa = await prepareMessagingCardsTurn({ tenantId: "t1", conversationId: "c1" });
+    expect(wa?.channelAccountId).toBe("ca4");
+    expect(wa?.carouselSize).toBe(3);
+    H.conv = { channel: "INSTAGRAM", channelAccountId: "ca1" };
+    expect((await prepareMessagingCardsTurn({ tenantId: "t1", conversationId: "c1" }))?.carouselSize).toBe(MAX_CAROUSEL_ITEMS);
+  });
+  it("Messenger too; the widget, no store or the switch off: null", async () => {
     H.conv = { channel: "MESSENGER", channelAccountId: "ca2" };
     expect(await prepareMessagingCardsTurn({ tenantId: "t1", conversationId: "c1" })).not.toBeNull();
     vi.mocked(connectedWooStore).mockClear();
-    for (const ch of ["WEBCHAT", "WHATSAPP"]) {
+    for (const ch of ["WEBCHAT", "VOICE"]) {
       H.conv = { channel: ch, channelAccountId: "ca3" };
       expect(await prepareMessagingCardsTurn({ tenantId: "t1", conversationId: "c1" })).toBeNull();
     }
-    // The channel decides first: the widget and WhatsApp never reach the store read.
+    // The channel decides first: the widget and a call never reach the store read.
     expect(connectedWooStore).not.toHaveBeenCalled();
     H.conv = { channel: "INSTAGRAM", channelAccountId: "ca1" };
     H.store = null;
