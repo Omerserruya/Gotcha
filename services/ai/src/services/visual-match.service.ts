@@ -212,10 +212,10 @@ export function familyKey(title: string, ownColours: string[] = []): string {
   return left.length >= 2 ? left.join(" ") : "";
 }
 /** Models with more than one product: model -> product ids. */
-export function families(rows: Array<{ productId: string; title: string; visualDesc?: any; docText?: string | null }>): Map<string, string[]> {
+export function families(rows: Array<{ productId: string; title: string; visualDesc?: any; docText?: string | null }>, variants: Set<string> = catalogueVariants(rows)): Map<string, string[]> {
   const all = new Map<string, string[]>();
   for (const r of rows) {
-    const k = familyKey(r.title, ownColourWords(r));
+    const k = familyKey(r.title, [...ownColourWords(r), ...variants]);
     if (!k) continue;
     const list = all.get(k) ?? [];
     list.push(r.productId);
@@ -293,30 +293,139 @@ export async function describeCatalog(tenantId: string, deps: VisualDeps & { lim
   return { described, failed, capped: spent >= budget && rows.length > described + failed, usage };
 }
 
+// ── The store's own words for kinds and variants (2026-12-14) ─────────────────
+// The lists above know clothes in Hebrew and English. A store selling books, cosmetics or furniture names its kinds and
+// variants in its own words, so they are read from its catalogue: what each product's photo was described as (its type,
+// with the store-language word in brackets: "blazer (בלייזר)"), its title and its categories. The fixed lists are used
+// only when the catalogue says too little (nothing described yet).
+const HEBREW = /^[\u0590-\u05FF]+$/;
+const FINAL: Record<string, string> = { "ך": "כ", "ם": "מ", "ן": "נ", "ף": "פ", "ץ": "צ" };
+/** A Hebrew plural and its singular count as one word (גקטים, גקט; טייצים, טייץ): final letters written plain. */
+export function stem(w: string): string {
+  if (!HEBREW.test(w)) return w;
+  const base = w.length >= 5 && /(ים|ות)$/.test(w) ? w.slice(0, -2) : w;
+  return base.replace(/[ךםןףץ]/g, (c) => FINAL[c]);
+}
+/** A word, and for a Hebrew word with a "the" or "and" prefix (הגקט, וגקטים) the word without it. */
+function forms(w: string): string[] {
+  const out = [stem(w)];
+  if (HEBREW.test(w) && w.length >= 4 && /^[הו]/.test(w)) out.push(stem(w.slice(1)));
+  return out;
+}
+/** A product's kind from its photo: the head of the described type ("clutch bag (תיק קלאץ׳)" -> bag). */
+export function typeHead(type: unknown): string {
+  const latin = words(String(type ?? "").split("(")[0]);
+  return latin.length ? latin[latin.length - 1] : "";
+}
+type VocabRow = { productId: string; title: string; categories?: string[] | null; docText?: string | null; visualDesc?: any };
+/** Words that are the only difference between two titles (בז / שחור), never a number (a model number is another product). */
+export function catalogueVariants(rows: VocabRow[]): Set<string> {
+  const out = new Set<string>();
+  for (const r of rows) for (const w of ownColourWords(r)) out.add(w);
+  const byRest = new Map<string, Set<string>>();
+  for (const r of rows) {
+    const ws = words(r.title);
+    if (ws.length < 3) continue;
+    ws.forEach((w, i) => {
+      if (/\d/.test(w)) return;
+      const rest = [...ws.slice(0, i), "*", ...ws.slice(i + 1)].join(" ");
+      const set = byRest.get(rest) ?? new Set<string>();
+      set.add(w);
+      byRest.set(rest, set);
+    });
+  }
+  for (const set of byRest.values()) if (set.size >= 2) for (const w of set) out.add(w);
+  return out;
+}
+export interface Vocabulary { expand: (ws: Iterable<string>) => Set<string>; kindWords: number; fromCatalogue: boolean }
+/**
+ * Which words name a kind of item in this catalogue, and which kinds go together. A word is a kind word when the
+ * products carrying it (in their title, categories or described type) are of at most three kinds and it appears in
+ * more than one model; a collection name ("Lisse" on leggings, tops and bras) or a category like "new in" is not.
+ * Kind words that share a kind expand to each other, so a customer's "ג'קט" reaches the store's blazers when the
+ * store files blazers under jackets.
+ */
+export function catalogueVocabulary(rows: VocabRow[], variants: Set<string> = catalogueVariants(rows)): Vocabulary {
+  const heads = new Map<string, Map<string, number>>();
+  const models = new Map<string, Set<string>>();
+  const modelOf = new Map<string, string>();
+  for (const [k, ids] of families(rows as any, variants)) for (const id of ids) modelOf.set(id, k);
+  const typeWordsOf = new Set<string>();
+  for (const r of rows) {
+    const head = typeHead(r.visualDesc?.type);
+    if (!head) continue;
+    const own = new Set<string>();
+    for (const w of words(String(r.visualDesc?.type ?? ""))) for (const f of forms(w)) { own.add(f); typeWordsOf.add(f); }
+    for (const w of words(r.title)) for (const f of forms(w)) own.add(f);
+    for (const c of r.categories ?? []) for (const w of words(c)) for (const f of forms(w)) own.add(f);
+    for (const w of own) {
+      if (variants.has(w) || /\d/.test(w)) continue;
+      const m = heads.get(w) ?? new Map<string, number>();
+      m.set(head, (m.get(head) ?? 0) + 1);
+      heads.set(w, m);
+      const ms = models.get(w) ?? new Set<string>();
+      ms.add(modelOf.get(r.productId) ?? r.productId);
+      models.set(w, ms);
+    }
+  }
+  const kindsOf = new Map<string, Set<string>>();
+  for (const [w, m] of heads) {
+    const total = [...m.values()].reduce((a, b) => a + b, 0);
+    const top = [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3);
+    const covered = top.reduce((a, [, n]) => a + n, 0);
+    // The described type's own words always name its kind (a store with one bag still calls it a bag).
+    // A collection name has about one product of each kind; a kind word many of few kinds.
+    if (!typeWordsOf.has(w) && (m.size > 3 || total / m.size < 1.5 || covered < 0.8 * total || (models.get(w)?.size ?? 0) < 2)) continue;
+    // A kind word's kinds: those carrying at least a quarter of its products.
+    kindsOf.set(w, new Set(top.filter(([, n]) => n >= 0.25 * total).map(([h]) => h)));
+  }
+  const wordsOfKind = new Map<string, Set<string>>();
+  for (const [w, ks] of kindsOf) for (const k of ks) { const set = wordsOfKind.get(k) ?? new Set<string>(); set.add(w); wordsOfKind.set(k, set); }
+  const fromCatalogue = kindsOf.size >= 3;
+  const expand = (ws: Iterable<string>): Set<string> => {
+    if (!fromCatalogue) return withKinds(ws);
+    const out = new Set<string>();
+    for (const w of ws) {
+      out.add(w);
+      for (const f of forms(w)) {
+        if (!kindsOf.has(f)) continue;
+        out.add(f);
+        for (const k of kindsOf.get(f) ?? []) for (const x of wordsOfKind.get(k) ?? []) out.add(x);
+      }
+    }
+    return out;
+  };
+  return { expand, kindWords: kindsOf.size, fromCatalogue };
+}
+
 /** The products most like the description and the words around the picture (caption, the customer's text). */
-export function rankCandidates(rows: Array<{ productId: string; storeKey: string; title: string; docText?: string | null; visualText?: string | null; visualDesc?: any; imageUrl?: string | null; permalink?: string | null }>, desc: VisualDesc | null, context: string, max = MAX_CANDIDATES): Candidate[] {
+export function rankCandidates(rows: Array<{ productId: string; storeKey: string; title: string; categories?: string[] | null; docText?: string | null; visualText?: string | null; visualDesc?: any; imageUrl?: string | null; permalink?: string | null }>, desc: VisualDesc | null, context: string, max = MAX_CANDIDATES): Candidate[] {
   const seen = new Set(desc ? words(descText(desc)) : []);
-  const typeWords = withKinds(desc ? words(desc.type) : []);
-  const ctx = withKinds(words(context));
+  const variants = catalogueVariants(rows);
+  // Colour words are language, not a kind of store: the common ones always count, with the catalogue's own variants.
+  const isVariant = (w: string) => variants.has(w) || COLOUR_WORDS.has(w);
+  const vocab = catalogueVocabulary(rows, variants);
+  const typeWords = vocab.expand(desc ? words(desc.type) : []);
+  const ctx = vocab.expand(words(context));
   // A model's details are every colour's: what one colour's photo shows (a lace-up back) counts for its siblings too.
-  const fam = families(rows);
+  const fam = families(rows, variants);
   const familyOf = new Map<string, string>();
   for (const [k, ids] of fam) for (const id of ids) familyOf.set(id, k);
   const byId = new Map(rows.map((p) => [p.productId, p]));
   const modelText = new Map<string, Set<string>>();
   for (const [k, ids] of fam) {
     const all = new Set<string>();
-    for (const id of ids) for (const w of words(byId.get(id)?.visualText ?? "")) if (!COLOUR_WORDS.has(w)) all.add(w);
+    for (const id of ids) for (const w of words(byId.get(id)?.visualText ?? "")) if (!isVariant(w)) all.add(w);
     modelText.set(k, all);
   }
   const scored = rows.map((p) => {
-    const title = new Set(words(p.title));
+    const title = new Set(words(p.title).flatMap((w) => [w, ...forms(w)]));
     const body = new Set(words(`${p.docText ?? ""} ${p.visualText ?? ""}`));
     const family = familyOf.get(p.productId);
     const shared = family ? modelText.get(family)! : null;
     let score = 0;
     for (const w of seen) { if (body.has(w) || title.has(w) || shared?.has(w)) score += 1; }
-    const ownType = new Set(words(p.visualText ?? "").slice(0, 4));
+    const ownType = new Set(words(p.visualText ?? "").slice(0, 4).flatMap((w) => [w, ...forms(w)]));
     for (const w of typeWords) { if (title.has(w) || ownType.has(w)) score += 3; }
     for (const w of ctx) { if (title.has(w)) score += 3; }
     return { productId: p.productId, storeKey: p.storeKey, title: p.title, imageUrl: p.imageUrl ?? null, permalink: p.permalink ?? null, score, ...(family ? { family } : {}) };
@@ -419,7 +528,7 @@ export async function matchProductFromImage(
     // No indexed products: nothing to match, no model call.
     const rows: any[] = await db.productIndex.findMany({
       where: { tenantId, imageUrl: { not: null } },
-      select: { productId: true, storeKey: true, title: true, docText: true, visualText: true, visualDesc: true, imageUrl: true, permalink: true },
+      select: { productId: true, storeKey: true, title: true, categories: true, docText: true, visualText: true, visualDesc: true, imageUrl: true, permalink: true },
       take: 5000,
     });
     if (!rows.length) return none("no_catalogue");

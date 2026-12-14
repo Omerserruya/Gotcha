@@ -6,7 +6,7 @@ import { describe, it, expect, vi } from "vitest";
 vi.mock("@chatcenter/shared", () => ({ prisma: {} }));
 vi.mock("../services/ai.service", () => ({ generateResponse: vi.fn(), getDefaultModel: () => "gpt-6-luna" }));
 vi.mock("../services/product-index.service", () => ({ columnReady: async () => false }));
-import { matchProductFromImage, describeCatalog, rankCandidates, imageHash, descText, words, withKinds, familyKey, families, ownColourWords, describeViews, viewsHash } from "../services/visual-match.service";
+import { matchProductFromImage, describeCatalog, rankCandidates, catalogueVocabulary, catalogueVariants, imageHash, descText, words, withKinds, familyKey, families, ownColourWords, describeViews, viewsHash } from "../services/visual-match.service";
 
 const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
 const fetchImage = async () => PNG;
@@ -164,6 +164,59 @@ describe("★ A2 (12-14): words, kinds of item and models", () => {
     // and never past the shortlist's size.
     expect(rankCandidates(rows, d, "", 2).map((c) => c.productId)).toEqual(["i", "b"]);
     expect(rankCandidates(rows, d, "", 1).map((c) => c.productId)).toEqual(["i"]);
+  });
+});
+
+describe("★ the store's own words for kinds and variants (12-14)", () => {
+  const r = (productId: string, title: string, type: string, categories: string[], colours: string[] = []) => ({ productId, title, categories, visualDesc: { type, colours } });
+  const wear = [
+    r("1", "Lisse טייץ V", "leggings (טייץ)", ["טייצים", "חדש באתר"]),
+    r("2", "Lisse חזיית קולר", "sports bra (חזיית ספורט)", ["חזיות ספורט", "חדש באתר"]),
+    r("3", "Lisse גופיית כיווצים", "tank top (גופייה)", ["גופיות", "חדש באתר"]),
+    r("4", "Oasis טייץ קלאסי", "leggings (טייץ)", ["טייצים", "חדש באתר"]),
+    r("5", "Oasis חזיית משולשים", "sports bra (חזיית ספורט)", ["חזיות ספורט", "חדש באתר"]),
+    r("6", "Oasis ג׳קט", "jacket (ג׳קט)", ["ג׳קטים", "חדש באתר"]),
+    r("7", "בלייזר סלינה בז'", "blazer (בלייזר)", ["בלייזרים", "מעילים וג'קטים"]),
+    r("8", "בלייזר מדיסון שמנת", "blazer (בלייזר)", ["בלייזרים", "מעילים וג'קטים"]),
+    r("9", "ג'קט אלורי בז'", "jacket (ג'קט)", ["ג'קטים", "מעילים וג'קטים"]),
+  ];
+  it("a collection name or a store-wide category is not a kind; a kind word reaches its near kinds through the store's categories", () => {
+    const v = catalogueVocabulary(wear);
+    expect(v.fromCatalogue).toBe(true);
+    const leggings = v.expand(["טייץ"]);
+    expect(leggings.has("leggings")).toBe(true);
+    expect(leggings.has("lisse")).toBe(false);
+    expect(leggings.has("חדש")).toBe(false);
+    // The store files blazers under "מעילים וג'קטים": the customer's ג'קט reaches them.
+    const jacket = v.expand(words("מה הג'קט הזה"));
+    expect(jacket.has("בלייזר")).toBe(true);
+    expect(jacket.has("טייץ")).toBe(false);
+    // A described type reaches the store's word for it, plural or not.
+    expect(v.expand(["blazer"]).has("בלייזר")).toBe(true);
+  });
+  it("a bookshop: its own words, and a model number is another book, never a variant", () => {
+    const books = [
+      r("1", "ספר לימוד לשאלון 803 (3 יח\"ל)", "book (ספר)", ["ספרי מתמטיקה לבגרות"], ["blue"]),
+      r("2", "ספר לימוד לשאלון 805 (4 יח\"ל)", "book (ספר)", ["ספרי מתמטיקה לבגרות"], ["pink"]),
+      r("3", "תנ\"ך לבגרות - ספר הלימוד השלם", "book (ספר)", ["תנ\"ך לבגרות"], ["orange"]),
+      r("4", "קורס אמירנט - מסלול חודש", "screenshot (צילום מסך)", ["אמירנט"], ["white"]),
+      r("5", "קורס אמירנט - מסלול חודשיים", "screenshot (צילום מסך)", ["אמירנט"], ["white"]),
+      r("6", "פתרונות וידאו שאלון 801", "screenshot (צילום מסך)", ["ספרים ופתרונות דיגיטליים"], ["white"]),
+    ];
+    const variants = catalogueVariants(books);
+    expect(variants.has("803")).toBe(false);
+    expect(variants.has("חודש")).toBe(true);
+    const v = catalogueVocabulary(books, variants);
+    expect(v.expand(["book"]).has("ספר")).toBe(true);
+    expect(v.expand(["ספרים"]).has("book")).toBe(true);
+    expect(v.expand(["book"]).has("קורס")).toBe(false);
+    // A fashion word means nothing here.
+    expect([...v.expand(["jacket"])]).toEqual(["jacket"]);
+  });
+  it("a catalogue not yet described falls back to the fixed list", () => {
+    const v = catalogueVocabulary([{ productId: "1", title: "בלייזר סלינה" }, { productId: "2", title: "ג'קט אלורי" }]);
+    expect(v.fromCatalogue).toBe(false);
+    expect(v.expand(["גקט"]).has("בלייזר")).toBe(true);
   });
 });
 
