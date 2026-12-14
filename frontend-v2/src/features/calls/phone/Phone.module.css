@@ -119,8 +119,8 @@
   .digits {
     margin: 0 0 var(--space-8);
     font-size: var(--font-size-body);
+    /* Even digits from tabular-nums alone: a literal wide tracking is an eyebrow's look (eyebrow-hebrew). */
     font-variant-numeric: tabular-nums;
-    letter-spacing: 0.12em;
     text-align: center;
   }
 
@@ -213,7 +213,9 @@
   .screenName {
     margin: 0;
     font-size: var(--font-size-title);
-    font-weight: var(--font-weight-bold);
+    /* 600 and 02's step for 30px: weights stop at 600 off /m (weights.test, tracking.test). */
+    font-weight: var(--font-weight-semibold);
+    letter-spacing: -0.03em;
     overflow-wrap: anywhere;
   }
 
@@ -233,7 +235,6 @@
     margin: var(--space-16) 0 0;
     font-size: var(--font-size-title);
     font-variant-numeric: tabular-nums;
-    letter-spacing: 0.12em;
   }
 
   /* Mute, keypad, speaker: round, with the word under each, as on a phone. */
