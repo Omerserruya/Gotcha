@@ -3172,6 +3172,30 @@ describe("★ which store product is in her picture: a fixed note, only when the
     expect(ctxOf(d)).toContain("(product id p2)");
     expect(ctxOf(d)).toContain("Ask the customer which one they mean");
   });
+  it("★ medium answered with a bare \"which one?\": the names are added and both are carded (2026-12-14, out-2557)", async () => {
+    const d = photoTurn({ match: vi.fn(async () => result("medium", [["2793", "שמלת לילך שחורה"], ["2557", "שמלת ארינה שחורה"]])) }, "לאיזה מהם התכוונת?");
+    const sendShopifyProducts = vi.fn(async () => ({ ok: true }));
+    (d as any).productTurn = vi.fn(async () => ({ sendShopifyProducts }));
+    const r = await runV3Turn({ ...IN, incomingMessage: "יש את זה?" }, d);
+    expect(r.reply).toBe("לאיזה מהם התכוונת?\n• שמלת לילך שחורה\n• שמלת ארינה שחורה");
+    expect((r.trace as any).mediumNamesAdded).toEqual(["2793", "2557"]);
+    expect((sendShopifyProducts.mock.calls[0] as any)[0].products).toEqual([{ productId: "2793" }, { productId: "2557" }]);
+  });
+  it("medium answered by name: the text stays as written, the cards still come", async () => {
+    const said = "זו שמלת לילך שחורה או שמלת ארינה שחורה?";
+    const d = photoTurn({ match: vi.fn(async () => result("medium", [["2793", "שמלת לילך שחורה"], ["2557", "שמלת ארינה שחורה"]])) }, said);
+    const sendShopifyProducts = vi.fn(async () => ({ ok: true }));
+    (d as any).productTurn = vi.fn(async () => ({ sendShopifyProducts }));
+    const r = await runV3Turn({ ...IN, incomingMessage: "יש את זה?" }, d);
+    expect(r.reply).toBe(said);
+    expect((r.trace as any).mediumNamesAdded).toBeUndefined();
+    expect((sendShopifyProducts.mock.calls[0] as any)[0].products.map((x: any) => x.productId).sort()).toEqual(["2557", "2793"]);
+  });
+  it("high adds nothing: no names list", async () => {
+    const d = photoTurn({ match: vi.fn(async () => result("high", [["p7", "Linen midi dress"]])) }, "באיזו מידה?");
+    const r = await runV3Turn({ ...IN, incomingMessage: "יש את זה?" }, d);
+    expect(r.reply).toBe("באיזו מידה?");
+  });
   it("★ high on a store product: it is read by id and its stock is a source (2026-12-14, ec0e14cc handed over for no stock data)", async () => {
     const match = vi.fn(async () => result("high", [["2544", "בלייזר סלינה בז׳"]]));
     const adapter = vi.fn(async (a: any) => a.toolFunctionName === "woocommerce.get_product" && a.args.product_id === "2544"
