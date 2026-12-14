@@ -89,7 +89,8 @@ function readPng(file: string): Buffer {
 
 describe("the tab icon is one picture, in every size and every theme", () => {
   const LAYOUTS = [
-    ["marketing", "landing/src/app/layout.tsx", "/assets"],
+    // Both of the landing's root layouts take this one object (see below).
+    ["marketing", "landing/src/lib/site-metadata.ts", "/assets"],
     ["application", "frontend/src/app/layout.tsx", ""],
   ] as const;
   const SIZES = [16, 32, 48, 96];
@@ -126,6 +127,22 @@ describe("the tab icon is one picture, in every size and every theme", () => {
         .not.toMatch(/prefers-color-scheme/);
     });
   }
+
+  it("marketing: every root layout takes the shared icons", () => {
+    // The landing has a root layout per design (2026-11-14). A layout that
+    // declared its own metadata would drop the icons above on its pages.
+    const layouts = ["landing/src/app/(site)/layout.tsx", "landing/src/app/(v8)/layout.tsx"];
+    const app = path.join(ROOT, "landing/src/app");
+    const found = fs.readdirSync(app, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && fs.existsSync(path.join(app, e.name, "layout.tsx")))
+      .map((e) => `landing/src/app/${e.name}/layout.tsx`)
+      .concat(fs.existsSync(path.join(app, "layout.tsx")) ? ["landing/src/app/layout.tsx"] : [])
+      .sort();
+    expect(found, "a new root layout must be added here").toEqual(layouts);
+    for (const rel of layouts) {
+      expect(read(rel), rel).toMatch(/export const metadata: Metadata = siteMetadata;/);
+    }
+  });
 
   it("every declared size exists, and is that size", () => {
     // Declaring 48x48 and shipping a scaled 32 is worse than not declaring it:
