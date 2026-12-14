@@ -191,21 +191,46 @@ describe("the surface around it", () => {
 });
 
 describe("★ bought together (Instagram plan item 1)", () => {
-  const pair = (partnerId: string, confidence: number) => ({ productId: "1", partnerId, together: 5, anchorOrders: 10, confidence, lift: 2 });
+  const KEY = "https://shop.example|he";
+  const pair = (partnerId: string, confidence: number, storeKey = KEY) => ({ storeKey, productId: "1", partnerId, together: 5, anchorOrders: 10, confidence, lift: 2 });
+  const lookup = (rows: any[]) => vi.fn(async (_t: string, storeKey: string | null) => rows.filter((r) => r.storeKey === storeKey));
+  const store = async () => KEY;
   it("after the merchant's links and before the inferred kinds: in stock, the most frequent first, marked with its share", async () => {
     H.products = { "1": product(1), "2": product(2, { categories: [{ id: 9 }] }), "3": product(3, { stock_status: "outofstock" }), "4": product(4, { categories: [{ id: 9 }] }) };
-    const together = vi.fn(async () => [pair("4", 0.6), pair("3", 0.5), pair("2", 0.3)]);
-    const got: any = await wooComplementaryProducts("T", "1", 3, { together });
+    const together = lookup([pair("4", 0.6), pair("3", 0.5), pair("2", 0.3)]);
+    const got: any = await wooComplementaryProducts("T", "1", 3, { together, wooStoreKey: store });
     expect(got.result.map((p: any) => [p.id, p.recommendation_source, p.bought_together_share])).toEqual([[4, "bought_together", 60], [2, "bought_together", 30]]);
     expect(got.sources).toMatchObject({ linked: 0, boughtTogether: 2 });
+    expect(together.mock.calls[0]).toEqual(["T", KEY, "1", 6]); // 3 wanted, the anchor skipped, 2 spare
+  });
+  it("★ only the store connected now: a pair counted for an earlier store is never offered; no Woo store, no lookup", async () => {
+    H.products = { "1": product(1), "4": product(4, { categories: [{ id: 9 }] }) };
+    const old = lookup([pair("4", 0.9, "https://old-shop.example")]);
+    const got: any = await wooComplementaryProducts("T", "1", 3, { together: old, wooStoreKey: store });
+    expect(got.result?.some?.((p: any) => p.recommendation_source === "bought_together") ?? false).toBe(false);
+    const never = vi.fn(async () => [pair("4", 0.9)]);
+    await wooComplementaryProducts("T", "1", 3, { together: never, wooStoreKey: async () => null });
+    expect(never).not.toHaveBeenCalled();
+  });
+  it("★ the anchor's audience: a men's product never gets a women's partner, one for no one in particular is fine", async () => {
+    H.cats = [{ id: 20, name: "Men", parent: 0 }, { id: 21, name: "Women", parent: 0 }, { id: 7, name: "Hoodies", parent: 30 }, { id: 9, name: "Hats", parent: 30 }];
+    H.products = { "1": product(1, { categories: [{ id: 7 }, { id: 20 }] }), "4": product(4, { categories: [{ id: 9 }, { id: 21 }] }), "2": product(2, { categories: [{ id: 9 }, { id: 20 }] }), "5": product(5, { categories: [{ id: 9 }] }) };
+    const got: any = await wooComplementaryProducts("T", "1", 3, { together: lookup([pair("4", 0.7), pair("2", 0.5), pair("5", 0.3)]), wooStoreKey: store });
+    expect(got.result.map((p: any) => p.id)).toEqual([2, 5]);
+  });
+  it("a share under 1 % is not stated at all (never 0 %)", async () => {
+    H.products = { "1": product(1), "4": product(4, { categories: [{ id: 9 }] }) };
+    const got: any = await wooComplementaryProducts("T", "1", 3, { together: lookup([pair("4", 0.004)]), wooStoreKey: store });
+    expect(got.result[0].recommendation_source).toBe("bought_together");
+    expect("bought_together_share" in got.result[0]).toBe(false);
   });
   it("the merchant's own links win; no pairs, or none in stock: the inferred kinds as before", async () => {
     H.products = { "1": product(1, { cross_sell_ids: [5] }), "5": product(5), "4": product(4) };
-    const together = vi.fn(async () => [pair("4", 0.9)]);
-    expect(((await wooComplementaryProducts("T", "1", 3, { together })) as any).result.map((p: any) => p.id)).toEqual([5]);
+    const together = lookup([pair("4", 0.9)]);
+    expect(((await wooComplementaryProducts("T", "1", 3, { together, wooStoreKey: store })) as any).result.map((p: any) => p.id)).toEqual([5]);
     expect(together).not.toHaveBeenCalled();
     H.products = { "1": product(1), "4": product(4, { stock_status: "outofstock" }) };
-    const none: any = await wooComplementaryProducts("T", "1", 3, { together: vi.fn(async () => [pair("4", 0.9)]) });
+    const none: any = await wooComplementaryProducts("T", "1", 3, { together: lookup([pair("4", 0.9)]), wooStoreKey: store });
     expect(none.result?.some?.((p: any) => p.recommendation_source === "bought_together") ?? false).toBe(false);
   });
 });

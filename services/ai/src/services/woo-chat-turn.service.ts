@@ -26,7 +26,7 @@ import {
   type WooProductCard,
 } from "@chatcenter/shared";
 import { executeAdapterTool, loadConnection } from "./connectors/integration-framework";
-import { boughtTogether } from "./bought-together.service";
+import { boughtTogether, btLookupSize, withShare } from "./bought-together.service";
 import { recentlyListedWooProduct } from "./connectors/woo-listed-products";
 import { pagePriceFor, priceString, wholePercentOff } from "./woo-rendered-price.service";
 import { connectedWooStore } from "./website-widget.service";
@@ -349,11 +349,41 @@ function headNoun(name: unknown): string {
  *   3. the pick failed or timed out: the accessory-category candidates only, never the general fill
  * Nothing related is nothing.
  */
+/** The index key of the tenant's connected WooCommerce store (as the index and the pairs job write it); null otherwise. */
+async function currentWooStoreKey(tenantId: string): Promise<string | null> {
+  const { tenantStore } = await import("./product-index-screen.service");
+  const s = await tenantStore(tenantId);
+  return s?.slug === "woocommerce" ? s.storeKey : null;
+}
+
+/**
+ * Who the anchor's add-ons are for (the same rule as the inferred kinds below): the conversation's audience when the
+ * product is for them too, else the product's own; a product for someone else is never offered, one for no one in
+ * particular is. Reads the category tree once; without it, nothing is filtered.
+ */
+async function audienceGate(anchor: any, wanted: "men" | "women" | null, read: (tool: string, args: Record<string, unknown>) => Promise<any>): Promise<(p: any) => boolean> {
+  const catsOf = (p: any) => idList((p?.categories ?? []).map((c: any) => c?.id));
+  const cats = await read("woocommerce.list_product_categories", {}).catch(() => null);
+  const tree = cats?.ok && Array.isArray(cats.result) ? (cats.result as any[]) : null;
+  if (!tree) return () => true;
+  const top = (a: "men" | "women") => tree.filter((c) => String(c?.parent ?? "0") === "0" && AUDIENCE_CATEGORY[a].test(String(c?.name ?? "").replace(/&amp;/g, "&").trim())).map((c) => String(c.id));
+  const aud = { men: top("men"), women: top("women") };
+  const isAud = (c: string) => aud.men.includes(c) || aud.women.includes(c);
+  const anchorCats = catsOf(anchor);
+  const anchorFor = (["men", "women"] as const).filter((a) => anchorCats.some((c) => aud[a].includes(c)));
+  const target = wanted && (!anchorFor.length || anchorFor.includes(wanted)) ? wanted : anchorFor.length === 1 ? anchorFor[0] : null;
+  return (p: any) => {
+    if (!target) return true;
+    const forWhom = catsOf(p).filter(isAud);
+    return !forWhom.length || forWhom.some((c) => aud[target].includes(c));
+  };
+}
+
 export async function wooComplementaryProducts(
   tenantId: string,
   productId: string,
   limit = WOO_COMPLEMENTARY_LIMIT,
-  opts: { exclude?: string[]; audience?: "men" | "women" | null; lang?: string; pick?: typeof aiRelatedPick; together?: typeof boughtTogether } = {},
+  opts: { exclude?: string[]; audience?: "men" | "women" | null; lang?: string; pick?: typeof aiRelatedPick; together?: typeof boughtTogether; wooStoreKey?: (tenantId: string) => Promise<string | null> } = {},
 ): Promise<{ ok: true; result: any[]; anchorName: string; sources: { linked: number; otherKinds: number; boughtTogether?: number; picked?: "ai" | "cache" | "fallback" | null } } | { ok: false; reason: string }> {
   const id = String(productId ?? "").trim();
   if (!/^\d{1,12}$/.test(id)) return { ok: false, reason: "complementary_products needs the numeric product_id of the product the customer chose." };
@@ -377,16 +407,20 @@ export async function wooComplementaryProducts(
   // The store linked products to it: its choice, and nothing else.
   if (linked.length) return { ok: true, result: linked, anchorName: String(raw?.name ?? ""), sources: { linked: linked.length, otherKinds: 0, picked: null } };
 
-  // Then what this store's customers bought with it (bought-together.service, daily, aggregates only): in stock, the
-  // most frequent first, each marked with its source and share so the reply can say so.
-  const together = await (opts.together ?? boughtTogether)(tenantId, null, id, limit + excluded.size).catch(() => []);
+  // Then what this store's customers bought with it (bought-together.service, daily, aggregates only): only pairs of
+  // the store connected now (its index key; ids of an earlier store never match), in stock, for the same audience as
+  // the anchor, the most frequent first, each marked with its source and share so the reply can say so.
+  const storeKey = await (opts.wooStoreKey ?? currentWooStoreKey)(tenantId).catch(() => null);
+  const together = storeKey ? await (opts.together ?? boughtTogether)(tenantId, storeKey, id, btLookupSize(limit, excluded.size)).catch(() => []) : [];
   const partnerIds = together.map((p) => p.partnerId).filter((x) => !excluded.has(x));
   if (partnerIds.length) {
     const got = await read("woocommerce.list_products", { include: partnerIds, in_stock: true, per_page: Math.min(100, partnerIds.length) });
-    const byId = new Map((got.ok && Array.isArray(got.result) ? (got.result as any[]) : []).filter(sellable).map((p) => [String(p.id), p]));
+    const found = (got.ok && Array.isArray(got.result) ? (got.result as any[]) : []).filter(sellable);
+    const forWhom = found.length ? await audienceGate(raw, opts.audience ?? null, read) : () => true;
+    const byId = new Map(found.filter(forWhom).map((p) => [String(p.id), p]));
     const share = new Map(together.map((p) => [p.partnerId, p.confidence]));
     const bought = partnerIds.map((x) => byId.get(x)).filter(Boolean).slice(0, limit)
-      .map((p: any) => ({ ...p, recommendation_source: "bought_together", bought_together_share: Math.round((share.get(String(p.id)) ?? 0) * 100) }));
+      .map((p: any) => withShare({ ...p, recommendation_source: "bought_together" }, share.get(String(p.id))));
     if (bought.length) return { ok: true, result: bought, anchorName: String(raw?.name ?? ""), sources: { linked: 0, otherKinds: 0, boughtTogether: bought.length, picked: null } };
   }
 

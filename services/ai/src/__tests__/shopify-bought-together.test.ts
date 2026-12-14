@@ -25,7 +25,8 @@ vi.mock("@chatcenter/shared", () => ({
 }));
 
 const BT = vi.hoisted(() => ({ rows: [] as any[], calls: [] as any[] }));
-vi.mock("../services/bought-together.service", () => ({
+vi.mock("../services/bought-together.service", async (orig) => ({
+  ...((await orig()) as any),
   boughtTogether: async (...a: any[]) => { BT.calls.push(a); return BT.rows; },
 }));
 
@@ -51,7 +52,7 @@ function stub(o: { curated?: string[] } = {}) {
   });
   return asked;
 }
-const run = (args: any) => ShopifyAdapter.execute({ ctx: CTX, toolName: "complementary_products", args, credentials: { accessToken: "shpat_test" }, config: { shopDomain: "test-shop.myshopify.com" } } as any);
+const run = (args: any): Promise<any[]> => ShopifyAdapter.execute({ ctx: CTX, toolName: "complementary_products", args, credentials: { accessToken: "shpat_test" }, config: { shopDomain: "test-shop.myshopify.com" } } as any) as Promise<any[]>;
 
 beforeEach(() => { BT.rows = []; BT.calls = []; });
 

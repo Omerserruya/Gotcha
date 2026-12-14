@@ -9,7 +9,7 @@
  *   rows are replaced in one transaction.
  * - Used by complementary_products after what the merchant linked and before the inferred kinds; the result says its
  *   source and share, so the reply can say "most customers who took this also took...".
- * - No model call. BOUGHT_TOGETHER=off turns the job off.
+ * - No model call. Off unless BOUGHT_TOGETHER=on; BOUGHT_TOGETHER_TENANTS limits it (dev: GOTCHA Demo only).
  */
 import { prisma } from "@chatcenter/shared";
 import { executeAdapterTool } from "./connectors/integration-framework";
@@ -25,8 +25,25 @@ const DAY = 24 * 3600 * 1000;
 
 export interface PairRow { productId: string; partnerId: string; together: number; anchorOrders: number; confidence: number; lift: number }
 
+/**
+ * Off unless BOUGHT_TOGETHER=on (Backend-Team review: the job reads real orders). BOUGHT_TOGETHER_TENANTS (comma
+ * separated ids), when set, limits it to those tenants: on dev, only GOTCHA Demo's demo store.
+ */
 export function boughtTogetherOn(env: NodeJS.ProcessEnv = process.env): boolean {
-  return String(env.BOUGHT_TOGETHER ?? "on").trim().toLowerCase() !== "off";
+  return String(env.BOUGHT_TOGETHER ?? "off").trim().toLowerCase() === "on";
+}
+export function boughtTogetherTenant(tenantId: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  const only = String(env.BOUGHT_TOGETHER_TENANTS ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+  return !only.length || only.includes(tenantId);
+}
+
+/** How many pairs a lookup asks for (both stores): the wanted count, the ones the caller will skip, and two spare. */
+export const btLookupSize = (limit: number, skipped = 0) => limit + skipped + 2;
+
+/** A product marked with its share of the anchor's orders, in whole percent; never a 0 %. */
+export function withShare<T extends Record<string, unknown>>(p: T, confidence: number | undefined): T & { bought_together_share?: number } {
+  const pct = Math.round((confidence ?? 0) * 100);
+  return pct >= 1 ? { ...p, bought_together_share: pct } : p;
 }
 
 /**
@@ -97,7 +114,8 @@ export async function shopifyOrders(tenantId: string, now: number, read: ReadToo
   return out.slice(0, BT_MAX_ORDERS);
 }
 
-export interface BtDeps { db?: any; read?: ReadTool; now?: () => number }
+export interface BtDeps { db?: any; read?: ReadTool; now?: () => number; store?: (tenantId: string) => Promise<string | null> }
+const defaultStore = async (tenantId: string) => (await (await import("./product-index-screen.service")).tenantStore(tenantId))?.storeKey ?? null;
 
 /** Recount one store's pairs and replace its rows. Never throws. */
 export async function refreshStorePairs(tenantId: string, storeKey: string, deps: BtDeps = {}): Promise<{ ordersSeen: number; pairs: number } | { error: string }> {
@@ -138,10 +156,14 @@ export async function boughtTogether(tenantId: string, storeKey: string | null, 
 export async function runBoughtTogetherTick(deps: BtDeps = {}): Promise<void> {
   if (!boughtTogetherOn()) return;
   const db = deps.db ?? prisma;
-  const stores: Array<{ tenantId: string; storeKey: string }> = await db.productIndex.groupBy({ by: ["tenantId", "storeKey"] }).catch(() => []);
-  for (const s of stores) {
-    const r = await refreshStorePairs(s.tenantId, s.storeKey, deps);
-    console.log(`[bought-together] tenant=${s.tenantId} ${"error" in r ? `failed: ${r.error}` : `orders=${r.ordersSeen} pairs=${r.pairs}`}`);
+  const indexed: Array<{ tenantId: string }> = await db.productIndex.groupBy({ by: ["tenantId"] }).catch(() => []);
+  for (const { tenantId } of indexed) {
+    if (!boughtTogetherTenant(tenantId)) continue;
+    // Only the store connected now: an earlier store's index rows are never recounted with this store's orders.
+    const store = await (deps.store ?? defaultStore)(tenantId).catch(() => null);
+    if (!store) continue;
+    const r = await refreshStorePairs(tenantId, store, deps);
+    console.log(`[bought-together] tenant=${tenantId} ${"error" in r ? `failed: ${r.error}` : `orders=${r.ordersSeen} pairs=${r.pairs}`}`);
   }
 }
 
@@ -161,4 +183,35 @@ export async function startBoughtTogetherScheduler(): Promise<void> {
     .catch((err) => console.error("[bought-together] failed to schedule tick:", err?.message));
   createWorker(QUEUE, async () => { await runBoughtTogetherTick(); }, 1);
   console.log(`[bought-together] scheduler started (cron="${CRON}")`);
+}
+
+export interface ScreenPartner { productId: string; title: string; imageUrl: string | null; confidencePct: number; orderCount: number }
+
+/**
+ * The products screen (F4.1): a product's partners in the store connected now, by the store's own product id (the id
+ * the index list shows). Titles and pictures from the index; a partner no longer indexed is left out.
+ */
+export async function boughtTogetherForScreen(
+  tenantId: string,
+  productId: string,
+  deps: { db?: any; store?: (tenantId: string) => Promise<string | null> } = {},
+): Promise<{ source: "bought_together"; windowDays: number; partners: ScreenPartner[] }> {
+  const db = deps.db ?? prisma;
+  const empty = { source: "bought_together" as const, windowDays: BT_WINDOW_DAYS, partners: [] as ScreenPartner[] };
+  const storeKey = await (deps.store ?? defaultStore)(tenantId).catch(() => null);
+  if (!storeKey) return empty;
+  const rows = await boughtTogether(tenantId, storeKey, productId, 5, db);
+  if (!rows.length) return empty;
+  const idx: any[] = await db.productIndex.findMany({
+    where: { tenantId, storeKey, productId: { in: rows.map((r) => r.partnerId) } },
+    select: { productId: true, title: true, imageUrl: true },
+  }).catch(() => []);
+  const byId = new Map(idx.map((r) => [String(r.productId), r]));
+  return {
+    ...empty,
+    partners: rows.filter((r) => byId.has(r.partnerId)).map((r) => ({
+      productId: r.partnerId, title: String(byId.get(r.partnerId).title ?? ""), imageUrl: byId.get(r.partnerId).imageUrl ?? null,
+      confidencePct: Math.max(1, Math.round(r.confidence * 100)), orderCount: r.together,
+    })),
+  };
 }

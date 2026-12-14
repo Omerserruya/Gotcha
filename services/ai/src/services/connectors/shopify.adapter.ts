@@ -42,7 +42,7 @@
  * object (get_returns / get_return_reason), which has no REST equivalent.
  */
 
-import { boughtTogether } from "../bought-together.service";
+import { boughtTogether, btLookupSize, withShare } from "../bought-together.service";
 import { registerAdapter, type ProviderAdapter, type ToolDefinition } from "./integration-framework";
 import { assertPublicUrl, shopifyApiVersion, checkShopifyResponseVersion } from "@chatcenter/shared";
 import { appForClientId } from "@chatcenter/shared/src/lib/shopify-custom-app";
@@ -1724,13 +1724,13 @@ const ShopifyAdapter: ProviderAdapter = {
 
         // ── 1b. What this store's customers bought with it (bought-together.service, daily aggregates). ──
         if (callCtx?.tenantId) {
-          const together = await boughtTogether(String(callCtx.tenantId), `shopify:${shop}`, String(anchor.legacyResourceId ?? anchorId), want + 2).catch(() => []);
+          const together = await boughtTogether(String(callCtx.tenantId), `shopify:${shop}`, String(anchor.legacyResourceId ?? anchorId), btLookupSize(want)).catch(() => []);
           if (together.length) {
             const data = await shopifyGraphQL(ctx, PRODUCTS_BY_ID_QUERY, { ids: together.map((p) => `gid://shopify/Product/${encodeURIComponent(p.partnerId)}`) }).catch(() => null);
             const share = new Map(together.map((p) => [p.partnerId, p.confidence]));
             const byId = new Map(drop((data?.nodes || []).filter(Boolean).map(mapGraphQLProduct)).map((p: any) => [String(p.id), p]));
             const bought = together.map((p) => byId.get(p.partnerId)).filter(Boolean).slice(0, want)
-              .map((p: any) => ({ ...p, recommendation_source: "bought_together", bought_together_share: Math.round((share.get(String(p.id)) ?? 0) * 100) }));
+              .map((p: any) => withShare({ ...p, recommendation_source: "bought_together" }, share.get(String(p.id))));
             if (bought.length > 0) return bought;
           }
         }

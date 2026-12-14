@@ -4,7 +4,7 @@ import { describe, it, expect, vi } from "vitest";
 vi.mock("@chatcenter/shared", () => ({ prisma: {}, createWorker: vi.fn() }));
 vi.mock("../services/connectors/integration-framework", () => ({ executeAdapterTool: vi.fn(async () => { throw new Error("tests pass read"); }) }));
 
-import { countPairs, refreshStorePairs, boughtTogether, wooOrders, shopifyOrders, BT_MAX_PARTNERS, BT_WINDOW_DAYS } from "../services/bought-together.service";
+import { countPairs, refreshStorePairs, boughtTogether, wooOrders, shopifyOrders, runBoughtTogetherTick, boughtTogetherOn, boughtTogetherTenant, withShare, btLookupSize, BT_MAX_PARTNERS, BT_WINDOW_DAYS } from "../services/bought-together.service";
 
 const NOW = Date.parse("2026-12-14T10:00:00Z");
 const many = (n: number, ids: string[]) => Array.from({ length: n }, () => ids);
@@ -87,5 +87,59 @@ describe("refreshStorePairs / boughtTogether", () => {
     const r = await refreshStorePairs("T", "s", { db: d, read: async () => { throw new Error("401"); }, now: () => NOW });
     expect(r).toEqual({ error: "401" });
     expect(d.rows).toHaveLength(1);
+  });
+});
+
+describe("switches and the daily tick", () => {
+  it("★ off unless BOUGHT_TOGETHER=on; BOUGHT_TOGETHER_TENANTS limits it", () => {
+    expect(boughtTogetherOn({} as any)).toBe(false);
+    expect(boughtTogetherOn({ BOUGHT_TOGETHER: "yes" } as any)).toBe(false);
+    expect(boughtTogetherOn({ BOUGHT_TOGETHER: "on" } as any)).toBe(true);
+    expect(boughtTogetherTenant("demo", { BOUGHT_TOGETHER_TENANTS: "demo, other" } as any)).toBe(true);
+    expect(boughtTogetherTenant("real", { BOUGHT_TOGETHER_TENANTS: "demo" } as any)).toBe(false);
+    expect(boughtTogetherTenant("any", {} as any)).toBe(true);
+  });
+  it("the tick reads nothing when off, and recounts only each listed tenant's store connected now", async () => {
+    const read = vi.fn(async () => ({ ok: true, result: [] }));
+    const db = { productIndex: { groupBy: async () => [{ tenantId: "demo" }, { tenantId: "real" }] }, $transaction: async (o: any[]) => Promise.all(o), productPair: { deleteMany: vi.fn(async () => ({})), createMany: vi.fn(async () => ({})) } };
+    const store = vi.fn(async (t: string) => (t === "demo" ? "https://demo.example" : "https://real.example"));
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const env = { ...process.env };
+    try {
+      delete process.env.BOUGHT_TOGETHER;
+      await runBoughtTogetherTick({ db, read, store, now: () => NOW });
+      expect(read).not.toHaveBeenCalled();
+      process.env.BOUGHT_TOGETHER = "on"; process.env.BOUGHT_TOGETHER_TENANTS = "demo";
+      await runBoughtTogetherTick({ db, read, store, now: () => NOW });
+      expect(store.mock.calls.map((c) => c[0])).toEqual(["demo"]);
+      expect((db.productPair.deleteMany.mock.calls[0] as any)[0].where).toEqual({ tenantId: "demo", storeKey: "https://demo.example" });
+    } finally { process.env = env; log.mockRestore(); }
+  });
+  it("one lookup size for both stores; a share is whole percent and never 0", () => {
+    expect(btLookupSize(3)).toBe(5);
+    expect(btLookupSize(3, 2)).toBe(7);
+    expect(withShare({ id: 1 }, 0.624)).toEqual({ id: 1, bought_together_share: 62 });
+    expect(withShare({ id: 1 }, 0.004)).toEqual({ id: 1 });
+    expect(withShare({ id: 1 }, undefined)).toEqual({ id: 1 });
+  });
+});
+
+describe("the products screen (F4.1)", () => {
+  it("partners of the store connected now, with titles and pictures from the index; none without a store", async () => {
+    const { boughtTogetherForScreen } = await import("../services/bought-together.service");
+    const pairs = [
+      { tenantId: "T", storeKey: "s", productId: "1", partnerId: "4", together: 6, anchorOrders: 10, confidence: 0.6, lift: 2 },
+      { tenantId: "T", storeKey: "s", productId: "1", partnerId: "9", together: 3, anchorOrders: 10, confidence: 0.3, lift: 1 },
+      { tenantId: "T", storeKey: "old", productId: "1", partnerId: "5", together: 9, anchorOrders: 10, confidence: 0.9, lift: 3 },
+    ];
+    const index = [{ tenantId: "T", storeKey: "s", productId: "4", title: "Beanie", imageUrl: "https://x/b.jpg" }];
+    const db = {
+      productPair: { findMany: async (a: any) => pairs.filter((r) => r.tenantId === a.where.tenantId && r.storeKey === a.where.storeKey && r.productId === a.where.productId) },
+      productIndex: { findMany: async (a: any) => index.filter((r) => r.tenantId === a.where.tenantId && a.where.productId.in.includes(r.productId) && (!a.where.storeKey || r.storeKey === a.where.storeKey)) },
+    };
+    expect(await boughtTogetherForScreen("T", "1", { db, store: async () => "s" })).toEqual({
+      source: "bought_together", windowDays: 60, partners: [{ productId: "4", title: "Beanie", imageUrl: "https://x/b.jpg", confidencePct: 60, orderCount: 6 }],
+    });
+    expect((await boughtTogetherForScreen("T", "1", { db, store: async () => null })).partners).toEqual([]);
   });
 });
