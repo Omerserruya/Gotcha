@@ -18,6 +18,7 @@
  */
 
 import { applyRequiredMfa } from "./required-mfa.mjs";
+import { readFileSync } from "node:fs";
 
 const BASE = (process.env.AUTHENTIK_URL || "http://localhost:9000").replace(/\/$/, "");
 const TOKEN = process.env.AUTHENTIK_BOOTSTRAP_TOKEN;
@@ -543,8 +544,13 @@ async function ensureBranding(recoveryFlowPk, appPk) {
       // docker-compose (dev + prod), served at /static/dist/assets/custom/*.
       // These replace the stock Authentik icon/wordmark so the IdP tab, logo,
       // and favicon all read as GOTCHA. Still overridable via env for a CDN URL.
-      branding_logo: process.env.AUTHENTIK_BRANDING_LOGO || "/static/dist/assets/custom/logo_icon.png",
-      branding_favicon: process.env.AUTHENTIK_BRANDING_FAVICON || "/static/dist/assets/custom/gotcha-favicon.ico",
+      // The rebrand (29.11): the line logo and the icon, mounted beside the rest.
+      branding_logo: process.env.AUTHENTIK_BRANDING_LOGO || "/static/dist/assets/custom/gotcha-line-dark.png",
+      branding_favicon: process.env.AUTHENTIK_BRANDING_FAVICON || "/static/dist/assets/custom/gotcha-icon.svg",
+      // Authentik 2026.x reads the theme from the brand, not from the mounted
+      // custom.css file (still mounted for older versions). The file is the
+      // source of truth; this keeps the brand in step with it.
+      branding_custom_css: readFileSync(new URL("./custom.css", import.meta.url), "utf8"),
       flow_recovery: recoveryFlowPk,
       // Anyone who completes a login ON the IdP itself (e.g. after a logout
       // stranded them there, or a bookmarked flow URL) lands on GOTCHA instead
