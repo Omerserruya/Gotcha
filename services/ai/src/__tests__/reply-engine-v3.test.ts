@@ -4259,3 +4259,51 @@ describe("★ hand-over mode \"none\" (2026-12-09, Omer: the owner turned off \"
     expect(noPersonReply("יש אחריות לשנה. העברתי את הבירור לצוות.", "he")).toBe(`יש אחריות לשנה.\n${NONE}`);
   });
 });
+
+describe("★ an owner_rule hand-over is the business's decision (2026-12-14, GOTCHA Demo ce46cf4d: a dead end)", () => {
+  const KNOW = "### Source 1: מדיניות\nבצ׳אט באתר אין אימות זהות, ולכן פרטי הזמנה לא נמסרים בצ׳אט באתר ועוברים לנציגה";
+  const RULE = "owner_rule: בירור סטטוס הזמנה באתר דורש העברה לנציגה לאחר איסוף מספר הזמנה ושם מלא";
+  it("the helpers: an owner_rule reason, and still collecting only on the first ask", async () => {
+    const { isOwnerRuleHandoff, stillCollecting } = await import("../services/reply-engine/v3/engine");
+    expect(isOwnerRuleHandoff(RULE)).toBe(true);
+    expect(isOwnerRuleHandoff("owner rule 3: she gave the contact details")).toBe(true);
+    expect(isOwnerRuleHandoff("missing_fact: gloss durability")).toBe(false);
+    expect(isOwnerRuleHandoff(null)).toBe(false);
+    expect(stillCollecting("מה השם המלא שלך?", "")).toBe(true);
+    expect(stillCollecting("מה השם המלא שלך?", "מה מספר ההזמנה?")).toBe(false);
+    expect(stillCollecting("תודה, יש לי את הפרטים.", "")).toBe(false);
+  });
+  it("beside a grounded reply the owner's hand-over stands (it was dropped as an answer)", async () => {
+    H.history = [
+      { direction: "INBOUND", body: "היי, מה הסטטוס של הזמנה 1002?", createdAt: new Date() },
+      { direction: "OUTBOUND", body: "כדי לשמור על הפרטיות, מה השם המלא שלך?", createdAt: new Date() },
+      { direction: "INBOUND", body: "יוסי לוי", createdAt: new Date() },
+    ];
+    const d = deps([respond({ reply: "תודה, יש לי את מספר ההזמנה ואת השם המלא. בצ׳אט באתר אין אימות זהות, ולכן פרטי הזמנה לא נמסרים בצ׳אט באתר.", handoff: RULE, claims: [] })], { knowledge: vi.fn(async () => KNOW) });
+    const r = await runV3Turn({ ...IN, incomingMessage: "יוסי לוי" }, d);
+    expect(r.handoff).not.toBeNull();
+    expect((r.trace as any).handoffDroppedForAnswer).toBeUndefined();
+    expect((r.trace as any).ownerRuleHandoffKept).toBe(true);
+  });
+  it("beside the first question for the rule's details the question goes first, the hand-over later", async () => {
+    const r = await runV3Turn(say("היי, מה הסטטוס של הזמנה 1002?"), deps([respond({ reply: "כדי לשמור על הפרטיות, מה השם המלא שמופיע בהזמנה?", handoff: RULE })], { knowledge: vi.fn(async () => "") }));
+    expect(r.handoff).toBeNull();
+    expect((r.trace as any).handoffDroppedForQuestion).toBe(RULE);
+  });
+  it("asked once already: a second question does not drop the owner's hand-over", async () => {
+    H.history = [
+      { direction: "INBOUND", body: "היי, מה הסטטוס של הזמנה 1002?", createdAt: new Date() },
+      { direction: "OUTBOUND", body: "מה השם המלא שמופיע בהזמנה?", createdAt: new Date() },
+      { direction: "INBOUND", body: "למה צריך את זה?", createdAt: new Date() },
+    ];
+    const r = await runV3Turn({ ...IN, incomingMessage: "למה צריך את זה?" }, deps([respond({ reply: "זה לשמירה על הפרטיות. מה השם המלא?", handoff: RULE })], { knowledge: vi.fn(async () => "") }));
+    expect(r.handoff).not.toBeNull();
+    expect((r.trace as any).handoffDroppedForQuestion).toBeUndefined();
+  });
+  it("any other hand-over beside a grounded answer is still dropped, as before", async () => {
+    const d = deps([respond({ reply: "הטינט עמיד לאורך כל היום ולא נמרח. על עמידות הגלוס לא מצוין.", handoff: "gloss durability", claims: [] })], { knowledge: vi.fn(async () => "### Source 1: טינט\nהטינט עמיד לאורך כל היום ולא נמרח") });
+    const r = await runV3Turn(say("האם המוצרים עמידים?"), d);
+    expect(r.handoff).toBeNull();
+    expect((r.trace as any).ownerRuleHandoffKept).toBeUndefined();
+  });
+});
