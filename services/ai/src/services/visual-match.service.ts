@@ -132,9 +132,18 @@ const DESCRIBE_PROMPT = [
   "- colours: its main colours, most visible first, at most 3.",
   "- cut: shape or cut (midi, oversized, high top, round); empty when not applicable.",
   "- material: what it looks made of (cotton, leather, denim, silicone); empty when unsure.",
-  "- details: up to 6 visible details that tell it apart (buttons, ruffles, logo, stripes, slit, print).",
+  "- details: up to 6 visible details that tell it apart (buttons, a logo, stripes, a print, a handle, printed numbers).",
   "- textOnItem: any text printed on the item or its tag; empty when none.",
   "Words in English, plus the Hebrew word in brackets for type and colours, e.g. \"dress (שמלה)\". Describe only what is visible; never guess a brand. When there is no item for sale in the picture, type is \"none\".",
+].join("\n");
+
+/**
+ * The store's own photo of a product: something is for sale, so "none" is never the answer (2026-12-14: the courses of a
+ * books store had a screenshot for a photo, were described "none" and could never be offered).
+ */
+const CATALOGUE_PROMPT = [
+  "This is the store's own photo of one of its products, so there IS an item for sale: never answer type \"none\".",
+  "When the photo is not of a physical item (a screenshot, a cover, a logo, a poster, a digital product), describe what it shows: type is what it is (\"course screenshot\", \"book cover\", \"gift card\"), and textOnItem holds its main visible words.",
 ].join("\n");
 
 /** A store product shown in several photos (its gallery): one item, every side merged (A2, 2026-12-14). */
@@ -226,13 +235,14 @@ export function families(rows: Array<{ productId: string; title: string; visualD
 }
 
 /** Describe one picture. */
-export async function describeImage(tenantId: string, part: NonNullable<ReturnType<typeof imagePart>>, deps: VisualDeps, usage: Usage, views: Array<NonNullable<ReturnType<typeof imagePart>>> = []): Promise<VisualDesc | null> {
+export async function describeImage(tenantId: string, part: NonNullable<ReturnType<typeof imagePart>>, deps: VisualDeps, usage: Usage, views: Array<NonNullable<ReturnType<typeof imagePart>>> = [], opts: { catalogue?: boolean } = {}): Promise<VisualDesc | null> {
   const call = deps.model ?? defaultModelCall;
   const t0 = Date.now();
+  const prompt = opts.catalogue ? `${DESCRIBE_PROMPT}\n${CATALOGUE_PROMPT}` : DESCRIBE_PROMPT;
   const content: any[] = views.length
-    ? [{ type: "text", text: `${DESCRIBE_PROMPT}\n${DESCRIBE_VIEWS_PROMPT(views.length + 1)}` }, { type: "text", text: "Image 1 (the main photo):" }, part,
+    ? [{ type: "text", text: `${prompt}\n${DESCRIBE_VIEWS_PROMPT(views.length + 1)}` }, { type: "text", text: "Image 1 (the main photo):" }, part,
       ...views.flatMap((v, i) => [{ type: "text", text: `Image ${i + 2}:` }, v])]
-    : [{ type: "text", text: DESCRIBE_PROMPT }, part];
+    : [{ type: "text", text: prompt }, part];
   const r = await call({ tenantId, model: deps.modelName ?? visualModel(), maxTokens: 400, messages: [{ role: "user", content }] });
   usage.calls++; usage.inputTokens += r.inputTokens; usage.outputTokens += r.outputTokens; usage.ms += Date.now() - t0;
   try { return cleanDesc(JSON.parse(r.content)); } catch { return null; }
@@ -265,7 +275,7 @@ export async function describeCatalog(tenantId: string, deps: VisualDeps & { lim
   const gallery = deps.db ? deps.galleryReady === true : await columnReady("image_urls").catch(() => false);
   const rows: any[] = await db.productIndex.findMany({
     where: { tenantId, imageUrl: { not: null } },
-    select: { id: true, imageUrl: true, visualImageHash: true, ...(gallery ? { imageUrls: true } : {}) },
+    select: { id: true, imageUrl: true, visualImageHash: true, visualDesc: true, ...(gallery ? { imageUrls: true } : {}) },
     orderBy: { updatedAt: "desc" },
     take: 2000,
   });
@@ -276,7 +286,9 @@ export async function describeCatalog(tenantId: string, deps: VisualDeps & { lim
     const url = String(row.imageUrl);
     const urls = describeViews(url, row.imageUrls);
     const hash = viewsHash(urls);
-    if (row.visualImageHash === hash) continue;
+    // A product once described "none" is described again, once, with the catalogue prompt; a second "none" is kept.
+    const wasNone = /^none\b/i.test(String(row.visualDesc?.type ?? ""));
+    if ((row.visualImageHash === hash && !wasNone) || row.visualImageHash === `${hash}:none`) continue;
     const buf = await fetchImage(url).catch(() => null);
     const part = imagePart(buf, "auto");
     if (!part) { failed++; continue; }
@@ -284,9 +296,10 @@ export async function describeCatalog(tenantId: string, deps: VisualDeps & { lim
     const views: Array<NonNullable<ReturnType<typeof imagePart>>> = [];
     for (const u of urls.slice(1)) { const v = imagePart(await fetchImage(u).catch(() => null), "low"); if (v) views.push(v); }
     spent++;
-    const d = await describeImage(tenantId, part, deps, usage, views).catch(() => null);
+    const d = await describeImage(tenantId, part, deps, usage, views, { catalogue: true }).catch(() => null);
     if (!d) { failed++; continue; }
-    await db.productIndex.update({ where: { id: row.id }, data: { visualDesc: d as any, visualText: descText(d), visualImageHash: hash, visualModel: deps.modelName ?? visualModel(), visualAt: new Date((deps.now ?? Date.now)()) } });
+    const none = /^none\b/i.test(d.type);
+    await db.productIndex.update({ where: { id: row.id }, data: { visualDesc: d as any, visualText: none ? "" : descText(d), visualImageHash: none ? `${hash}:none` : hash, visualModel: deps.modelName ?? visualModel(), visualAt: new Date((deps.now ?? Date.now)()) } });
     described++;
   }
   if (spent) await r.set(key, String(used + spent), "EX", 36 * 60 * 60).catch(() => undefined);
@@ -461,18 +474,32 @@ export function inColourSeen<C extends { productId: string; family?: string }>(p
   return other ?? pick;
 }
 
-const COMPARE_PROMPT = (n: number, words: { caption?: string | null; text?: string | null } = {}) => [
+/**
+ * The details that tell this store's products apart, as its own descriptions name them: the shortlist's most common
+ * detail words (neckline and straps for clothes, a volume letter for books). Examples for the model, never a rule.
+ */
+export function detailExamples(rows: Array<{ visualDesc?: any }>, max = 6): string[] {
+  const count = new Map<string, number>();
+  for (const r of rows) for (const d of Array.isArray(r.visualDesc?.details) ? r.visualDesc.details : []) {
+    const k = String(d).toLowerCase().replace(/\s*\(.*?\)\s*/g, " ").trim();
+    if (k && k.length <= 40) count.set(k, (count.get(k) ?? 0) + 1);
+  }
+  return [...count.entries()].sort((a, b) => b[1] - a[1]).slice(0, max).map(([k]) => k);
+}
+
+const COMPARE_PROMPT = (n: number, words: { caption?: string | null; text?: string | null } = {}, examples: string[] = []) => [
   `You match a customer's picture to a store's products. Image Q is the customer's picture. Images C1 to C${n} are product photos from the store, each with its title.`,
   ...(words.text ? [`The customer wrote: "${String(words.text).replace(/\s+/g, " ").slice(0, 300)}"`] : []),
   ...(words.caption ? [`The post or story's caption: "${String(words.caption).replace(/\s+/g, " ").slice(0, 300)}"`] : []),
   "Answer ONLY with JSON: { \"pick\": \"C<n>\" or null, \"confidence\": \"high\" | \"medium\" | \"none\", \"alternatives\": [\"C<n>\"], \"reason\": string }",
   "- Ignore what was added on top of the picture: text, stickers, frames, a blurred background, a screenshot's bars.",
-  "- A picture often shows a whole outfit (a top and a bottom). When the customer's words or the caption name the item (\"the pants\", a product name), match that item. When they do not say which item and candidates match different items of the outfit, answer medium with those candidates.",
-  "- high: the item is clearly the same product as one candidate: same type, same colour, AND the telling details (neckline, straps, waistband, length, cut, texture, logo) are visible in both and agree. Same type and colour alone is not enough: that is medium.",
+  "- A picture may show several items together (an outfit, a set, a shelf). When the customer's words or the caption name the item (a kind of item, a product name), match that item. When they do not say which item and candidates match different items in the picture, answer medium with those candidates.",
+  "- high: the item is clearly the same product as one candidate: same type, same colour, AND the telling details (shape, parts, pattern, texture, printed words or numbers, logo) are visible in both and agree. Same type and colour alone is not enough: that is medium.",
+  ...(examples.length ? [`  Details this store's descriptions use for these products, for example: ${examples.join(", ")}.`] : []),
   "- medium: it is very likely one of two or three candidates and you cannot tell which; pick the likeliest and list the others in alternatives.",
   "- none: none of the candidates is the same product. A similar style, a different colour, or the same kind of item from another brand is not the same product.",
   "- Candidates marked with the same model are ONE design in different colours. A store photo often shows one side only (the front or the back): a telling detail seen in any colour's photo belongs to the whole model. When the item matches a model's details, pick that model in the colour you see in Q, even when that colour's photo shows another side. That is a better answer than a different model in the right colour.",
-  "- The customer's word for the kind of item is loose: a jacket may be a blazer or a coat, a shirt may be a top or a blouse.",
+  "- The customer's word for the kind of item is loose: they may name a near kind (the store's own name for it may differ).",
   "- When unsure between high and medium, say medium. When unsure between medium and none, say none.",
   "- reason: one short English sentence naming the detail you relied on.",
 ].join("\n");
@@ -537,7 +564,9 @@ export async function matchProductFromImage(
     const rowsColours = new Map<string, string[] | undefined>(rows.map((p) => [p.productId, Array.isArray(p.visualDesc?.colours) ? p.visualDesc.colours : undefined]));
     const cands = rankCandidates(rows, desc, `${context.caption ?? ""} ${context.text ?? ""}`);
     if (!cands.length) return none("no_candidates", desc);
-    const parts: any[] = [{ type: "text", text: COMPARE_PROMPT(cands.length, context) }, { type: "text", text: "Image Q (the customer's picture):" }, q];
+    const byPid = new Map(rows.map((p: any) => [p.productId, p]));
+    const examples = detailExamples(cands.map((c) => byPid.get(c.productId) ?? {}));
+    const parts: any[] = [{ type: "text", text: COMPARE_PROMPT(cands.length, context, examples) }, { type: "text", text: "Image Q (the customer's picture):" }, q];
     // The store's photos all at once, from memory when read in the last hour (2026-12-14, test org: one by one, 11 to
     // 14 of them made the match later than the turn waits, every time).
     const got = await Promise.all(cands.map((c) => storePhoto(String(c.imageUrl), fetchImage, !!deps.fetchImage)));
@@ -555,7 +584,7 @@ export async function matchProductFromImage(
       return `${c.title.slice(0, 120)}${sib.length ? ` (the same model in other colours: ${sib.join(", ")})` : ""}`;
     };
     shown.forEach((c, i) => { parts[3 + i * 2] = { type: "text", text: `Image C${i + 1}: ${label(c, shown)}` }; });
-    if (shown.length !== cands.length) parts[0] = { type: "text", text: COMPARE_PROMPT(shown.length, context) };
+    if (shown.length !== cands.length) parts[0] = { type: "text", text: COMPARE_PROMPT(shown.length, context, examples) };
     // Two opinions in parallel, the candidates in opposite orders (a pick that follows the order is not trusted).
     const call = deps.model ?? defaultModelCall;
     const reversed = [...shown].reverse();

@@ -6,7 +6,7 @@ import { describe, it, expect, vi } from "vitest";
 vi.mock("@chatcenter/shared", () => ({ prisma: {} }));
 vi.mock("../services/ai.service", () => ({ generateResponse: vi.fn(), getDefaultModel: () => "gpt-6-luna" }));
 vi.mock("../services/product-index.service", () => ({ columnReady: async () => false }));
-import { matchProductFromImage, describeCatalog, rankCandidates, catalogueVocabulary, catalogueVariants, imageHash, descText, words, withKinds, familyKey, families, ownColourWords, describeViews, viewsHash } from "../services/visual-match.service";
+import { matchProductFromImage, describeCatalog, detailExamples, rankCandidates, catalogueVocabulary, catalogueVariants, imageHash, descText, words, withKinds, familyKey, families, ownColourWords, describeViews, viewsHash } from "../services/visual-match.service";
 
 const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
 const fetchImage = async () => PNG;
@@ -256,7 +256,39 @@ describe("rankCandidates", () => {
   });
 });
 
+describe("★ the compare prompt's detail examples come from the store (12-14)", () => {
+  it("the shortlist's own most common details, never a fixed clothing list", () => {
+    const books = [{ visualDesc: { details: ["volume letter (כרך)", "exam number", "number pattern"] } }, { visualDesc: { details: ["exam number", "author line"] } }, {}];
+    const ex = detailExamples(books);
+    expect(ex[0]).toBe("exam number");
+    expect(ex).toContain("volume letter");
+    expect(ex.join(" ")).not.toMatch(/neckline|straps/);
+    expect(detailExamples([])).toEqual([]);
+  });
+});
+
 describe("describeCatalog", () => {
+  it("★ a store photo is always something for sale: a product once described none is retried once, then left", async () => {
+    const u = "https://shop.example/course.jpg";
+    const rows = [
+      { id: "old-none", imageUrl: u, visualImageHash: imageHash(u), visualDesc: { type: "none" } },
+      { id: "kept-none", imageUrl: u, visualImageHash: `${imageHash(u)}:none`, visualDesc: { type: "none" } },
+      { id: "fine", imageUrl: u, visualImageHash: imageHash(u), visualDesc: { type: "dress" } },
+    ];
+    const update = vi.fn(async () => ({}));
+    const prompts: string[] = [];
+    const model = vi.fn(async ({ messages }: any) => { prompts.push(messages[0].content[0].text); return { content: desc("course screenshot (צילום מסך של קורס)", ["white (לבן)"]), inputTokens: 900, outputTokens: 80 }; });
+    const out = await describeCatalog("T1", { db: { productIndex: { findMany: async () => rows, update } }, model, fetchImage, redis: redis(), now: () => Date.parse("2026-12-14T10:00:00Z") });
+    expect(out.described).toBe(1);
+    expect(update.mock.calls.map((c: any) => c[0].where.id)).toEqual(["old-none"]);
+    expect(prompts[0]).toContain("never answer type \"none\"");
+    expect((update.mock.calls[0] as any)[0].data).toMatchObject({ visualImageHash: imageHash(u), visualText: expect.stringContaining("course screenshot") });
+    // Still none on the retry: marked, so the hourly job does not spend on it again.
+    const update2 = vi.fn(async () => ({}));
+    const none = vi.fn(async () => ({ content: desc("none", []), inputTokens: 900, outputTokens: 20 }));
+    await describeCatalog("T1", { db: { productIndex: { findMany: async () => [rows[0]], update: update2 } }, model: none, fetchImage, redis: redis(), now: () => Date.parse("2026-12-14T10:00:00Z") });
+    expect((update2.mock.calls[0] as any)[0].data).toMatchObject({ visualImageHash: `${imageHash(u)}:none`, visualText: "" });
+  });
   it("★ describes only new or changed images, within the day's cap", async () => {
     const rows = [
       { id: "a", imageUrl: "https://shop.example/a.jpg", visualImageHash: imageHash("https://shop.example/a.jpg") },
