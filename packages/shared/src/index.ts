@@ -126,6 +126,7 @@ export {
 } from "./channels";
 // Product cards on Instagram and Messenger (2026-12-14): one generic template carousel.
 export { productCardsPayload, cutTo, MAX_PRODUCT_CARDS, CARD_TITLE_MAX, CARD_SUBTITLE_MAX, CARD_BUTTON_MAX, type ProductCardElement } from "./channels/product-cards-template";
+export { MAX_WHATSAPP_CARDS, whatsappCards, whatsappCtaUrl, whatsappCardText, whatsappCardBody, type WhatsAppCard } from "./channels/whatsapp-product-cards";
 export type {
   OutboundSendOptions,
   EmailThreadContext,

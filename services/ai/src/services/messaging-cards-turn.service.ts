@@ -9,12 +9,12 @@
  * - Null on any other channel, when the tenant has no connected Woo store, or when the turn's product cards are
  *   switched off (MESSAGING_CARDS=off).
  */
-import { prisma, MAX_CAROUSEL_ITEMS, type WooProductCard, type ProductCardElement } from "@chatcenter/shared";
+import { prisma, MAX_CAROUSEL_ITEMS, MAX_WHATSAPP_CARDS, type WooProductCard, type ProductCardElement } from "@chatcenter/shared";
 import { buildWooCards, shownProducts, type WooTurn } from "./woo-chat-turn.service";
 import { connectedWooStore } from "./website-widget.service";
 import { cardButtonLines } from "./card-button-line.service";
 
-export const MESSAGING_CARD_CHANNELS: ReadonlySet<string> = new Set(["INSTAGRAM", "MESSENGER"]);
+export const MESSAGING_CARD_CHANNELS: ReadonlySet<string> = new Set(["INSTAGRAM", "MESSENGER", "WHATSAPP"]);
 
 export function messagingCardsOn(): boolean {
   return String(process.env.MESSAGING_CARDS ?? "").toLowerCase() !== "off";
@@ -68,7 +68,7 @@ export async function channelCardsFor(tenantId: string, cards: WooProductCard[],
   }));
 }
 
-/** Null for every conversation that is not an Instagram or Messenger DM of a tenant with a connected Woo store. */
+/** Null for every conversation that is not an Instagram, Messenger or WhatsApp chat of a tenant with a connected Woo store. */
 export async function prepareMessagingCardsTurn(opts: { tenantId: string; conversationId: string }): Promise<WooTurn | null> {
   if (!messagingCardsOn()) return null;
   const conv = await prisma.conversation.findFirst({
@@ -86,7 +86,8 @@ export async function prepareMessagingCardsTurn(opts: { tenantId: string; conver
     productMessagingEnabled: true,
     suggestComplementary: false,
     addToCartEnabled: false,
-    carouselSize: MAX_CAROUSEL_ITEMS,
+    // WhatsApp sends each card as its own message, at most 3 (whatsapp-product-cards in shared).
+    carouselSize: conv.channel === "WHATSAPP" ? MAX_WHATSAPP_CARDS : MAX_CAROUSEL_ITEMS,
     staged: [],
     shown: await shownProducts(opts.tenantId, opts.conversationId),
     sendShopifyProducts: async () => ({ ok: false, reason: "not_ready" }),

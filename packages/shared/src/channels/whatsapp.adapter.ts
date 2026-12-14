@@ -15,6 +15,7 @@ import type {
 } from "./types";
 import { ChannelSendError, sharedLocationContent } from "./types";
 import { metaGraphBaseUrl } from "../lib/meta-graph-version";
+import { whatsappCards, whatsappCtaUrl, whatsappCardText } from "./whatsapp-product-cards";
 
 const WA_API_URL = metaGraphBaseUrl(process.env.WHATSAPP_API_URL);
 
@@ -820,6 +821,37 @@ export const whatsAppOutboundAdapter: OutboundAdapter = {
     } catch (err: any) {
       throw new ChannelSendError(buildWaSendError(err));
     }
+  },
+
+  async sendProductCards(credentials, accountExternalId, recipientId, cards): Promise<string | null> {
+    // Product cards (2026-12-14, whatsapp-product-cards.ts): one cta_url message per card, at most 3. A refused card
+    // goes again without its image header, then as text with its link. The first delivered id is returned; null when
+    // none went out. Never throws: the reply before it is already delivered.
+    const post = async (payload: Record<string, unknown>): Promise<string | null> => {
+      const response = await axios.post(
+        `${WA_API_URL}/${accountExternalId}/messages`,
+        { messaging_product: "whatsapp", to: recipientId, ...payload },
+        { headers: { Authorization: `Bearer ${credentials.accessToken}`, "Content-Type": "application/json" } },
+      );
+      return response.data?.messages?.[0]?.id || null;
+    };
+    const why = (err: any) => JSON.stringify(err?.response?.data?.error ?? err?.message ?? err).slice(0, 200);
+    let first: string | null = null;
+    for (const card of whatsappCards(cards)) {
+      const tries: Array<[string, Record<string, unknown>]> = [];
+      if (card.imageUrl) tries.push(["cta_url", { type: "interactive", interactive: whatsappCtaUrl(card, true) }]);
+      tries.push(["cta_url without image", { type: "interactive", interactive: whatsappCtaUrl(card, false) }]);
+      tries.push(["text", { type: "text", text: { body: whatsappCardText(card), preview_url: true } }]);
+      for (const [kind, payload] of tries) {
+        try {
+          const id = await post(payload);
+          if (id) { first = first ?? id; break; }
+        } catch (err: any) {
+          console.warn(`WhatsApp product card (${kind}) refused: ${why(err)}`);
+        }
+      }
+    }
+    return first;
   },
 
   async sendListMessage(
