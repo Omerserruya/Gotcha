@@ -138,6 +138,17 @@ describe("matchProductFromImage", () => {
       const ids = rankCandidates(rows, seen as any, "יש לכם את זה?").map((c) => c.productId);
       expect(ids).toEqual(expect.arrayContaining(["2584", "2601", "2618"]));
     });
+    it("siblings never push out a product in the top by its own score", () => {
+      const many = Array.from({ length: 12 }, (_, i) => ({ productId: `f${i}`, storeKey: "s", title: `מעיל דגם${String.fromCharCode(1488 + (i % 4))} ${["שחור", "חום", "בז'"][i % 3]}`, visualDesc: vd("coat (מעיל)", ["black"]), visualText: "coat מעיל jacket black", imageUrl: `https://x/f${i}.jpg` }));
+      const all = [...rows, ...many];
+      const ids = rankCandidates(all, seen as any, "").map((c) => c.productId);
+      const byScore = rankCandidates(all, seen as any, "", 60).slice().sort((a, b) => b.score - a.score);
+      const cut = byScore[9].score;
+      // Every product scoring above the tenth-best score is in, whatever siblings came along.
+      for (const c of byScore.filter((c) => c.score > cut)) expect(ids).toContain(c.productId);
+      expect(ids).toHaveLength(10);
+      expect(ids).toEqual(expect.arrayContaining(["2584", "2618", "2601"]));
+    });
     it("beige, tan, camel, sand and בז' are one colour; brown is another", () => {
       expect(coloursAgree(seen as any, ["tan (שזוף)"])).toBe(true);
       expect(coloursAgree(seen as any, ["camel"])).toBe(true);
@@ -171,6 +182,17 @@ describe("matchProductFromImage", () => {
       expect(r.products[0].productId).toBe("2584");
       expect(r.products.map((p) => p.productId)).not.toContain("2601");
     });
+  });
+  it("★ the meaning places never take a lone product that scored at the top (gal-1497, 12-14); siblings go after the weakest", async () => {
+    const mk = (productId: string, score: number, family?: string) => ({ productId, storeKey: "s", title: productId, imageUrl: `https://x/${productId}.jpg`, permalink: null, score, ...(family ? { family } : {}) });
+    const cands = [mk("a1", 22, "A"), mk("a2", 20, "A"), mk("a3", 20, "A"), mk("lone", 22), mk("b1", 19, "B"), mk("b2", 19, "B"), mk("c", 12), mk("d", 11), mk("e1", 17, "E"), mk("e2", 17, "E")];
+    const rows = [...cands, mk("m1", 0), mk("m2", 0), mk("m3", 0)];
+    const out = await withMeaning("T1", rows, cands as any, JSON.parse(desc("sweater", ["beige"])), { meaning: async () => ["m1", "m2", "m3"] });
+    const ids = out.map((c) => c.productId);
+    expect(ids).toHaveLength(10);
+    expect(ids).toEqual(expect.arrayContaining(["lone", "m1", "m2", "m3", "a1", "a2", "a3"]));
+    expect(ids).not.toContain("c");
+    expect(ids).not.toContain("d");
   });
   it("★ the main item (Omer 12-14): both prompts say to match the largest, central, in-focus item unless the customer names another", async () => {
     const seen: string[] = [];
