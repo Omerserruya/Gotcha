@@ -6,7 +6,7 @@ import { describe, it, expect, vi } from "vitest";
 vi.mock("@chatcenter/shared", () => ({ prisma: {} }));
 vi.mock("../services/ai.service", () => ({ generateResponse: vi.fn(), getDefaultModel: () => "gpt-6-luna" }));
 vi.mock("../services/product-index.service", () => ({ columnReady: async () => false }));
-import { matchProductFromImage, describeCatalog, detailExamples, VISUAL_SEED, rankCandidates, catalogueVocabulary, catalogueVariants, imageHash, descText, words, withKinds, familyKey, families, ownColourWords, describeViews, viewsHash } from "../services/visual-match.service";
+import { matchProductFromImage, describeCatalog, detailExamples, VISUAL_SEED, withMeaning, rankCandidates, catalogueVocabulary, catalogueVariants, imageHash, descText, words, withKinds, familyKey, families, ownColourWords, describeViews, viewsHash } from "../services/visual-match.service";
 
 const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
 const fetchImage = async () => PNG;
@@ -96,6 +96,20 @@ describe("matchProductFromImage", () => {
     const two = await matchProductFromImage("T1", { bytes: PNG }, {}, { model: modelAnswering({ pick: "p2", confidence: "medium", alternatives: [] }, { pick: "p1", confidence: "medium", alternatives: ["p2"] }), fetchImage, db, redis: redis() });
     expect(two.products[0].productId).toBe("p2");
     expect(VISUAL_SEED).toBe(1214);
+  });
+  it("★ a second way in: the description's meaning brings a product its words missed into the last places", async () => {
+    const rows = Array.from({ length: 12 }, (_, i) => ({ productId: `w${i}`, storeKey: "s", title: `turtleneck top ${i}`, imageUrl: `https://x/w${i}.jpg` }));
+    rows.push({ productId: "1059", storeKey: "s", title: "חולצת דיילי אפורה", imageUrl: "https://x/1059.jpg" } as any);
+    const d = JSON.parse(desc("turtleneck top (חולצת גולף)", ["gray (אפור)"]));
+    const words = rankCandidates(rows, d, "");
+    expect(words.map((c) => c.productId)).not.toContain("1059");
+    const meaning = vi.fn(async () => ["w0", "1059", "nope"]);
+    const out = await withMeaning("T1", rows, words, d, { meaning });
+    expect(out).toHaveLength(10);
+    expect(out.map((c) => c.productId)).toContain("1059");
+    expect(out.slice(0, 9).map((c) => c.productId)).toEqual(words.slice(0, 9).map((c) => c.productId));
+    // A failed or slow search leaves the shortlist as it was.
+    expect(await withMeaning("T1", rows, words, d, { meaning: async () => { throw new Error("down"); } })).toEqual(words);
   });
   it("★ the main item (Omer 12-14): both prompts say to match the largest, central, in-focus item unless the customer names another", async () => {
     const seen: string[] = [];
