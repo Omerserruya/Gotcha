@@ -1,4 +1,4 @@
-import { createWorker, prisma, resolveEffectiveLocale } from "@chatcenter/shared";
+import { createWorker, prisma, resolveEffectiveLocale, getInternalServiceKey } from "@chatcenter/shared";
 import type { Job, Worker } from "bullmq";
 import {
   VOICE_POSTCALL_QUEUE_NAME,
@@ -115,10 +115,36 @@ function mergedMeta(existing: unknown, patch: Record<string, unknown>): Record<s
 
 // ─── Stage handlers ────────────────────────────────────────────
 
-async function handleTranscriptFinalized(_ctx: AdvanceContext): Promise<Record<string, unknown> | null> {
-  // Marker stage - transcript writes are owned by voice-copilot's
-  // PersistenceSink during the live call. Nothing to do here in Phase 1.
-  return null;
+async function handleTranscriptFinalized(ctx: AdvanceContext): Promise<Record<string, unknown> | null> {
+  // Transcript writes are owned by voice-copilot's PersistenceSink during the live call. This stage puts the caller
+  // on a customer card first (2026-12-14), through the conversation service that owns contacts, so the summary, the
+  // brief and the after-call actions that follow belong to a person. Never fails the stage.
+  const caller = await linkCallerContact(ctx.tenantId, ctx.conversationId);
+  return caller ? { callerContact: caller } : null;
+}
+
+/** The conversation service's caller upsert (lib/voice-caller-contact there); null on any failure. */
+export async function linkCallerContact(
+  tenantId: string,
+  conversationId: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ contactId: string; created: boolean } | null> {
+  try {
+    const base = (process.env.CONVERSATION_SERVICE_URL || "http://conversation:4002").replace(/\/$/, "");
+    const res = await fetchImpl(`${base}/internal/voice/caller-contact`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Internal-Key": getInternalServiceKey(), "x-tenant-id": tenantId },
+      body: JSON.stringify({ conversationId }),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) { console.warn(`[voice-postcall] caller contact: HTTP ${res.status} conv=${conversationId}`); return null; }
+    const d = ((await res.json().catch(() => null)) as any)?.data;
+    if (d?.contactId) console.log(`[voice-postcall] caller contact conv=${conversationId} contact=${d.contactId} created=${!!d.created} linked=${d.linkedSessions ?? 0}`);
+    return d?.contactId ? { contactId: String(d.contactId), created: !!d.created } : null;
+  } catch (err: any) {
+    console.warn(`[voice-postcall] caller contact failed conv=${conversationId}: ${String(err?.message ?? err).slice(0, 120)}`);
+    return null;
+  }
 }
 
 async function handleSummarized(ctx: AdvanceContext): Promise<Record<string, unknown> | null> {
