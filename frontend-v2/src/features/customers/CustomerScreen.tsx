@@ -9,7 +9,7 @@ import { Link } from '@/i18n/navigation';
 
 import type { CustomerDetail } from './load-customer';
 import styles from './Customers.module.css';
-import { displayHandle } from './phone';
+import { displayHandle, isShownHandle } from './phone';
 import { UserText } from '@/design-system/primitives/text/UserText';
 import { PersonName } from './PersonName';
 import { LinkedAccounts } from './LinkedAccounts';
@@ -501,9 +501,11 @@ export async function CustomerSide({
               <div key={`${handle.channel}-${handle.externalId}`}>
                 <dt>{channelName(handle.channel, channels) ?? handle.channel}</dt>
                 {/* A phone in a Hebrew page lays out backwards unless it is its own island. */}
-                <dd>
-                  <bdi dir="ltr">{displayHandle(handle.channel, handle.externalId)}</bdi>
-                </dd>
+                {isShownHandle(handle.channel) ? (
+                  <dd>
+                    <bdi dir="ltr">{displayHandle(handle.channel, handle.externalId)}</bdi>
+                  </dd>
+                ) : null}
               </div>
             ))}
           </dl>

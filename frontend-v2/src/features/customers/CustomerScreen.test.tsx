@@ -229,6 +229,32 @@ describe('★★ the side: WORTH, GOTCHA remembers, Reach them, the pinned note 
     expect(phone?.textContent).toMatch(/^\+44/);
   });
 
+  it('★★ a website chat names the channel, never the widget session id (dev 14.12)', async () => {
+    const base = detail();
+    render(
+      await CustomerSide({
+        detail: detail({
+          timeline: {
+            ...base.timeline!,
+            identityChannels: [
+              {
+                contactId: null,
+                channel: 'WEBCHAT',
+                externalId: 'sess_02c83bc6f00d',
+                displayName: null,
+                source: 'linked',
+              },
+            ],
+          },
+        }),
+      }),
+    );
+    const reach = screen.getByTestId('customer-reach');
+    expect(reach.querySelectorAll('dt')).toHaveLength(1);
+    expect(reach.querySelector('dd')).toBeNull();
+    expect(reach.textContent).not.toMatch(/sess_/);
+  });
+
   it('★ every block stays when its data is empty', async () => {
     render(
       await CustomerSide({
