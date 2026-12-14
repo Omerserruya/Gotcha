@@ -3001,9 +3001,15 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // gate, beside the state write. The reply text is not changed by them. The pick comes first: the products it finds
   // in the reply are in play too (below).
   let cardPick: { pool: number; catalogue: number | null; catalogueRead: boolean; named: string[]; ids: string[]; focusKept?: boolean } | null = null;
+  // The tail between verify and save, measured (Supervisor 12-14: 3.5-5 s there on every turn): post_gates_ms is the
+  // gates after verify; the rest are the card pick, its parts, and the state write beside the cards.
+  stageMs.post_gates_ms = d.now() - t0 - (stageMs.verify ?? 0);
+  const tCards = d.now();
   const cardChoice = await (async (): Promise<{ pt: any; refs: CardRef[]; inPlay: ShownProduct[] } | { why: string }> => {
     if (handoff || !reply || skipModel || router !== "main" || discovery.hold || discovery.noCards || (trace as any).damaged) return { why: "not_an_answer" };
+    const tPt = d.now();
     const pt = await productTurnP;
+    stageMs.post_product_turn_ms = d.now() - tPt;
     if (!pt?.sendShopifyProducts) return { why: "no_card_channel" };
     const hosts = /https?:\/\//i.test(reply) ? await d.storeHosts(input.tenantId).catch(() => new Set<string>()) : new Set<string>();
     let catalogue: ShownProduct[] | null = null;
@@ -3024,7 +3030,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     // The anchor: the product read in focus, else the product in play by id (the prefetch need not read it; 2026-12-09,
     // dev: three turns carded the shirt they complemented, no focus read).
     const anchor: ShownProduct | null = pf.focus ?? (focusRef && focusTitle ? { ref: focusRef, title: focusTitle } : null);
+    const tPick = d.now();
     const pick = pickCards({ reply, shown: pf.shown, claims: out?.claims ?? [], sources, hosts, catalogue, focus: pf.focus ?? null, incoming, earlier: inboundAll.slice(-5).filter((m) => String(m ?? "").trim() !== String(incoming ?? "").trim()), anchor: complementTurn ? anchor : null });
+    stageMs.post_pick_ms = d.now() - tPick;
     if (complementTurn && anchor) {
       const c = complementRefs(pick.refs, anchor, [...pf.shown, ...(catalogue ?? [])]);
       if (c.dropped.length) { pick.refs = c.refs; (trace as any).complementDropped = c.dropped; }
@@ -3044,6 +3052,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     if (sh) (trace as any).cardIds = sh;
     return { pt, refs: pick.refs, inPlay };
   })().catch(() => ({ why: "error" }));
+  stageMs.post_cards_ms = d.now() - tCards;
   // "Here are" products and no card came (2026-12-05, live rerun of 4a1bcae81, Medina c16e62a7 turn 4: "הנה עוד שמלות
   // עם תחרה ומחוך, כולל דגם עם צווארון גבוה..." went with nothing shown): the "here are" sentence goes when the rest
   // still says something; never a line pointing at cards that are not there.
@@ -3072,7 +3081,11 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     focus: shown.length ? shown[shown.length - 1].title : null,
   });
   const cardsP = ("refs" in cardChoice ? stageV3Cards(cardChoice.pt, cardChoice.refs) : Promise.resolve({ cards: [] as any[], why: cardChoice.why })).catch(() => ({ cards: [] as any[], why: "error" }));
-  const [, staged] = await Promise.all([saveState(input.tenantId, input.conversationId, lane, config.id, card as any), cardsP]);
+  const tSave = d.now();
+  const [, staged] = await Promise.all([
+    saveState(input.tenantId, input.conversationId, lane, config.id, card as any).finally(() => { stageMs.post_state_ms = d.now() - tSave; }),
+    cardsP.finally(() => { stageMs.post_stage_cards_ms = d.now() - tSave; }),
+  ]);
   mark("save");
   const structuredMessages = staged.cards;
   // No card went: a clause that speaks of one goes (2026-11-24, replay: "...שמופיע בכרטיס כאן למטה." with no card).
