@@ -6,7 +6,14 @@ import { useEffect, useReducer, useRef, useState } from 'react';
 
 import { useRouter } from '@/i18n/navigation';
 
-import { FULL_SCREEN_ASKED_KEY, callerOf, idle, reduceCall, type CallEvent } from './incoming-call';
+import {
+  FULL_SCREEN_ASKED_KEY,
+  callerOf,
+  idle,
+  reduceCall,
+  startsWithKav,
+  type CallEvent,
+} from './incoming-call';
 import styles from './IncomingCall.module.css';
 import { nativePlatform, voicePlugin, type VoicePlugin } from './native';
 import { mintIncomingToken, registerVoiceDevice } from './voice-device-actions';
@@ -163,7 +170,12 @@ export function IncomingCall() {
             {callerOf(ringing)}
           </h2>
           {ringing.params?.lineName ? (
-            <p className={styles.line}>{t('call.onLine', { line: ringing.params.lineName })}</p>
+            <p className={styles.line}>
+              {t('call.onLine', {
+                line: ringing.params.lineName.trim(),
+                kav: startsWithKav(ringing.params.lineName) ? 'yes' : 'other',
+              })}
+            </p>
           ) : null}
           <div className={styles.answers}>
             <button

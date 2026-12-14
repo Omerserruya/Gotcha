@@ -94,3 +94,12 @@ export function elapsed(ms: number): string {
 
 /** Where the "full-screen ring" ask was put away, so it is asked once. */
 export const FULL_SCREEN_ASKED_KEY = 'gotcha:calls-full-screen-asked';
+
+/**
+ * The line's name already says "line" in Hebrew ("קו בדיקה"): then the ring
+ * says "לקו בדיקה", never "לקו קו בדיקה" (dev 14.12). The word itself, not
+ * any name that happens to begin with those letters ("קומה 3").
+ */
+export function startsWithKav(lineName: string): boolean {
+  return /^קו(?![֐-׿])/.test(lineName.trim());
+}

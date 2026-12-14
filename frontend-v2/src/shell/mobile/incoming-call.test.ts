@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { callerOf, elapsed, idle, reduceCall } from './incoming-call';
+import { createTranslator } from 'next-intl';
+
+import en from '@/i18n/messages/en/mobile.json';
+import he from '@/i18n/messages/he/mobile.json';
+
+import { callerOf, elapsed, idle, reduceCall, startsWithKav } from './incoming-call';
 
 const invite = {
   callSid: 'CA1',
@@ -88,5 +93,33 @@ describe('elapsed', () => {
     expect(elapsed(65_000)).toBe('1:05');
     expect(elapsed(3_725_000)).toBe('1:02:05');
     expect(elapsed(-5)).toBe('0:00');
+  });
+});
+
+describe('★★ the ring names the line once - "לקו בדיקה", never "לקו קו בדיקה" (dev 14.12)', () => {
+  const onLine = (locale: 'he' | 'en', line: string) =>
+    createTranslator({
+      locale,
+      messages: { mobile: locale === 'he' ? he : en },
+      namespace: 'mobile',
+    })('call.onLine', { line: line.trim(), kav: startsWithKav(line) ? 'yes' : 'other' });
+
+  it('★★ a name that starts with the word "קו" takes only the ל', () => {
+    expect(onLine('he', 'קו בדיקה')).toBe('לקו בדיקה');
+    expect(onLine('he', '  קו ראשי ')).toBe('לקו ראשי');
+    expect(onLine('he', 'קו')).toBe('לקו');
+  });
+
+  it('★ any other name keeps "לקו"', () => {
+    expect(onLine('he', 'החנות')).toBe('לקו החנות');
+    expect(onLine('he', 'Store')).toBe('לקו Store');
+    // Letters, not the word: a floor is not a line.
+    expect(onLine('he', 'קומה 3')).toBe('לקו קומה 3');
+    expect(startsWithKav('קווים')).toBe(false);
+  });
+
+  it('English is unchanged', () => {
+    expect(onLine('en', 'קו בדיקה')).toBe('To קו בדיקה');
+    expect(onLine('en', 'Store')).toBe('To Store');
   });
 });

@@ -251,7 +251,7 @@
   },
   "call": {
     "incoming": "שיחה נכנסת",
-    "onLine": "לקו {line}",
+    "onLine": "{kav, select, yes {ל{line}} other {לקו {line}}}",
     "answer": "מענה",
     "decline": "דחייה",
     "speaker": "רמקול",
