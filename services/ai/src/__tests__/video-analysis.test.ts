@@ -2,8 +2,13 @@ import { describe, it, expect, vi } from "vitest";
 
 vi.mock("@chatcenter/shared", () => ({ getRedis: () => { throw new Error("tests pass a redis"); }, prisma: {}, trackAIUsage: vi.fn() }));
 vi.mock("../services/ai.service", () => ({ generateResponse: vi.fn(async () => { throw new Error("no model in tests"); }) }));
+const EXEC = vi.hoisted(() => ({ calls: [] as any[] }));
+vi.mock("child_process", () => ({ execFile: (...a: any[]) => { EXEC.calls.push(a); const cb = a[a.length - 1]; cb(Object.assign(new Error("not in tests"), { code: "ENOENT" })); } }));
 
-import { analyzeVideo, frameTimes, parseSummary, VIDEO_FRAMES, VIDEO_MAX_BYTES } from "../services/video-analysis.service";
+import { analyzeVideo, frameTimes, parseSummary, videoContainer, inputArgs, readCapped, VIDEO_FRAMES, VIDEO_MAX_BYTES } from "../services/video-analysis.service";
+/** A real mp4's first bytes: size, then "ftyp". */
+const MP4 = Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from("ftypisom"), Buffer.alloc(32)]);
+const WEBM = Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3]), Buffer.alloc(32)]);
 
 const redis = () => {
   const m = new Map<string, string>();
@@ -12,7 +17,7 @@ const redis = () => {
 const frame = (n: number) => Buffer.from(`jpeg-${n}`);
 const deps = (o: any = {}) => ({
   redis: o.redis ?? redis(),
-  fetchVideo: async () => Buffer.from("mp4"),
+  fetchVideo: async () => MP4,
   frames: vi.fn(async (_v: Buffer, count: number) => ({ frames: Array.from({ length: count }, (_, i) => frame(i)), durationSec: 12 })),
   transcribe: vi.fn(async () => "יש לי קרע בשרוול"),
   summarize: vi.fn(async () => ({ summary: "A grey hoodie, the left sleeve is torn.", showsDefect: true, defect: "torn sleeve", items: ["grey hoodie"] })),
@@ -74,5 +79,43 @@ describe("video analysis (P3)", () => {
     expect(parseSummary('{"summary":"A hoodie — grey","showsDefect":false,"defect":"none","items":["a",2,"b"]}')).toEqual({ summary: "A hoodie , grey", showsDefect: false, defect: null, items: ["a", "b"] });
     expect(parseSummary("not json")).toBeNull();
     expect(parseSummary('{"summary":""}')).toBeNull();
+  });
+});
+
+describe("★ safety (Backend-Team review)", () => {
+  it("a text 'video' (an HLS playlist, an ffconcat list, anything without a container header) never reaches ffmpeg", async () => {
+    EXEC.calls = [];
+    for (const text of ["#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:10,\nfile:///app/.env\n", "ffconcat version 1.0\nfile /app/.env\n", "<html>hi</html>"]) {
+      const r = await analyzeVideo("T", { bytes: Buffer.from(text) }, {}, { redis: redis() } as any);
+      expect(r).toEqual({ status: "unreadable" });
+    }
+    expect(EXEC.calls).toEqual([]);
+  });
+  it("mp4/mov by ftyp at offset 4, webm/mkv by EBML; the format is always named, file protocol only, no external references", async () => {
+    expect(videoContainer(MP4)).toBe("mov");
+    expect(videoContainer(WEBM)).toBe("matroska");
+    expect(videoContainer(Buffer.from("ftyp at the start"))).toBeNull();
+    expect(inputArgs("mov", "/tmp/x/in")).toEqual(["-f", "mov", "-protocol_whitelist", "file", "-enable_drefs", "0", "-i", "/tmp/x/in"]);
+    expect(inputArgs("matroska", "/tmp/x/in")).toEqual(["-f", "matroska", "-protocol_whitelist", "file", "-i", "/tmp/x/in"]);
+    EXEC.calls = [];
+    expect(await analyzeVideo("T", { bytes: MP4 }, {}, { redis: redis() } as any)).toEqual({ status: "no_ffmpeg" });
+    const [tool, args] = EXEC.calls[0];
+    expect(tool).toBe("ffprobe");
+    expect(args.slice(args.indexOf("-f"), args.indexOf("-i") + 2)).toEqual(inputArgs("mov", args[args.indexOf("-i") + 1]));
+  });
+  it("at most two analyses at once: a third waits for a slot", async () => {
+    let open = 0, most = 0;
+    const slow = async (_v: Buffer, n: number) => { open++; most = Math.max(most, open); await new Promise((r) => setTimeout(r, 20)); open--; return { frames: [frame(1)], durationSec: 1 }; };
+    const rs = await Promise.all([1, 2, 3, 4].map(() => analyzeVideo("T", { bytes: MP4 }, {}, deps({ frames: slow }))));
+    expect(rs.every((r) => r.status === "ok")).toBe(true);
+    expect(most).toBe(2);
+  });
+  it("the uploads read stops past the cap even without a content-length; the speech gets the tenant", async () => {
+    const chunks = [new Uint8Array(6), new Uint8Array(6)];
+    const body = { getReader: () => ({ read: async () => (chunks.length ? { done: false, value: chunks.shift() } : { done: true }), cancel: vi.fn(async () => {}) }) };
+    expect((await readCapped({ body }, 10))!.length).toBe(11);
+    const transcribe = vi.fn(async () => null);
+    await analyzeVideo("T9", { bytes: MP4 }, {}, deps({ transcribe }));
+    expect(transcribe).toHaveBeenCalledWith(MP4, "T9");
   });
 });

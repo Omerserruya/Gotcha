@@ -52,7 +52,7 @@ describe("★ a video (P3)", () => {
     expect(o).toMatchObject({ confidence: "none", video: { showsDefect: true, defect: "torn left sleeve", heard: "הקרע הזה הגיע ככה" } });
     const n = visualNote(o)!;
     expect(n).toContain("It shows: A grey hoodie, the left sleeve is torn.");
-    expect(n).toContain("Treat it as a complaint about a damaged or wrong item.");
+    expect(n).toContain("The customer's video seems to show torn left sleeve. If what they write agrees, treat it as a complaint about a damaged or wrong item.");
     expect(n).toContain("transcribed automatically");
     expect(n).not.toContain("store product");
   });
@@ -62,6 +62,12 @@ describe("★ a video (P3)", () => {
     const n = visualNote(o)!;
     expect(n.indexOf("customer's video")).toBeLessThan(n.indexOf('"Cloud hoodie" (product id p9)'));
     expect(n).not.toContain("complaint");
+    expect(n).toContain("The video the customer refers to");
+    // ★ A store reel the model misreads as damaged: never a defect line (only the customer's own video).
+    const misread = async () => ({ status: "ok" as const, described: facts, transcript: null, match: { confidence: "none", products: [] } as any });
+    const reel = await matchTurnPicture("T1", { url: "/api/uploads/r.mp4", cacheKey: "ig:r1", mediaId: "r1", kind: "video" }, null, { video: misread, confirmed: async () => [] });
+    expect(reel.video).toMatchObject({ showsDefect: false, defect: null, own: false });
+    expect(visualNote(reel)).not.toContain("complaint");
     const owned = await matchTurnPicture("T1", { url: "/api/uploads/r.mp4", cacheKey: "ig:r1", mediaId: "r1", kind: "video" }, null, { video: v, confirmed: async () => [{ productId: "p1", title: "Owner's pick" }] });
     expect(owned).toMatchObject({ source: "confirmed", products: [{ productId: "p1" }], video: { summary: facts.summary } });
   });

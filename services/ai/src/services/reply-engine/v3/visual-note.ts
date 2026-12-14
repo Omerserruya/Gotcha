@@ -29,7 +29,7 @@ export function visualMatchOn(env: NodeJS.ProcessEnv = process.env): boolean {
 export interface MatchPicture { url: string; cacheKey: string; mediaId?: string; caption?: string | null; kind?: "image" | "video" }
 export interface MatchedProduct { productId: string; title: string }
 /** A video's analysis for the note (P3): what it shows, any defect seen, whether speech was heard. */
-export interface VideoFacts { summary: string; showsDefect: boolean; defect: string | null; heard: string | null }
+export interface VideoFacts { summary: string; showsDefect: boolean; defect: string | null; heard: string | null; own?: boolean }
 export interface VisualOutcome { confidence: "high" | "medium" | "none"; products: MatchedProduct[]; source: "confirmed" | "model" | "cache"; reason?: string; video?: VideoFacts }
 
 const isVideo = (m: any) => /video/i.test(String(m?.messageType ?? "")) || /^video\//i.test(String(m?.metadata?.media?.mimeType ?? ""));
@@ -76,7 +76,9 @@ export async function matchTurnPicture(tenantId: string, pic: MatchPicture, text
       // A video (P3): frames, speech and a description, once per video (an item's video is analysed when it is saved).
       const owned = pic.mediaId ? await (deps.confirmed ?? ((t, m) => confirmedFor(t, m)))(tenantId, pic.mediaId).catch(() => []) : [];
       const v = await (deps.video ?? ((t, i, c) => analyzeVideo(t, i, c)))(tenantId, { url: pic.url, cacheKey: pic.cacheKey }, { caption: pic.caption ?? null, text });
-      const video = v.described ? { summary: v.described.summary, showsDefect: v.described.showsDefect, defect: v.described.defect, heard: v.transcript ?? null } : undefined;
+      // A defect is noted only for the customer's own video, never for a store reel or story they refer to (Backend-Team).
+      const own = !pic.mediaId;
+      const video = v.described ? { summary: v.described.summary, showsDefect: own && v.described.showsDefect, defect: own ? v.described.defect : null, heard: v.transcript ?? null, own } : undefined;
       if (owned.length) return { confidence: owned.length === 1 ? "high" : "medium", products: owned.slice(0, 3), source: "confirmed", ...(video ? { video } : {}) };
       const m = v.match;
       return {
@@ -118,10 +120,11 @@ export function visualNote(o: VisualOutcome | null): string | null {
 function videoNote(v: VideoFacts | undefined): string | null {
   if (!v) return null;
   return [
-    "## The customer's video (described automatically from its frames; details may be wrong)",
+    v.own ? "## The customer's video (described automatically from its frames; details may be wrong)" : "## The video the customer refers to (described automatically from its frames; details may be wrong)",
     `It shows: ${clean(v.summary)}`,
     ...(v.heard ? [`Said in it (transcribed automatically, may be misheard): ${clean(v.heard)}`] : []),
-    ...(v.showsDefect ? [`It appears to show a problem with an item: ${clean(v.defect ?? "damage")}. Treat it as a complaint about a damaged or wrong item.`] : []),
+    // An observation the turn weighs with the customer's own words; a misread frame alone never makes a complaint.
+    ...(v.own && v.showsDefect ? [`The customer's video seems to show ${clean(v.defect ?? "damage to an item")}. If what they write agrees, treat it as a complaint about a damaged or wrong item.`] : []),
   ].join("\n");
 }
 
