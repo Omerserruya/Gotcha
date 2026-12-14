@@ -492,7 +492,9 @@
       "retry": "Try again",
       "trying": "Asking…",
       "wait": "Try again in {seconds}s",
-      "waitUnnamed": "Just refreshed - try again in a moment."
+      "waitUnnamed": "Just refreshed - try again in a moment.",
+      "softer": "Softer",
+      "direct": "More direct"
     },
     "orders": {
       "title": "Orders",

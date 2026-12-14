@@ -37,6 +37,7 @@ const deliver = (conversationId: string) => {
 };
 
 const s = (id: string, over: Partial<Suggestion> = {}): Suggestion => ({
+  approachKind: null,
   id,
   text: `Reply ${id}`,
   confidence: 0.8,
@@ -278,6 +279,22 @@ describe('★ the card’s head, as 02 draws it', () => {
       '[data-recommended]',
     );
     expect(head?.textContent).toBe('Recommended');
+  });
+
+  it('★★ softer and direct in Omer’s words (14.12), never the English name', async () => {
+    read.mockResolvedValue(
+      ok([
+        suggestionSchema.parse({ ...s('a'), approach: 'best' }),
+        suggestionSchema.parse({ ...s('b'), approach: 'softer' }),
+      ]),
+    );
+    show();
+    await screen.findByTestId('wall-suggestion-a');
+    fireEvent.click(screen.getByTestId('wall-suggestions-next'));
+    const head = (await screen.findByTestId('wall-suggestion-b')).querySelector(
+      '[data-recommended]',
+    );
+    expect(head?.textContent).toBe('Softer');
   });
 
   it('ours when it did not', async () => {
