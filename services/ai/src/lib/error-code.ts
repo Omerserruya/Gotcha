@@ -24,6 +24,8 @@ export const ERROR_CODES_KNOWN = {
   // The provider said the account's plan quota or billing limit is used up (2026-11-30, GOTCHA's Airtable): the
   // connection stays CONNECTED (its credentials are fine) and the owner is told to raise the plan.
   QUOTA_EXCEEDED: "The system's plan usage limit is used up.",
+  // Another workspace connected this account (2026-12-14, auth lib/channel-claim).
+  CHANNEL_TAKEN_OVER: "This account was connected by another GOTCHA workspace, so it was disconnected here.",
 } as const;
 export type KnownErrorCode = keyof typeof ERROR_CODES_KNOWN;
 
