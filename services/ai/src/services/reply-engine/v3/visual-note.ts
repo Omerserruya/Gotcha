@@ -25,6 +25,8 @@ export function visualMatchWaitMs(env: NodeJS.ProcessEnv = process.env): number 
   // the match is slower than the reply. Only a turn with a picture waits for it.
   return Number.isFinite(n) && n >= 0 ? n : 15000;
 }
+/** A look's items carded with the reply, at most (Backend-Team 12-14: medium stays at 3). */
+export const LOOK_CARDS_MAX = 4;
 /** A photo in her last few messages still counts for a question a turn later ("and how much is it?"). */
 export const PHOTO_FOLLOW_UP_ROWS = 4;
 
@@ -53,7 +55,9 @@ export interface MatchPicture { url: string; cacheKey: string; mediaId?: string;
 export interface MatchedProduct { productId: string; title: string }
 /** A video's analysis for the note (P3): what it shows, any defect seen, whether speech was heard. */
 export interface VideoFacts { summary: string; showsDefect: boolean; defect: string | null; heard: string | null; own?: boolean }
-export interface VisualOutcome { confidence: "high" | "medium" | "none"; products: MatchedProduct[]; source: "confirmed" | "model" | "cache"; reason?: string; video?: VideoFacts }
+/** One item of a look (an outfit the customer named no one item of): what it is, and its store products. */
+export interface LookPart { item: string; confidence: "high" | "medium"; products: MatchedProduct[] }
+export interface VisualOutcome { confidence: "high" | "medium" | "none"; products: MatchedProduct[]; source: "confirmed" | "model" | "cache"; reason?: string; video?: VideoFacts; look?: LookPart[] }
 
 const isVideo = (m: any) => /video/i.test(String(m?.messageType ?? "")) || /^video\//i.test(String(m?.metadata?.media?.mimeType ?? ""));
 const isImage = (m: any) => /image|photo|sticker/i.test(String(m?.messageType ?? "")) || /^image\//i.test(String(m?.metadata?.media?.mimeType ?? ""));
@@ -116,7 +120,9 @@ export async function matchTurnPicture(tenantId: string, pic: MatchPicture, text
       if (owned.length) return { confidence: owned.length === 1 ? "high" : "medium", products: owned.slice(0, 3), source: "confirmed" };
     }
     const r = await (deps.match ?? ((t, i, c) => matchProductFromImage(t, i, c)))(tenantId, { url: pic.url, cacheKey: pic.cacheKey }, { caption: pic.caption ?? null, text });
-    return { confidence: r.confidence, products: r.products.map((p) => ({ productId: p.productId, title: p.title })).slice(0, 3), source: r.cached ? "cache" : "model", reason: r.reason };
+    const pick = (ps: Array<{ productId: string; title: string }>) => ps.map((p) => ({ productId: p.productId, title: p.title }));
+    const look = r.look?.length ? r.look.map((l) => ({ item: l.item, confidence: l.confidence, products: pick(l.products).slice(0, 3) })) : undefined;
+    return { confidence: r.confidence, products: pick(r.products).slice(0, look ? LOOK_CARDS_MAX : 3), source: r.cached ? "cache" : "model", reason: r.reason, ...(look ? { look } : {}) };
   } catch (err: any) {
     return { confidence: "none", products: [], source: "model", reason: `error: ${String(err?.message ?? "failed").slice(0, 60)}` };
   }
@@ -192,9 +198,27 @@ function productNote(o: VisualOutcome | null): string | null {
       "Its price and stock come only from the store's live data, never from this note. Never say it is not sold here.",
     ].join("\n");
   }
+  if (o.look && o.look.length > 1) return lookNote(o.look);
+  // Look-alikes (Omer 12-14): all of them, side by side as options, none singled out as the match.
   return [
-    "## The customer's picture (possible matches in the store's catalogue)",
-    `The picture may show one of these store products, and it is not clear which: ${o.products.map((p) => `"${clean(p.title)}" (product id ${clean(p.productId)})`).join("; ")}.`,
-    "Ask the customer which one they mean, by name, before saying anything about its price or stock. Never say it is in stock until they have confirmed which one, and never say the item is not sold here.",
+    "## The customer's picture (look-alike matches in the store's catalogue)",
+    `The picture shows one of these store products, which look alike: ${o.products.map((p) => `"${clean(p.title)}" (product id ${clean(p.productId)})`).join("; ")}.`,
+    "Offer all of them to the customer as options, each by its name (their cards are shown with the reply), and let the customer say which one it is. Do not single one out as the item in the picture. Never say an option is in stock until the customer has chosen it, and never say the item is not sold here.",
+  ].join("\n");
+}
+
+/**
+ * An outfit or a set the customer named no one item of (Omer 12-14): every store item found in it, each by its name and
+ * card. An item the store's check found only possibly is offered as possible; items not found are not mentioned.
+ */
+function lookNote(look: LookPart[]): string {
+  const line = (l: LookPart) => l.confidence === "high"
+    ? `- ${clean(l.item)}: the store product "${clean(l.products[0].title)}" (product id ${clean(l.products[0].productId)})`
+    : `- ${clean(l.item)}: possibly ${l.products.map((p) => `"${clean(p.title)}" (product id ${clean(p.productId)})`).join(" or ")}`;
+  return [
+    "## The customer's picture (a look with several items, matched to the store's catalogue)",
+    "The picture shows several items, and the customer did not say which one they mean. These store products are in it:",
+    ...look.map(line),
+    "Offer each of them by its name (their cards are shown with the reply); an item marked possibly is offered as a possible match, not as certain. Price and stock come only from the store's live data. Say nothing about whether other items in the picture are sold here.",
   ].join("\n");
 }

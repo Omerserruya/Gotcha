@@ -58,7 +58,7 @@ import { prefetch, itemsOf, withVariations, variableProductId, compactProduct, F
 import { buildV3Prefix, buildV3MicroPrefix, prefixHash, renderTurnContext, renderOwnerFirst, ownerFirstOn, v3RespondTool, cardIdsOn, V3_PROMPT_VERSION } from "./prompt";
 import { turnImages, isImageRow, MAX_TURN_IMAGES, type TurnMediaRow, type TurnImages } from "./images";
 import type { MatchedProduct } from "./visual-note";
-import { pictureToMatch, matchTurnPicture, waitForMatch, visualNote, visualMatchOn, matchClock, PHOTO_FOLLOW_UP_ROWS, LATE_PICTURE_NOTE, NOT_FOUND_PICTURE_NOTE, type VisualDeps } from "./visual-note";
+import { pictureToMatch, matchTurnPicture, waitForMatch, visualNote, visualMatchOn, matchClock, PHOTO_FOLLOW_UP_ROWS, LATE_PICTURE_NOTE, NOT_FOUND_PICTURE_NOTE, LOOK_CARDS_MAX, type VisualDeps } from "./visual-note";
 import { continueOnWhatsapp, continueAvailability, readWhatsappContinue, websiteChatConfig, type ContinueResult } from "../../whatsapp-continue.service";
 import { orderVerifyGate, type OrderGate, type OrderGateDeps } from "./order-verify-gate";
 import { ORDER_VERIFY_LINES, readOrderVerification, startOrderVerification, confirmOrderCode, latestOrderChallengeFor, orderGranted } from "../../order-verification.service";
@@ -3053,7 +3053,14 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // and as cards (Supervisor 12-14, test org out-2557: the medium note listed both, the reply was a bare "לאיזה מהם
   // התכוונת?", no names and no card). Not named in the reply: their titles are added as a list, no new wording; their
   // cards join the pick below.
-  const mediumPicks: MatchedProduct[] = matched?.confidence === "medium" ? matched.products.filter((p) => p?.productId && p.title).slice(0, MEDIUM_CARDS_MAX) : [];
+  // A look (an outfit, Omer 12-14): every item's products, high items first, each product once, at most LOOK_CARDS_MAX.
+  const lookPicks: MatchedProduct[] = matched?.confidence === "medium" && (matched.look?.length ?? 0) > 1
+    ? [...matched.look!.filter((l) => l.confidence === "high"), ...matched.look!.filter((l) => l.confidence !== "high")]
+      .flatMap((l) => l.products.slice(0, 1)).filter((p, i, all) => p?.productId && p.title && all.findIndex((x) => x.productId === p.productId) === i).slice(0, LOOK_CARDS_MAX)
+    : [];
+  const mediumPicks: MatchedProduct[] = lookPicks.length ? lookPicks : matched?.confidence === "medium" ? matched.products.filter((p) => p?.productId && p.title).slice(0, MEDIUM_CARDS_MAX) : [];
+  const picturePicksMax = lookPicks.length ? LOOK_CARDS_MAX : MEDIUM_CARDS_MAX;
+  if (mediumPicks.length) (trace as any).picturePicks = { source: lookPicks.length ? "look" : "medium", n: mediumPicks.length };
   if (mediumPicks.length && reply && !handoff && !skipModel && router === "main") {
     const pool = mediumPicks.map((p) => ({ ref: String(p.productId), title: p.title }));
     if (!namedInReply(reply, pool).length) {
@@ -3098,7 +3105,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     // The medium picture's products are carded first, whatever the reply's words matched (at most MEDIUM_CARDS_MAX).
     if (mediumPicks.length) {
       const ids = new Set(mediumPicks.map((p) => String(p.productId)));
-      pick.refs = [...mediumPicks.map((p) => ({ productId: String(p.productId) })), ...pick.refs.filter((r) => !r.productId || !ids.has(r.productId))].slice(0, Math.max(MEDIUM_CARDS_MAX, pick.refs.length));
+      pick.refs = [...mediumPicks.map((p) => ({ productId: String(p.productId) })), ...pick.refs.filter((r) => !r.productId || !ids.has(r.productId))].slice(0, Math.max(picturePicksMax, pick.refs.length));
     }
     if (complementTurn && anchor) {
       const c = complementRefs(pick.refs, anchor, [...pf.shown, ...(catalogue ?? [])]);

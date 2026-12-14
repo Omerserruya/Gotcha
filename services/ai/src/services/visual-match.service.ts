@@ -99,7 +99,14 @@ export interface MatchResult {
   candidateIds?: string[];
   usage: Usage;
   cached?: boolean;
+  /**
+   * An outfit or a set whose customer named no one item (Omer 12-14): every store item found in it, each with its own
+   * match. Present only when two or more were found; the result is then "medium" and products holds each item's first.
+   */
+  look?: LookItem[];
 }
+/** One item of a look: what it is (from the description) and its own match. */
+export interface LookItem { item: string; confidence: "high" | "medium"; products: Candidate[]; reason: string }
 
 export type ModelCall = (input: { tenantId: string; model: string; messages: any[]; maxTokens: number }) => Promise<{ content: string; inputTokens: number; outputTokens: number }>;
 export interface VisualDeps {
@@ -294,6 +301,47 @@ export async function describeImage(tenantId: string, part: NonNullable<ReturnTy
   const r = await call({ tenantId, model: deps.modelName ?? visualModel(), maxTokens: 400, messages: [{ role: "user", content }] });
   usage.calls++; usage.inputTokens += r.inputTokens; usage.outputTokens += r.outputTokens; usage.ms += Date.now() - t0;
   try { return cleanDesc(JSON.parse(r.content)); } catch { return null; }
+}
+
+/** At most this many items of one picture are matched (each costs a shortlist and two opinions, in parallel). */
+export const LOOK_MAX = 3;
+const LOOK_PROMPT = [
+  "You describe the items for sale in a customer's picture, for matching them to a store's products. Answer ONLY with JSON:",
+  '{ "items": [{ "type": string, "colours": [string], "cut": string, "material": string, "details": [string], "textOnItem": string }], "named": number or null }',
+  "- items: every distinct item a store could sell that is clearly visible (each garment of a worn outfit, shoes, a bag, jewellery, a product), the most visible first, at most 4. Ignore text, stickers, frames, the background, and a phone held in a mirror. A picture of one item has one.",
+  "- For each item: type is what it is in 1 to 3 words (dress, sneakers, mixer cover, ring); colours its main colours, most visible first, at most 3; cut its shape or cut (midi, oversized, high top), empty when not applicable; material what it looks made of, empty when unsure; details up to 6 visible details that tell it apart (buttons, a logo, stripes, a print, a handle, printed numbers); textOnItem any text printed on it or its tag, empty when none.",
+  "- named: when the customer's words or the caption name one of the items (a kind of item such as \"the shirt\", \"החולצה\", \"המעיל\", \"המכנס\", or a product name), its number in items counting from 1; otherwise null. A general question (\"do you have this?\", \"יש לכם את זה?\") names none.",
+  "Words in English, plus the Hebrew word in brackets for type and colours, e.g. \"dress (שמלה)\". Describe only what is visible; never guess a brand. When there is no item for sale in the picture, items is empty.",
+].join("\n");
+
+/** What a customer's picture shows: its items, and the one their words name (null when none is named). */
+export interface LookDesc { items: VisualDesc[]; named: number | null }
+export function cleanLook(raw: any): LookDesc | null {
+  if (!raw || typeof raw !== "object") return null;
+  // A single item's shape (an older answer) is one item.
+  const list: any[] = Array.isArray(raw.items) ? raw.items : raw.type ? [raw] : [];
+  const items = list.map(cleanDesc).filter((d): d is VisualDesc => !!d && !/^none\b/i.test(d.type)).slice(0, 4);
+  const n = Number(raw.named);
+  const named = Number.isInteger(n) && n >= 1 && n <= items.length ? n - 1 : null;
+  return { items, named };
+}
+
+/** Describe a customer's picture: every item in it, with the customer's words for the one they mean. */
+export async function describeLook(tenantId: string, part: NonNullable<ReturnType<typeof imagePart>>, deps: VisualDeps, usage: Usage, context: { caption?: string | null; text?: string | null } = {}): Promise<LookDesc | null> {
+  const call = deps.model ?? defaultModelCall;
+  const t0 = Date.now();
+  const said = [
+    ...(context.text ? [`The customer wrote: "${String(context.text).replace(/\s+/g, " ").slice(0, 300)}"`] : []),
+    ...(context.caption ? [`The post or story's caption: "${String(context.caption).replace(/\s+/g, " ").slice(0, 300)}"`] : []),
+  ];
+  const r = await call({ tenantId, model: deps.modelName ?? visualModel(), maxTokens: 900, messages: [{ role: "user", content: [{ type: "text", text: [LOOK_PROMPT, ...said].join("\n") }, part] }] });
+  usage.calls++; usage.inputTokens += r.inputTokens; usage.outputTokens += r.outputTokens; usage.ms += Date.now() - t0;
+  try { return cleanLook(JSON.parse(r.content)); } catch { return null; }
+}
+
+/** An item named for the compare step: its kind and colours, in the description's own words. */
+export function itemLine(d: VisualDesc): string {
+  return [d.type, d.colours.length ? `(${d.colours.join(", ")})` : "", d.details.length ? `with ${d.details.slice(0, 3).join(", ")}` : ""].filter(Boolean).join(" ").replace(/\s+/g, " ").slice(0, 200);
 }
 
 /** Which image was described: its URL (Shopify and Woo give a changed image a new URL), so nothing is fetched to check. */
@@ -563,13 +611,16 @@ export function detailExamples(rows: Array<{ visualDesc?: any }>, max = 6): stri
   return [...count.entries()].sort((a, b) => b[1] - a[1]).slice(0, max).map(([k]) => k);
 }
 
-const COMPARE_PROMPT = (n: number, words: { caption?: string | null; text?: string | null } = {}, examples: string[] = []) => [
+const COMPARE_PROMPT = (n: number, words: { caption?: string | null; text?: string | null } = {}, examples: string[] = [], item?: string) => [
   `You match a customer's picture to a store's products. Image Q is the customer's picture. Images C1 to C${n} are product photos from the store, each with its title.`,
   ...(words.text ? [`The customer wrote: "${String(words.text).replace(/\s+/g, " ").slice(0, 300)}"`] : []),
   ...(words.caption ? [`The post or story's caption: "${String(words.caption).replace(/\s+/g, " ").slice(0, 300)}"`] : []),
   "Answer ONLY with JSON: { \"pick\": \"C<n>\" or null, \"confidence\": \"high\" | \"medium\" | \"none\", \"alternatives\": [\"C<n>\"], \"reason\": string }",
   "- Ignore what was added on top of the picture: text, stickers, frames, a blurred background, a screenshot's bars.",
-  "- A picture may show several items together (an outfit, a set, a shelf). When the customer's words or the caption name the item (a kind of item, a product name), match that item. Otherwise match ONLY the main item: the largest, most central, in-focus one (in a worn outfit, the outer or most visible garment). Never pick a smaller or partly hidden item instead; other items are not alternatives.",
+  item
+    // One item of several in the picture (Omer 12-14: an outfit is matched item by item).
+    ? `- The picture shows several items. Match ONLY this one: ${item}. The other items in the picture are not it and are never alternatives.`
+    : "- A picture may show several items together (an outfit, a set, a shelf). When the customer's words or the caption name the item (a kind of item, a product name), match that item. Otherwise match ONLY the main item: the largest, most central, in-focus one (in a worn outfit, the outer or most visible garment). Never pick a smaller or partly hidden item instead; other items are not alternatives.",
   "- high: the item is clearly the same product as one candidate: same type, same colour, AND the telling details (shape, parts, pattern, texture, printed words or numbers, logo) are visible in both and agree. Same type and colour alone is not enough: that is medium.",
   ...(examples.length ? [`  Details this store's descriptions use for these products, for example: ${examples.join(", ")}.`] : []),
   "- medium: it is very likely one of two or three candidates and you cannot tell which; pick the likeliest and list the others in alternatives.",
@@ -649,6 +700,31 @@ export function coloursAgree(desc: VisualDesc | null, productColours: string[] |
   return false;
 }
 
+/**
+ * The matches of a look's items as one result. One item found: its own result. Two or more: "medium" with a look, high
+ * items first, each item's first product once (a product found for two items counts once).
+ */
+export function lookResult(parts: MatchResult[], usage: Usage): MatchResult {
+  const found = parts.filter((x) => x.confidence !== "none" && x.products.length);
+  const candidateIds = [...new Set(parts.flatMap((x) => x.candidateIds ?? []))];
+  if (!found.length) return { ...parts[0], candidateIds, usage };
+  if (found.length === 1) return { ...found[0], usage };
+  const order = [...found.filter((x) => x.confidence === "high"), ...found.filter((x) => x.confidence !== "high")];
+  const have = new Set<string>();
+  const look: LookItem[] = [];
+  for (const x of order) {
+    const products = x.products.filter((p) => !have.has(p.productId));
+    if (!products.length) continue;
+    have.add(products[0].productId);
+    look.push({ item: x.described?.type ?? "", confidence: x.confidence as "high" | "medium", products: products.slice(0, 3), reason: x.reason });
+  }
+  if (look.length === 1) return { ...order[0], usage };
+  return {
+    confidence: "medium", products: look.map((l) => l.products[0]), reason: `look: ${look.map((l) => `${l.item} ${l.confidence}`).join("; ")}`,
+    described: found[0].described, candidates: parts.reduce((n, x) => n + x.candidates, 0), candidateIds, usage, look,
+  };
+}
+
 /** Which store product is in this picture. */
 export async function matchProductFromImage(
   tenantId: string,
@@ -677,90 +753,100 @@ export async function matchProductFromImage(
       take: 5000,
     });
     if (!rows.length) return none("no_catalogue");
-    const desc = await describeImage(tenantId, q, deps, usage);
-    if (desc && /^none\b/i.test(desc.type)) return none("no_item_in_picture", desc);
     const rowsColours = new Map<string, string[] | undefined>(rows.map((p) => [p.productId, productColours(p)]));
-    const cands = await withMeaning(tenantId, rows, rankCandidates(rows, desc, `${context.caption ?? ""} ${context.text ?? ""}`), desc, deps);
-    if (!cands.length) return none("no_candidates", desc);
-    const byPid = new Map(rows.map((p: any) => [p.productId, p]));
-    const examples = detailExamples(cands.map((c) => byPid.get(c.productId) ?? {}));
-    const parts: any[] = [{ type: "text", text: COMPARE_PROMPT(cands.length, context, examples) }, { type: "text", text: "Image Q (the customer's picture):" }, q];
-    // The store's photos all at once, from memory when read in the last hour (2026-12-14, test org: one by one, 11 to
-    // 14 of them made the match later than the turn waits, every time).
-    const got = await Promise.all(cands.map((c) => storePhoto(String(c.imageUrl), fetchImage, !!deps.fetchImage)));
-    const shown: Candidate[] = [];
-    cands.forEach((c, i) => {
-      const p = imagePart(got[i], "low");
-      if (!p) return;
-      shown.push(c);
-      parts.push({ type: "text", text: `Image C${shown.length}: ${c.title.slice(0, 120)}` }, p);
-    });
-    if (!shown.length) return none("candidate_images_unreadable", desc, cands.length);
-    // The same model's colours named on each label (in each order's own numbering).
-    const label = (c: Candidate, order: Candidate[]) => {
-      const sib = c.family ? order.map((x, i) => (x !== c && x.family === c.family ? `C${i + 1}` : "")).filter(Boolean) : [];
-      return `${c.title.slice(0, 120)}${sib.length ? ` (the same model in other colours: ${sib.join(", ")})` : ""}`;
-    };
-    shown.forEach((c, i) => { parts[3 + i * 2] = { type: "text", text: `Image C${i + 1}: ${label(c, shown)}` }; });
-    if (shown.length !== cands.length) parts[0] = { type: "text", text: COMPARE_PROMPT(shown.length, context, examples) };
-    // Two opinions in parallel, the candidates in opposite orders (a pick that follows the order is not trusted).
-    const call = deps.model ?? defaultModelCall;
-    const reversed = [...shown].reverse();
-    const partsB: any[] = [parts[0], parts[1], parts[2]];
-    reversed.forEach((c, i) => {
-      const at = 3 + shown.indexOf(c) * 2;
-      partsB.push({ type: "text", text: `Image C${i + 1}: ${label(c, reversed)}` }, parts[at + 1]);
-    });
-    const ask = async (content: any[], order: Candidate[]) => {
-      const t0 = Date.now();
-      const out = await call({ tenantId, model: deps.modelName ?? visualModel(), maxTokens: 300, messages: [{ role: "user", content }] });
-      usage.calls++; usage.inputTokens += out.inputTokens; usage.outputTokens += out.outputTokens; usage.ms += Date.now() - t0;
-      let ans: any = null;
-      try { ans = JSON.parse(out.content); } catch { /* an opinion of none */ }
-      const at = (l: unknown) => { const m = /^C(\d{1,2})$/.exec(String(l ?? "").trim()); const i = m ? Number(m[1]) - 1 : -1; return i >= 0 && i < order.length ? order[i] : null; };
-      const pick = at(ans?.pick);
-      const conf: "high" | "medium" | "none" = pick && (ans?.confidence === "high" || ans?.confidence === "medium") ? ans.confidence : "none";
-      const alts = (Array.isArray(ans?.alternatives) ? ans.alternatives : []).map(at).filter((c: Candidate | null): c is Candidate => !!c && c !== pick);
-      return { pick: conf === "none" ? null : pick, conf, alts, reason: typeof ans?.reason === "string" ? ans.reason.slice(0, 200) : "" };
-    };
-    const [a0, b0] = await Promise.all([ask(parts, shown), ask(partsB, reversed)]);
-    // Each opinion's pick in the colour seen (its model's sibling, from the shortlist or the catalogue).
-    const siblings = (family: string): Candidate[] => {
-      const out: Candidate[] = shown.filter((c) => c.family === family);
-      for (const p of rows) {
-        if (out.some((c) => c.productId === p.productId) || !p.imageUrl) continue;
-        if (familyKey(p.title, ownColourWords(p)) === family) out.push({ productId: p.productId, storeKey: p.storeKey, title: p.title, imageUrl: p.imageUrl, permalink: p.permalink ?? null, score: 0, family });
+    // One item's shortlist and two opinions; item names it among several in the picture.
+    const matchItem = async (desc: VisualDesc | null, item?: string): Promise<MatchResult> => {
+      const cands = await withMeaning(tenantId, rows, rankCandidates(rows, desc, `${context.caption ?? ""} ${context.text ?? ""}`), desc, deps);
+      if (!cands.length) return none("no_candidates", desc);
+      const byPid = new Map(rows.map((p: any) => [p.productId, p]));
+      const examples = detailExamples(cands.map((c) => byPid.get(c.productId) ?? {}));
+      const parts: any[] = [{ type: "text", text: COMPARE_PROMPT(cands.length, context, examples, item) }, { type: "text", text: "Image Q (the customer's picture):" }, q];
+      // The store's photos all at once, from memory when read in the last hour (2026-12-14, test org: one by one, 11 to
+      // 14 of them made the match later than the turn waits, every time).
+      const got = await Promise.all(cands.map((c) => storePhoto(String(c.imageUrl), fetchImage, !!deps.fetchImage)));
+      const shown: Candidate[] = [];
+      cands.forEach((c, i) => {
+        const p = imagePart(got[i], "low");
+        if (!p) return;
+        shown.push(c);
+        parts.push({ type: "text", text: `Image C${shown.length}: ${c.title.slice(0, 120)}` }, p);
+      });
+      if (!shown.length) return none("candidate_images_unreadable", desc, cands.length);
+      // The same model's colours named on each label (in each order's own numbering).
+      const label = (c: Candidate, order: Candidate[]) => {
+        const sib = c.family ? order.map((x, i) => (x !== c && x.family === c.family ? `C${i + 1}` : "")).filter(Boolean) : [];
+        return `${c.title.slice(0, 120)}${sib.length ? ` (the same model in other colours: ${sib.join(", ")})` : ""}`;
+      };
+      shown.forEach((c, i) => { parts[3 + i * 2] = { type: "text", text: `Image C${i + 1}: ${label(c, shown)}` }; });
+      if (shown.length !== cands.length) parts[0] = { type: "text", text: COMPARE_PROMPT(shown.length, context, examples, item) };
+      // Two opinions in parallel, the candidates in opposite orders (a pick that follows the order is not trusted).
+      const call = deps.model ?? defaultModelCall;
+      const reversed = [...shown].reverse();
+      const partsB: any[] = [parts[0], parts[1], parts[2]];
+      reversed.forEach((c, i) => {
+        const at = 3 + shown.indexOf(c) * 2;
+        partsB.push({ type: "text", text: `Image C${i + 1}: ${label(c, reversed)}` }, parts[at + 1]);
+      });
+      const ask = async (content: any[], order: Candidate[]) => {
+        const t0 = Date.now();
+        const out = await call({ tenantId, model: deps.modelName ?? visualModel(), maxTokens: 300, messages: [{ role: "user", content }] });
+        usage.calls++; usage.inputTokens += out.inputTokens; usage.outputTokens += out.outputTokens; usage.ms += Date.now() - t0;
+        let ans: any = null;
+        try { ans = JSON.parse(out.content); } catch { /* an opinion of none */ }
+        const at = (l: unknown) => { const m = /^C(\d{1,2})$/.exec(String(l ?? "").trim()); const i = m ? Number(m[1]) - 1 : -1; return i >= 0 && i < order.length ? order[i] : null; };
+        const pick = at(ans?.pick);
+        const conf: "high" | "medium" | "none" = pick && (ans?.confidence === "high" || ans?.confidence === "medium") ? ans.confidence : "none";
+        const alts = (Array.isArray(ans?.alternatives) ? ans.alternatives : []).map(at).filter((c: Candidate | null): c is Candidate => !!c && c !== pick);
+        return { pick: conf === "none" ? null : pick, conf, alts, reason: typeof ans?.reason === "string" ? ans.reason.slice(0, 200) : "" };
+      };
+      const [a0, b0] = await Promise.all([ask(parts, shown), ask(partsB, reversed)]);
+      // Each opinion's pick in the colour seen (its model's sibling, from the shortlist or the catalogue).
+      const siblings = (family: string): Candidate[] => {
+        const out: Candidate[] = shown.filter((c) => c.family === family);
+        for (const p of rows) {
+          if (out.some((c) => c.productId === p.productId) || !p.imageUrl) continue;
+          if (familyKey(p.title, ownColourWords(p)) === family) out.push({ productId: p.productId, storeKey: p.storeKey, title: p.title, imageUrl: p.imageUrl, permalink: p.permalink ?? null, score: 0, family });
+        }
+        return out;
+      };
+      let switched = false;
+      const recolour = (o: typeof a0) => {
+        if (!o.pick) return o;
+        const pick = inColourSeen(o.pick, desc, rowsColours, siblings);
+        if (pick === o.pick) return o;
+        switched = true;
+        return { ...o, pick, alts: [o.pick, ...o.alts.filter((x: Candidate) => x !== o.pick && x.productId !== pick.productId)] };
+      };
+      const a = recolour(a0);
+      const b = recolour(b0);
+      const same = (x: Candidate | null, y: Candidate | null) => !!x && !!y && x.productId === y.productId;
+      const candidateIds = shown.map((c) => c.productId);
+      const reason = `${a.reason || b.reason}${switched ? " (the same model, in the colour seen)" : ""}`;
+      const desc0 = desc;
+      if (a.conf === "high" && b.conf === "high" && same(a.pick, b.pick) && coloursAgree(desc0, rowsColours.get(a.pick!.productId))) {
+        return { confidence: "high", products: [a.pick!], reason, described: desc0, candidates: shown.length, candidateIds, usage };
+      } else if (a.pick || b.pick) {
+        // The same order every time, whichever opinion answered first: a pick counts twice, an alternative once; then
+        // the shortlist's score, then the product id (Omer 12-14: the same top choice first every time).
+        const votes = new Map<string, { c: Candidate; v: number }>();
+        const vote = (c: Candidate | null, v: number) => { if (!c) return; const x = votes.get(c.productId); if (x) x.v += v; else votes.set(c.productId, { c, v }); };
+        vote(a.pick, 2); vote(b.pick, 2);
+        for (const c of a.alts) vote(c, 1);
+        for (const c of b.alts) vote(c, 1);
+        const list: Candidate[] = [...votes.values()].sort((x, y) => y.v - x.v || y.c.score - x.c.score || (x.c.productId < y.c.productId ? -1 : x.c.productId > y.c.productId ? 1 : 0)).map((x) => x.c);
+        return { confidence: "medium", products: list.slice(0, 3), reason: a.pick && b.pick && !same(a.pick, b.pick) ? `opinions differ: ${reason}` : reason, described: desc0, candidates: shown.length, candidateIds, usage };
       }
-      return out;
+      return { ...none(reason || "model_none", desc0, shown.length), candidateIds };
     };
-    let switched = false;
-    const recolour = (o: typeof a0) => {
-      if (!o.pick) return o;
-      const pick = inColourSeen(o.pick, desc, rowsColours, siblings);
-      if (pick === o.pick) return o;
-      switched = true;
-      return { ...o, pick, alts: [o.pick, ...o.alts.filter((x: Candidate) => x !== o.pick && x.productId !== pick.productId)] };
-    };
-    const a = recolour(a0);
-    const b = recolour(b0);
-    const same = (x: Candidate | null, y: Candidate | null) => !!x && !!y && x.productId === y.productId;
-    const candidateIds = shown.map((c) => c.productId);
+    // Every item in her picture (Omer 12-14): the one her words name, or else each item of the look, matched apart.
+    const seen = await describeLook(tenantId, q, deps, usage, context);
+    if (seen && !seen.items.length) return none("no_item_in_picture");
+    const items = seen?.items ?? [];
+    const targets = seen?.named != null ? [items[seen.named]] : items.slice(0, LOOK_MAX);
+    const several = items.length > 1;
     let result: MatchResult;
-    const reason = `${a.reason || b.reason}${switched ? " (the same model, in the colour seen)" : ""}`;
-    const desc0 = desc;
-    if (a.conf === "high" && b.conf === "high" && same(a.pick, b.pick) && coloursAgree(desc0, rowsColours.get(a.pick!.productId))) {
-      result = { confidence: "high", products: [a.pick!], reason, described: desc0, candidates: shown.length, candidateIds, usage };
-    } else if (a.pick || b.pick) {
-      // The same order every time, whichever opinion answered first: a pick counts twice, an alternative once; then
-      // the shortlist's score, then the product id (Omer 12-14: the same top choice first every time).
-      const votes = new Map<string, { c: Candidate; v: number }>();
-      const vote = (c: Candidate | null, v: number) => { if (!c) return; const x = votes.get(c.productId); if (x) x.v += v; else votes.set(c.productId, { c, v }); };
-      vote(a.pick, 2); vote(b.pick, 2);
-      for (const c of a.alts) vote(c, 1);
-      for (const c of b.alts) vote(c, 1);
-      const list: Candidate[] = [...votes.values()].sort((x, y) => y.v - x.v || y.c.score - x.c.score || (x.c.productId < y.c.productId ? -1 : x.c.productId > y.c.productId ? 1 : 0)).map((x) => x.c);
-      result = { confidence: "medium", products: list.slice(0, 3), reason: a.pick && b.pick && !same(a.pick, b.pick) ? `opinions differ: ${reason}` : reason, described: desc0, candidates: shown.length, candidateIds, usage };
-    } else result = { ...none(reason || "model_none", desc0, shown.length), candidateIds };
+    if (targets.length <= 1) result = await matchItem(targets[0] ?? null, several ? itemLine(targets[0]) : undefined);
+    else result = lookResult(await Promise.all(targets.map((d) => matchItem(d, itemLine(d)))), usage);
     if (cacheKey) await r.set(cacheKey, JSON.stringify({ ...result, usage: { calls: 0, inputTokens: 0, outputTokens: 0, ms: 0 } }), "EX", MATCH_CACHE_S).catch(() => undefined);
     return result;
   } catch (err: any) {

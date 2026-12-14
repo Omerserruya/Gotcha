@@ -6,7 +6,7 @@ import { describe, it, expect, vi } from "vitest";
 vi.mock("@chatcenter/shared", () => ({ prisma: {} }));
 vi.mock("../services/ai.service", () => ({ generateResponse: vi.fn(), getDefaultModel: () => "gpt-6-luna" }));
 vi.mock("../services/product-index.service", () => ({ columnReady: async () => false }));
-import { matchProductFromImage, describeCatalog, detailExamples, VISUAL_SEED, withMeaning, coloursAgree, colourFamilies, productColours, rankCandidates, catalogueVocabulary, catalogueVariants, imageHash, descText, words, withKinds, familyKey, families, ownColourWords, describeViews, viewsHash } from "../services/visual-match.service";
+import { matchProductFromImage, describeCatalog, detailExamples, VISUAL_SEED, withMeaning, coloursAgree, colourFamilies, productColours, rankCandidates, catalogueVocabulary, catalogueVariants, imageHash, descText, words, withKinds, familyKey, families, ownColourWords, describeViews, viewsHash, cleanLook, lookResult, itemLine } from "../services/visual-match.service";
 
 const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
 const fetchImage = async () => PNG;
@@ -201,7 +201,9 @@ describe("matchProductFromImage", () => {
       return { content: seen.length === 1 ? desc("dress (שמלה)", ["black (שחור)"]) : JSON.stringify({ pick: null, confidence: "none" }), inputTokens: 1, outputTokens: 1 };
     });
     await matchProductFromImage("T1", { bytes: PNG }, {}, { model, fetchImage, db, redis: redis() });
-    expect(seen[0]).toContain("The main item is the largest, most central, in-focus one");
+    // The customer's picture is described item by item (Omer 12-14: a look); one item is matched as the main item.
+    expect(seen[0]).toContain("every distinct item a store could sell");
+    expect(seen[0]).toContain("named");
     expect(seen.slice(1).join(" ")).toContain("match ONLY the main item");
   });
   it("★ a colour the customer's picture does not have is never high (a different model)", async () => {
@@ -578,3 +580,80 @@ describe("store photos for the comparison (2026-12-14: a live turn waits for the
     expect(n).toBe(3);
   });
 });
+
+describe("a look: an outfit matched item by item (Omer 12-14)", () => {
+  const item = (type: string, colours: string[]) => ({ type, colours, cut: "", material: "", details: [], textOnItem: "" });
+  const titles = Object.fromEntries(products.map((p) => [p.productId, p.title]));
+  /** Describes a dress and sneakers; each compare picks by the item it is asked about (answers[type], or none). */
+  const lookModel = (answers: Record<string, { id: string; confidence: string } | null>, named: number | null = null) => {
+    const prompts: string[] = [];
+    const model = vi.fn(async ({ messages }: any) => {
+      const content = messages[0].content;
+      const text = String(content[0].text);
+      if (!content.some((p: any) => typeof p.text === "string" && p.text.startsWith("Image C1"))) {
+        return { content: JSON.stringify({ items: [item("dress (שמלה)", ["black (שחור)"]), item("sneakers (נעליים)", ["white (לבן)"])], named }), inputTokens: 1, outputTokens: 1 };
+      }
+      prompts.push(text);
+      const kind = Object.keys(answers).find((k) => text.includes(`Match ONLY this one: ${k}`)) ?? (text.includes("match ONLY the main item") ? "main" : "");
+      const a = answers[kind];
+      const hit = a ? content.find((p: any) => typeof p.text === "string" && p.text.startsWith("Image C") && p.text.includes(titles[a.id])) : null;
+      return { content: JSON.stringify(hit ? { pick: hit.text.match(/^Image (C\d+):/)[1], confidence: a!.confidence, alternatives: [] } : { pick: null, confidence: "none" }), inputTokens: 1, outputTokens: 1 };
+    });
+    return { model, prompts };
+  };
+  it("★ nothing named: every item is matched apart and comes back as a look, high items first, each its first product", async () => {
+    const { model, prompts } = lookModel({ "dress": { id: "p1", confidence: "medium" }, "sneakers": { id: "p3", confidence: "high" } });
+    const r = await matchProductFromImage("T1", { bytes: PNG }, { text: "יש לכם את זה?" }, { model, fetchImage, db, redis: redis() });
+    expect(r.confidence).toBe("medium");
+    expect(r.look?.map((l) => [l.item, l.confidence, l.products[0].productId])).toEqual([["sneakers (נעליים)", "high", "p3"], ["dress (שמלה)", "medium", "p1"]]);
+    expect(r.products.map((p) => p.productId)).toEqual(["p3", "p1"]);
+    // Two opinions per item.
+    expect(prompts.length).toBe(4);
+  });
+  it("★ the customer names one item (\"the sneakers\"): only that item is matched, as before", async () => {
+    const { model, prompts } = lookModel({ "sneakers": { id: "p3", confidence: "high" }, "dress": { id: "p1", confidence: "high" } }, 2);
+    const r = await matchProductFromImage("T1", { bytes: PNG }, { text: "כמה עולות הנעליים?" }, { model, fetchImage, db, redis: redis() });
+    expect(r.confidence).toBe("high");
+    expect(r.products.map((p) => p.productId)).toEqual(["p3"]);
+    expect(r.look).toBeUndefined();
+    expect(prompts.length).toBe(2);
+    expect(prompts.every((t) => t.includes("Match ONLY this one: sneakers"))).toBe(true);
+  });
+  it("only one item of the look is in the store: its own result, no look", async () => {
+    const { model } = lookModel({ "dress": { id: "p1", confidence: "high" }, "sneakers": null });
+    const r = await matchProductFromImage("T1", { bytes: PNG }, {}, { model, fetchImage, db, redis: redis() });
+    expect(r.confidence).toBe("high");
+    expect(r.products.map((p) => p.productId)).toEqual(["p1"]);
+    expect(r.look).toBeUndefined();
+  });
+  it("no item of the look is in the store: none, with every item's compared products", async () => {
+    const { model } = lookModel({});
+    const r = await matchProductFromImage("T1", { bytes: PNG }, {}, { model, fetchImage, db, redis: redis() });
+    expect(r.confidence).toBe("none");
+    expect(r.look).toBeUndefined();
+    expect((r.candidateIds ?? []).length).toBeGreaterThan(0);
+  });
+  it("a product found for two items counts once", () => {
+    const c = (id: string) => ({ productId: id, storeKey: "s", title: id, imageUrl: null, permalink: null, score: 1 });
+    const part = (conf: "high" | "medium", ids: string[], type: string) => ({ confidence: conf, products: ids.map(c), reason: "", described: item(type, []), candidates: 3, usage: { calls: 0, inputTokens: 0, outputTokens: 0, ms: 0 } });
+    const usage = { calls: 0, inputTokens: 0, outputTokens: 0, ms: 0 };
+    expect(lookResult([part("high", ["a"], "coat"), part("medium", ["a"], "blazer")], usage).look).toBeUndefined();
+    const r = lookResult([part("medium", ["a", "b"], "coat"), part("high", ["a"], "shirt"), part("medium", ["c"], "pants")], usage);
+    expect(r.look?.map((l) => l.products.map((p) => p.productId))).toEqual([["a"], ["b"], ["c"]]);
+    expect(r.products.map((p) => p.productId)).toEqual(["a", "b", "c"]);
+  });
+  it("cleanLook: an older single-item answer is one item; a named number out of range names none; no items is none", () => {
+    expect(cleanLook(JSON.parse(desc("dress (שמלה)", ["black"])))!.items.length).toBe(1);
+    expect(cleanLook({ items: [item("coat", []), item("bag", [])], named: 5 })!.named).toBeNull();
+    expect(cleanLook({ items: [item("coat", []), item("bag", [])], named: 2 })!.named).toBe(1);
+    expect(cleanLook({ items: [item("none", [])], named: null })!.items).toEqual([]);
+    expect(itemLine(item("coat (מעיל)", ["beige (בז)"]))).toBe("coat (מעיל) (beige (בז))");
+  });
+  it("a picture with no item for sale: no compare at all", async () => {
+    const model = vi.fn(async () => ({ content: JSON.stringify({ items: [], named: null }), inputTokens: 1, outputTokens: 1 }));
+    const r = await matchProductFromImage("T1", { bytes: PNG }, {}, { model, fetchImage, db, redis: redis() });
+    expect(r.reason).toBe("no_item_in_picture");
+    expect(model).toHaveBeenCalledTimes(1);
+  });
+});
+
