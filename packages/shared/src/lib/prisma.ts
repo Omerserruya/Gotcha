@@ -45,6 +45,7 @@ const TENANT_SCOPED_MODELS = new Set<string>([
   "Message",
   "NotificationLog",
   "ProductIndex",
+  "ProductPair",
   "InstagramContent",
   "InstagramContentMatch",
   "RouterRule",

@@ -189,3 +189,23 @@ describe("the surface around it", () => {
     expect(src).toMatch(/\/\(\^\|\\\.\)complementary_products\$\//);
   });
 });
+
+describe("★ bought together (Instagram plan item 1)", () => {
+  const pair = (partnerId: string, confidence: number) => ({ productId: "1", partnerId, together: 5, anchorOrders: 10, confidence, lift: 2 });
+  it("after the merchant's links and before the inferred kinds: in stock, the most frequent first, marked with its share", async () => {
+    H.products = { "1": product(1), "2": product(2, { categories: [{ id: 9 }] }), "3": product(3, { stock_status: "outofstock" }), "4": product(4, { categories: [{ id: 9 }] }) };
+    const together = vi.fn(async () => [pair("4", 0.6), pair("3", 0.5), pair("2", 0.3)]);
+    const got: any = await wooComplementaryProducts("T", "1", 3, { together });
+    expect(got.result.map((p: any) => [p.id, p.recommendation_source, p.bought_together_share])).toEqual([[4, "bought_together", 60], [2, "bought_together", 30]]);
+    expect(got.sources).toMatchObject({ linked: 0, boughtTogether: 2 });
+  });
+  it("the merchant's own links win; no pairs, or none in stock: the inferred kinds as before", async () => {
+    H.products = { "1": product(1, { cross_sell_ids: [5] }), "5": product(5), "4": product(4) };
+    const together = vi.fn(async () => [pair("4", 0.9)]);
+    expect(((await wooComplementaryProducts("T", "1", 3, { together })) as any).result.map((p: any) => p.id)).toEqual([5]);
+    expect(together).not.toHaveBeenCalled();
+    H.products = { "1": product(1), "4": product(4, { stock_status: "outofstock" }) };
+    const none: any = await wooComplementaryProducts("T", "1", 3, { together: vi.fn(async () => [pair("4", 0.9)]) });
+    expect(none.result?.some?.((p: any) => p.recommendation_source === "bought_together") ?? false).toBe(false);
+  });
+});

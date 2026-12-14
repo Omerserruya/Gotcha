@@ -313,6 +313,8 @@ startProductIndexScheduler();
 // Product photos described once for matching a customer's picture (Instagram plan P2). VISUAL_DESCRIBE=off turns it off.
 import { startVisualDescribeScheduler } from "./services/visual-match.service";
 startVisualDescribeScheduler().catch((err) => console.error("[visual-describe] failed to start:", err?.message));
+import { startBoughtTogetherScheduler } from "./services/bought-together.service";
+startBoughtTogetherScheduler().catch((err) => console.error("[bought-together] failed to start:", err?.message));
 // Relevance labels for every conversation of every tenant unless RELEVANCE_CLASSIFY_EXCLUDE names it ("*" = none).
 import { startRelevanceWorker } from "./workers/relevance/worker";
 startRelevanceWorker();
