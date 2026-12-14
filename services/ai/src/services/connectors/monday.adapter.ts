@@ -375,6 +375,9 @@ export async function findItems(token: string, args: any, gql: typeof mondayGql 
 const MondayAdapter: ProviderAdapter = {
   slug: "monday",
   tools: () => TOOLS,
+  // A customer conversation may only ask its order status (2026-12-14): every other tool reads or writes any row
+  // of the board, so it runs only for our own code and the team (copilot, automations).
+  customerTools: ["order_status"],
 
   async refreshTokens(creds) {
     const clientId = process.env.MONDAY_CLIENT_ID;

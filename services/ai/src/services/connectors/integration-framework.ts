@@ -85,6 +85,13 @@ export interface ProviderAdapter {
   /** List the tools this adapter exposes. Static - same shape for every tenant. */
   tools(): ToolDefinition[];
   /**
+   * (Optional) The only tools a customer conversation may run (bare names, e.g. "order_status"). When set, a
+   * customer-scoped call (accessScope "customer") to any other tool of this adapter is refused before the adapter
+   * runs, and the customer's tool list leaves it out. Calls our own code or a team member makes are unaffected.
+   * Unset: no limit here (the adapter's own checks apply).
+   */
+  readonly customerTools?: readonly string[];
+  /**
    * Execute a tool call. The framework guarantees:
    *   - tenant integration is CONNECTED
    *   - credentials are decrypted + accessToken is fresh (auto-refreshed if OAuth)
@@ -872,6 +879,12 @@ export function splitToolName(toolFunctionName: string): { slug: string; toolNam
   return { slug: toolFunctionName.slice(0, dot), toolName: toolFunctionName.slice(dot + 1) };
 }
 
+/** May a customer conversation run this tool? Only the adapter's customerTools when it lists them; else yes. */
+export function customerMayRun(slug: string, toolName: string): boolean {
+  const listed = REGISTRY.get(slug)?.customerTools;
+  return !listed || listed.includes(toolName);
+}
+
 export function getAdapter(slug: string): ProviderAdapter | null {
   return REGISTRY.get(slug) ?? null;
 }
@@ -1091,6 +1104,13 @@ export async function executeAdapterTool(opts: {
   const split = splitToolName(opts.toolFunctionName);
   if (!split) return { ok: false, failure: "refused", reason: `bad_tool_name:${opts.toolFunctionName}` };
   const { slug, toolName } = split;
+
+  // ── Tools a customer conversation may run (2026-12-14) ──────────────────
+  // An adapter that lists its customer tools refuses every other one to a customer-scoped call, in code: a
+  // privacy rule in a tool's description is not a guard (Monday's find_items would read any row of the board).
+  if (opts.accessScope === "customer" && !customerMayRun(slug, toolName)) {
+    return { ok: false, failure: "refused", reason: `not_for_customers: ${slug}.${toolName} is not available in a customer conversation` };
+  }
 
   // ── Cross-customer access guard (customer channel only) ─────────────────
   let guardIdentity: import("./customer-access-guard").RequesterIdentity | null = null;
