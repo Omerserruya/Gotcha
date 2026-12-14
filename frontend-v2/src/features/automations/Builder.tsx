@@ -53,6 +53,7 @@ import {
   removeSteps,
   isLabelled,
   layout,
+  ROW_CARD_H,
   fanOf,
   linePath,
   linePoint,
@@ -73,7 +74,7 @@ const ZOOMS = [0.6, 0.75, 0.9, 1] as const;
 /** How long the canvas rests before the route checks it. */
 export const CHECK_AFTER_MS = 800;
 /** A card's height before it has been measured (one with a title and a line). */
-const CARD_H = 112;
+const CARD_H = ROW_CARD_H;
 
 /**
  * 09d - the builder (design 6): the library on the left, the canvas in the
@@ -166,7 +167,9 @@ export function Builder({
     // The steps and lines only: `cart` is read from the trigger, never saved.
     JSON.stringify({ nodes: graph.nodes, edges: graph.edges }) !==
       JSON.stringify({ nodes: automation.nodes ?? [], edges: automation.edges ?? [] });
-  const { at, width, height } = layout(graph);
+  // Each step's drawn height (card and branch chips), measured below: rows make room for it.
+  const [slotHeights, setSlotHeights] = useState<ReadonlyMap<string, number>>(new Map());
+  const { at, width, height } = layout(graph, { heightOf: (id) => slotHeights.get(id) });
   // Branches to the same next step: one line each, bowed apart (F2).
   const fan = fanOf(graph);
 
@@ -187,16 +190,25 @@ export function Builder({
         const card = slot.firstElementChild;
         return card instanceof HTMLElement ? [[slot.dataset.nodeId ?? '', card] as const] : [];
       });
+    const same = (was: ReadonlyMap<string, number>, next: ReadonlyMap<string, number>) =>
+      was.size === next.size && [...next].every(([id, h]) => was.get(id) === h);
     const measure = () => {
       const next = new Map(cards().map(([id, card]) => [id, card.offsetHeight] as const));
-      setCardHeights((was) =>
-        was.size === next.size && [...next].every(([id, h]) => was.get(id) === h) ? was : next,
+      setCardHeights((was) => (same(was, next) ? was : next));
+      // The whole step - card and its free branches' chips - for the rows (layout's heightOf).
+      const slots = new Map(
+        [...stage.querySelectorAll<HTMLElement>('[data-node-id]')].map(
+          (slot) => [slot.dataset.nodeId ?? '', slot.offsetHeight] as const,
+        ),
       );
+      setSlotHeights((was) => (same(was, slots) ? was : slots));
     };
     const frame = requestAnimationFrame(measure);
     if (typeof ResizeObserver === 'undefined') return () => cancelAnimationFrame(frame);
     const observer = new ResizeObserver(measure);
     for (const [, card] of cards()) observer.observe(card);
+    for (const slot of stage.querySelectorAll<HTMLElement>('[data-node-id]'))
+      observer.observe(slot);
     return () => {
       cancelAnimationFrame(frame);
       observer.disconnect();
