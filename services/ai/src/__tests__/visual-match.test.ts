@@ -72,6 +72,29 @@ describe("matchProductFromImage", () => {
     expect((await matchProductFromImage("T1", { bytes: PNG }, {}, { model, fetchImage, db, redis: redis() })).reason).toBe("model_failed");
   });
 
+  it("★ the same picture with other words is matched again (Backend-Team 12-14: a look, then \"and the shoes?\")", async () => {
+    const model = modelAnswering({ pick: "p1", confidence: "high" });
+    const r1 = redis();
+    await matchProductFromImage("T1", { bytes: PNG, cacheKey: "msg:m1" }, { text: "יש לכם את זה?" }, { model, fetchImage, db, redis: r1 });
+    const calls = model.mock.calls.length;
+    const same = await matchProductFromImage("T1", { bytes: PNG, cacheKey: "msg:m1" }, { text: "יש  לכם את זה? " }, { model, fetchImage, db, redis: r1 });
+    expect(same.cached).toBe(true);
+    const other = await matchProductFromImage("T1", { bytes: PNG, cacheKey: "msg:m1" }, { text: "והנעליים?" }, { model, fetchImage, db, redis: r1 });
+    expect(other.cached).toBeUndefined();
+    expect(model.mock.calls.length).toBeGreaterThan(calls);
+  });
+  it("an IG item's match made with no words still answers a DM about it, unless it is a look", async () => {
+    const model = modelAnswering({ pick: "p1", confidence: "high" });
+    const r1 = redis();
+    await matchProductFromImage("T1", { bytes: PNG, cacheKey: "ig:9" }, {}, { model, fetchImage, db, redis: r1 });
+    const dm = await matchProductFromImage("T1", { bytes: PNG, cacheKey: "ig:9" }, { text: "כמה זה עולה?" }, { model, fetchImage, db, redis: r1 });
+    expect(dm).toMatchObject({ cached: true, confidence: "high" });
+    r1.m.set("vis:match:T1:ig:8", JSON.stringify({ confidence: "medium", products: [], look: [{ item: "coat" }, { item: "bag" }] }));
+    const calls = model.mock.calls.length;
+    const named = await matchProductFromImage("T1", { bytes: PNG, cacheKey: "ig:8" }, { text: "והתיק?" }, { model, fetchImage, db, redis: r1 });
+    expect(named.cached).toBeUndefined();
+    expect(model.mock.calls.length).toBeGreaterThan(calls);
+  });
   it("the same media is answered from the cache, no model call", async () => {
     const r1 = redis();
     const model = modelAnswering({ pick: "p1", confidence: "high", alternatives: [] });
