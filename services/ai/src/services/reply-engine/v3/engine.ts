@@ -2021,6 +2021,28 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   }
   mark("model");
 
+  // The owner-rule judge on the first draft, started now, beside the checks that follow (Supervisor 12-14: the judge
+  // took ~3 s after verify on every turn, gpt-6-luna). Its verdict is used only for the very reply it judged: a reply
+  // that any later step changed is judged again, as before. Same judge, same inputs, same rules for when it runs.
+  const ruleList = contentRules(ownerRules);
+  const ruleJudge: RuleCheck | null = !skipModel && router === "main" && ruleList.length && ownerRuleCheckOn()
+    ? (d.ruleCheck ?? (d.generate === generateResponse ? judgeWith(d.generate, { tenantId: input.tenantId, model: models.main, signal: input.signal, metadata: { type: lane === "live" ? "ai_bot" : "ai_bot_replay", conversationId: input.conversationId, aiAgentId: config.id, engine: "v3", turnId: input.turnId } }) : null))
+    : null;
+  const judgeIncoming = voiceSpelling.length ? `${said}\n(The business writes ${voiceSpelling.map((p) => `"${p.heard}" as "${p.written}"`).join(", ")}.)` : said;
+  type JudgeRun = { reply: string; p: Promise<{ verdict: Awaited<ReturnType<RuleCheck>> | null; error: string | null }> };
+  const runJudge = (reply: string): JudgeRun => ({
+    reply,
+    p: ruleJudge!({ rules: ruleList, incoming: judgeIncoming, reply, locale })
+      .then((verdict) => ({ verdict, error: null }), (e: any) => ({ verdict: null, error: e?.name === "CallTimeout" || /timeout|abort/i.test(String(e?.message ?? "")) ? "late" : "error" })),
+  });
+  // Not when the owner-price check below would hold this draft: the judge is then never asked (as before).
+  const priceHoldsDraft = (o: NonNullable<typeof out>): boolean => !!heldPrice(String(o.reply), incoming, ownerPriceBans(ownerRules), (sentence: string) => (o.claims ?? []).some((c: any) => {
+    const kind = sources.get(String(c?.sourceId ?? ""))?.kind;
+    const nums = String(c?.value ?? "").match(/\d+/g) ?? [];
+    return (kind === "product" || kind === "order") && nums.length > 0 && nums.every((n) => sentence.includes(n));
+  }));
+  const earlyJudge: JudgeRun | null = ruleJudge && out?.reply && String(out.reply).split(/\s+/).filter(Boolean).length >= 3 && !priceHoldsDraft(out) ? runJudge(String(out.reply)) : null;
+
   // Look before handing over (2026-11-23, prod replay: v3 handed over with "אבדוק איזה משטח מתאים" after the customer
   // gave "רוחב 18 ס״מ ועומק 35 ס״מ"; v2's unlooked_pass rule). A hand-over for missing information with no lookup this
   // turn is not taken: the engine looks (the store on her last messages, the knowledge when none was fetched) and the
@@ -2444,17 +2466,19 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       }
     }
   }
-  const ruleList = contentRules(ownerRules);
   if (out && !skipModel && out.reply && router === "main" && ruleList.length && !(trace as any).ownerPriceHeld && ownerRuleCheckOn()
     && String(out.reply).split(/\s+/).filter(Boolean).length >= 3) {
-    const judge: RuleCheck | null = d.ruleCheck
-      ?? (d.generate === generateResponse ? judgeWith(d.generate, { tenantId: input.tenantId, model: models.main, signal: input.signal, metadata: { type: lane === "live" ? "ai_bot" : "ai_bot_replay", conversationId: input.conversationId, aiAgentId: config.id, engine: "v3", turnId: input.turnId } }) : null);
+    const judge: RuleCheck | null = ruleJudge;
     if (judge) {
       const s0 = d.now();
       let judgeError: string | null = null;
-      const judgeIncoming = voiceSpelling.length ? `${said}\n(The business writes ${voiceSpelling.map((p) => `"${p.heard}" as "${p.written}"`).join(", ")}.)` : said;
-      let verdict = await judge({ rules: ruleList, incoming: judgeIncoming, reply: out.reply, locale }).catch((e: any) => { judgeError = e?.name === "CallTimeout" || /timeout|abort/i.test(String(e?.message ?? "")) ? "late" : "error"; return null; });
-      const rec: any = { ok: !!verdict, ms: d.now() - s0 };
+      // The early run counts only when it judged exactly this reply.
+      const reuse = earlyJudge && earlyJudge.reply === String(out.reply);
+      const run = reuse ? earlyJudge! : runJudge(String(out.reply));
+      const got = await run.p;
+      let verdict = got.verdict;
+      judgeError = got.error;
+      const rec: any = { ok: !!verdict, ms: d.now() - s0, early: !!reuse };
       // A judge that failed or was late let the reply go as it was: counted, so the summary shows how often.
       if (!verdict) { rec.why = judgeError ?? "no_verdict"; (trace as any).checksFailed = [...((trace as any).checksFailed ?? []), `owner_rule_check:${rec.why}`]; }
       (trace as any).ownerRuleCheck = rec;
