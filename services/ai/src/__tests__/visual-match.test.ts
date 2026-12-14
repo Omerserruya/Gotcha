@@ -82,6 +82,29 @@ describe("matchProductFromImage", () => {
     expect(later.products.map((p) => p.productId)).toEqual(first.products.map((p) => p.productId));
     expect(model.mock.calls.length).toBe(calls);
   });
+  it("★ an outfit where only the main item matched: kept under its words only, so \"and the trousers?\" is matched again (c5 live 12-14)", async () => {
+    const r1 = redis();
+    const item = (type: string) => ({ type, colours: [], cut: "", material: "", details: [], textOnItem: "" });
+    const titles = Object.fromEntries(products.map((p) => [p.productId, p.title]));
+    const model = vi.fn(async ({ messages }: any) => {
+      const content = messages[0].content;
+      if (!content.some((p: any) => typeof p.text === "string" && p.text.startsWith("Image C1"))) return { content: JSON.stringify({ items: [item("dress"), item("sneakers")], named: null }), inputTokens: 1, outputTokens: 1 };
+      if (!String(content[0].text).includes("this one: dress")) return { content: JSON.stringify({ pick: null, confidence: "none" }), inputTokens: 1, outputTokens: 1 };
+      const hit = content.find((p: any) => typeof p.text === "string" && p.text.startsWith("Image C") && p.text.includes(titles.p1));
+      return { content: JSON.stringify({ pick: hit.text.match(/^Image (C\d+):/)[1], confidence: "medium", alternatives: [] }), inputTokens: 1, outputTokens: 1 };
+    });
+    const first = await matchProductFromImage("T1", { bytes: PNG, cacheKey: "msg:m4" }, { text: "יש לכם את זה?" }, { model, fetchImage, db, redis: r1 });
+    expect(first.look).toBeUndefined();
+    expect(first.items).toBe(2);
+    expect(r1.m.has("vis:match:T1:msg:m4")).toBe(false);
+    const calls = model.mock.calls.length;
+    const later = await matchProductFromImage("T1", { bytes: PNG, cacheKey: "msg:m4" }, { text: "והנעליים?" }, { model, fetchImage, db, redis: r1 });
+    expect(later.cached).toBeUndefined();
+    expect(model.mock.calls.length).toBeGreaterThan(calls);
+    // An older no-words result of a picture of several items never answers other words either.
+    r1.m.set("vis:match:T1:ig:7", JSON.stringify({ confidence: "high", products: [], items: 3 }));
+    expect((await matchProductFromImage("T1", { bytes: PNG, cacheKey: "ig:7" }, { text: "והתיק?" }, { model, fetchImage, db, redis: r1 })).cached).toBeUndefined();
+  });
   it("a look is kept under its words only, never the picture's own key", async () => {
     const r1 = redis();
     const item = (type: string) => ({ type, colours: [], cut: "", material: "", details: [], textOnItem: "" });
@@ -527,6 +550,22 @@ describe("matchContent (on demand, F2.1)", () => {
     expect(arg.where.tenantId).toBe("T1");
     expect(arg.create).toMatchObject({ tenantId: "T1", contentId: "c1", productRef: "p1", status: "proposed", confidence: "high" });
     expect(arg.update).toEqual({});
+  });
+  it("an outfit post: one proposal per item, each with its own item's certainty", async () => {
+    const { matchContent } = await import("../services/visual-match.service");
+    const d = contentDb({ id: "c2", mediaId: "m2", mediaType: "image", mediaUrl: "/api/uploads/o.jpg", caption: null, _count: { matches: 0 } });
+    const item = (type: string) => ({ type, colours: [], cut: "", material: "", details: [], textOnItem: "" });
+    const titles = Object.fromEntries(products.map((p) => [p.productId, p.title]));
+    const model = vi.fn(async ({ messages }: any) => {
+      const content = messages[0].content;
+      if (!content.some((p: any) => typeof p.text === "string" && p.text.startsWith("Image C1"))) return { content: JSON.stringify({ items: [item("dress"), item("sneakers")], named: null }), inputTokens: 1, outputTokens: 1 };
+      const dress = String(content[0].text).includes("this one: dress");
+      const hit = content.find((p: any) => typeof p.text === "string" && p.text.startsWith("Image C") && p.text.includes(titles[dress ? "p1" : "p3"]));
+      return { content: JSON.stringify({ pick: hit.text.match(/^Image (C\d+):/)[1], confidence: dress ? "medium" : "high", alternatives: [] }), inputTokens: 1, outputTokens: 1 };
+    });
+    const r = await matchContent("T1", "c2", { db: d, model, fetchImage, redis: redis() });
+    expect(r).toMatchObject({ status: "matched", proposals: 2 });
+    expect(d.instagramContentMatch.upsert.mock.calls.map((c: any) => [c[0].create.productRef, c[0].create.confidence])).toEqual([["p3", "high"], ["p1", "medium"]]);
   });
   it("an item already matched, or with no picture, costs no model call", async () => {
     const { matchContent } = await import("../services/visual-match.service");

@@ -204,6 +204,8 @@ function productNote(o: VisualOutcome | null): string | null {
     "## The customer's picture (look-alike matches in the store's catalogue)",
     `The picture shows one of these store products, which look alike: ${o.products.map((p) => `"${clean(p.title)}" (product id ${clean(p.productId)})`).join("; ")}.`,
     "Offer all of them to the customer as options, each by its name (their cards are shown with the reply), and let the customer say which one it is. Do not single one out as the item in the picture. Never say an option is in stock until the customer has chosen it, and never say the item is not sold here.",
+    // c5 live 12-14: "יש כמה אפשרויות דומות בקטלוג".
+    "Say nothing about the catalogue, a search or a match result: just name the options.",
   ].join("\n");
 }
 
@@ -220,5 +222,6 @@ function lookNote(look: LookPart[]): string {
     "The picture shows several items, and the customer did not say which one they mean. These store products are in it:",
     ...look.map(line),
     "Offer each of them by its name (their cards are shown with the reply); an item marked possibly is offered as a possible match, not as certain. Price and stock come only from the store's live data. Say nothing about whether other items in the picture are sold here.",
+    "Say nothing about the catalogue, a search or a match result.",
   ].join("\n");
 }
