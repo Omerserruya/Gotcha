@@ -110,3 +110,56 @@ describe("storeIgContext (B1.2): the story or post a DM refers to, saved before 
     expect(await storeIgContext(null, at, deps())).toBeNull();
   });
 });
+
+describe("storeIgContext with its owner (B1.5, on demand): recorded once per media id, matched in services/ai", () => {
+  const at = new Date("2026-12-14T10:00:00Z");
+  const owner = { tenantId: "T1", channelAccountId: "A1" };
+  function contentDb() {
+    const rows: any[] = [];
+    return {
+      rows,
+      instagramContent: {
+        findFirst: vi.fn(async (a: any) => rows.find((r) => r.tenantId === a.where.tenantId && r.mediaId === a.where.mediaId) ?? null),
+        create: vi.fn(async (a: any) => { const r = { id: `c${rows.length + 1}`, ...a.data }; rows.push(r); return { id: r.id }; }),
+        update: vi.fn(async (a: any) => { Object.assign(rows.find((r) => r.id === a.where.id), a.data); }),
+      },
+    };
+  }
+  const okFetch = () => vi.fn(async () => ({ ok: true }) as any);
+
+  it("★ the first DM about a story saves it, records it and asks for the match; the second reuses the file, no download", async () => {
+    const db = contentDb();
+    const f = okFetch();
+    const d1 = deps();
+    const first = await storeIgContext({ kind: "story_reply", mediaId: "st1", url: "https://lookaside.fbsbx.com/a" }, at, { ...d1, content: { db, fetch: f } }, owner);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(db.rows[0]).toMatchObject({ tenantId: "T1", channelAccountId: "A1", mediaId: "st1", kind: "story", mediaType: "image", mediaUrl: first!.mediaUrl });
+    expect(f).toHaveBeenCalledTimes(1);
+    expect(JSON.parse((f.mock.calls[0] as any)[1].body)).toEqual({ tenantId: "T1", contentId: "c1" });
+    // Next day: Meta's link is dead; the saved file answers.
+    const d2 = deps({ getThrows: new Error("404") });
+    const second = await storeIgContext({ kind: "story_reply", mediaId: "st1", url: "https://lookaside.fbsbx.com/a" }, at, { ...d2, content: { db, fetch: f } }, owner);
+    expect(second).toMatchObject({ mediaUrl: first!.mediaUrl, mediaType: "image" });
+    expect(second!.expired).toBeUndefined();
+    expect(d2.gets).toEqual([]);
+    expect(f).toHaveBeenCalledTimes(1);
+  });
+
+  it("an expired link is recorded with why, and no match is asked for", async () => {
+    const db = contentDb();
+    const f = okFetch();
+    const r = await storeIgContext({ kind: "post_share", mediaId: "p1", url: "https://lookaside.fbsbx.com/x", caption: "new drop" }, at, { ...deps({ mime: null, size: null, getThrows: new Error("404") }), content: { db, fetch: f } }, owner);
+    expect(r).toMatchObject({ expired: true });
+    expect(db.rows[0]).toMatchObject({ kind: "post", mediaUrl: null, downloadError: "download_failed", caption: "new drop" });
+    expect(f).not.toHaveBeenCalled();
+  });
+
+  it("a mention is the customer's own story; a failing match request never breaks the DM", async () => {
+    const db = contentDb();
+    const f = vi.fn(async () => { throw new Error("ai down"); });
+    const r = await storeIgContext({ kind: "story_mention", mediaId: "m1", url: "https://lookaside.fbsbx.com/m" }, at, { ...deps(), content: { db, fetch: f as any } }, owner);
+    await new Promise((res) => setTimeout(res, 0));
+    expect(r!.mediaUrl).toBeTruthy();
+    expect(db.rows[0].kind).toBe("mention");
+  });
+});

@@ -23,6 +23,7 @@ const FB_API_URL = metaGraphBaseUrl(process.env.FACEBOOK_API_URL);
 const IG_API_URL = process.env.INSTAGRAM_API_URL || "https://graph.instagram.com";
 const WA_API_URL = metaGraphBaseUrl(process.env.WHATSAPP_API_URL);
 import { avatarNeedsWork, isMetaCdnUrl, isStoredAvatar, metaLinkExpired, recentlyChecked, resolveStoredAvatar } from "../services/customer-avatar";
+import { savedContent, recordContent, requestContentMatch, type ContentDeps } from "../services/instagram-content.service";
 const UPLOADS_DIR = process.env.UPLOADS_DIR || path.resolve(process.cwd(), "uploads");
 const UPLOADS_BASE_URL = process.env.UPLOADS_BASE_URL || "/api/uploads";
 
@@ -368,7 +369,8 @@ export interface StoredIgContext {
 export async function storeIgContext(
   ref: unknown,
   at: Date,
-  deps: Parameters<typeof downloadMetaMedia>[3] = {},
+  deps: Parameters<typeof downloadMetaMedia>[3] & { content?: ContentDeps } = {},
+  owner?: { tenantId: string; channelAccountId: string | null },
 ): Promise<StoredIgContext | null> {
   const r = ref && typeof ref === "object" ? (ref as Record<string, unknown>) : null;
   const kinds = ["story_reply", "story_mention", "post_share", "reel_share"] as const;
@@ -377,17 +379,35 @@ export async function storeIgContext(
   const out: StoredIgContext = { kind };
   if (typeof r.mediaId === "string" && r.mediaId) out.mediaId = r.mediaId.slice(0, 64);
   if (typeof r.caption === "string" && r.caption) out.caption = r.caption.slice(0, 300);
+  // Saved already by an earlier DM about the same item (B1.5, on demand): its file, no download, even once Meta's link
+  // has expired.
+  const earlier = owner && out.mediaId ? await savedContent(owner.tenantId, out.mediaId, deps.content) : null;
+  if (earlier) {
+    out.mediaUrl = earlier.mediaUrl;
+    if (earlier.mediaType === "image" || earlier.mediaType === "video") out.mediaType = earlier.mediaType;
+    else out.mediaType = /\.(mp4|mov|webm|3gp)$/i.test(earlier.mediaUrl) ? "video" : "image";
+    out.caption ??= earlier.caption ?? undefined;
+    return out;
+  }
   const url = typeof r.url === "string" ? r.url : "";
-  if (!url) return out;
-  const saved = await downloadMetaMedia(url, "video", { at }, deps).catch(() => null);
-  const mime = String(saved?.media?.mimeType ?? "");
-  if (mime.startsWith("video/")) out.mediaType = "video";
-  else if (mime.startsWith("image/")) out.mediaType = "image";
-  if (saved?.ok) {
-    out.mediaUrl = saved.localUrl;
-    out.mediaType ??= /\.(mp4|mov|webm|3gp)$/i.test(saved.localUrl) ? "video" : "image";
-  } else if (saved && saved.reason === "download_failed") {
-    out.expired = true;
+  let downloadError: string | null = url ? null : "no_url";
+  if (url) {
+    const saved = await downloadMetaMedia(url, "video", { at }, deps).catch(() => null);
+    const mime = String(saved?.media?.mimeType ?? "");
+    if (mime.startsWith("video/")) out.mediaType = "video";
+    else if (mime.startsWith("image/")) out.mediaType = "image";
+    if (saved?.ok) {
+      out.mediaUrl = saved.localUrl;
+      out.mediaType ??= /\.(mp4|mov|webm|3gp)$/i.test(saved.localUrl) ? "video" : "image";
+    } else {
+      downloadError = saved?.reason ?? "download_failed";
+      if (saved?.reason === "download_failed") out.expired = true;
+    }
+  }
+  // Recorded for the next customer and for the owner's page; matched to products in services/ai, in the background.
+  if (owner && out.mediaId) {
+    const contentId = await recordContent(owner, { kind, mediaId: out.mediaId, mediaType: out.mediaType, mediaUrl: out.mediaUrl, caption: out.caption, downloadError }, at, deps.content);
+    if (contentId && out.mediaUrl) void requestContentMatch(owner.tenantId, contentId, deps.content);
   }
   return out;
 }
@@ -815,7 +835,7 @@ async function processIncomingMessage(job: Job<IncomingMessageJob>): Promise<voi
   // What an Instagram DM refers to (B1.2): its media saved now; an image becomes the row's media too, so the AI's
   // turn sees the story or post the customer is talking about (reply-engine v3 images).
   const igContext = channel === "INSTAGRAM" && (producerMetadata as any)?.igContext
-    ? await storeIgContext((producerMetadata as any).igContext, new Date(normalizedMessage.timestamp ?? Date.now()))
+    ? await storeIgContext((producerMetadata as any).igContext, new Date(normalizedMessage.timestamp ?? Date.now()), {}, { tenantId, channelAccountId: channelAccountId ?? null })
     : null;
   if (igContext?.mediaUrl && igContext.mediaType === "image" && !resolvedMediaUrl) resolvedMediaUrl = igContext.mediaUrl;
 
