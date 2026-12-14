@@ -62,16 +62,12 @@ export async function withMeaning(tenantId: string, rows: any[], cands: Candidat
     extra.push({ productId: p.productId, storeKey: p.storeKey, title: p.title, imageUrl: p.imageUrl, permalink: p.permalink ?? null, score: 0 });
   }
   if (!extra.length) return cands;
-  // The places come from the weakest candidates that are not another colour of a shortlisted model.
-  const keep = [...cands];
-  let free = keep.length + extra.length - max;
-  for (let i = keep.length - 1; i >= 0 && free > 0; i--) {
-    const c = keep[i];
-    if (c.family && keep.some((x, j) => j !== i && x.family === c.family)) continue;
-    keep.splice(i, 1); free--;
-  }
-  // Every candidate a colour of one model: the weakest go anyway.
-  if (free > 0) keep.splice(keep.length - free, free);
+  // The places come from the lowest-scored candidates; on a tie another colour of a shortlisted model stays (a lone product that
+  // ties the top score is never the one given up: gal-1497 lost its place to the siblings of weaker models, 12-14).
+  const sibling = (i: number) => !!cands[i].family && cands.some((x, j) => j !== i && x.family === cands[i].family);
+  const free = Math.max(0, cands.length + extra.length - max);
+  const drop = new Set(cands.map((_, i) => i).sort((a, b) => cands[a].score - cands[b].score || Number(sibling(a)) - Number(sibling(b)) || b - a).slice(0, free));
+  const keep = cands.filter((_, i) => !drop.has(i));
   return [...keep, ...extra];
 }
 
@@ -518,6 +514,19 @@ export function rankCandidates(rows: Array<{ productId: string; storeKey: string
       const s = scored.find((x) => x.productId === id);
       if (s?.imageUrl) { out.push(s); have.add(id); }
     }
+  }
+  // Siblings never push out a product that is in the top by its own score: it takes the place of the lowest-scored
+  // entry that is not (12-14, gal-1497: a lone top-scoring sweater behind four colours of two weaker models).
+  const top = ranked.slice(0, max);
+  const topIds = new Set(top.map((c) => c.productId));
+  for (const c of top) {
+    if (have.has(c.productId)) continue;
+    let worst = -1;
+    out.forEach((x, i) => { if (!topIds.has(x.productId) && (worst < 0 || x.score <= out[worst].score)) worst = i; });
+    if (worst < 0) break;
+    have.delete(out[worst].productId);
+    out.splice(worst, 1);
+    out.push(c); have.add(c.productId);
   }
   return out;
 }
