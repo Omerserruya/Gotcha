@@ -137,13 +137,36 @@ describe("runDescribeTick", () => {
     const rowsFor = vi.fn(async () => []);
     const db = { productIndex: { groupBy: async () => [{ tenantId: "T1" }, { tenantId: "T2" }], findMany: rowsFor }, channelAccount: { findMany } };
     const precomputeLines = vi.fn(async () => ({ candidates: 3, made: 3, capped: false }));
-    await runDescribeTick({ db, redis: { get: async () => null, set: async () => "OK" }, precomputeLines });
+    await runDescribeTick({ db, redis: { get: async () => null, set: async () => "OK" }, precomputeLines, cardsEnabled: () => true });
     expect((findMany.mock.calls[0] as any)[0].where).toMatchObject({ tenantId: { in: ["T1", "T2"] }, channel: { in: ["INSTAGRAM", "MESSENGER", "WHATSAPP"] }, connectionStatus: "CONNECTED" });
     expect(rowsFor).toHaveBeenCalledTimes(1);
     expect((rowsFor.mock.calls[0] as any)[0].where.tenantId).toBe("T1");
     // Then the cards' button lines, only where channel cards can show (Instagram, Messenger), under the daily cap.
     expect((findMany.mock.calls[1] as any)[0].where).toMatchObject({ channel: { in: ["INSTAGRAM", "MESSENGER"] }, connectionStatus: "CONNECTED" });
     expect(precomputeLines).toHaveBeenCalledWith("T1", 500);
+  });
+});
+
+describe("★ opt-in per tenant (Supervisor 12-14: messaging cards are opt-in)", () => {
+  it("a tenant with cards off gets no description and no button lines; one with cards on gets both", async () => {
+    const { runDescribeTick } = await import("../services/visual-match.service");
+    const rowsFor = vi.fn(async () => []);
+    const db = { productIndex: { groupBy: async () => [{ tenantId: "ON" }, { tenantId: "OFF" }], findMany: rowsFor }, channelAccount: { findMany: vi.fn(async () => [{ tenantId: "ON" }, { tenantId: "OFF" }]) } };
+    const precomputeLines = vi.fn(async () => ({ candidates: 0, made: 0, capped: false }));
+    await runDescribeTick({ db, redis: { get: async () => null, set: async () => "OK" }, precomputeLines, cardsEnabled: (t) => t === "ON" });
+    expect(rowsFor.mock.calls.map((c: any) => c[0].where.tenantId)).toEqual(["ON"]);
+    expect(precomputeLines.mock.calls.map((c: any) => c[0])).toEqual(["ON"]);
+  });
+  it("by default (MESSAGING_CARDS unset) nobody gets a vision call", async () => {
+    const { runDescribeTick } = await import("../services/visual-match.service");
+    const rowsFor = vi.fn(async () => []);
+    const db = { productIndex: { groupBy: async () => [{ tenantId: "T1" }], findMany: rowsFor }, channelAccount: { findMany: vi.fn(async () => [{ tenantId: "T1" }]) } };
+    const precomputeLines = vi.fn(async () => ({ candidates: 0, made: 0, capped: false }));
+    const env = process.env.MESSAGING_CARDS;
+    delete process.env.MESSAGING_CARDS;
+    try { await runDescribeTick({ db, redis: { get: async () => null, set: async () => "OK" }, precomputeLines }); } finally { if (env !== undefined) process.env.MESSAGING_CARDS = env; }
+    expect(rowsFor).not.toHaveBeenCalled();
+    expect(precomputeLines).not.toHaveBeenCalled();
   });
 });
 

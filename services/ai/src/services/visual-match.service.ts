@@ -20,6 +20,7 @@
  * call goes through generateResponse, so it is logged like every AI call. Never throws: a failure is "none" with its
  * reason.
  */
+import { messagingCardsEnabled } from "./messaging-cards-turn.service";
 import crypto from "crypto";
 import { prisma } from "@chatcenter/shared";
 import { precomputeCardLines, CARD_LINE_CHANNELS } from "./card-button-line.service";
@@ -66,6 +67,8 @@ export interface VisualDeps {
   db?: any;
   redis?: any;
   now?: () => number;
+  /** Whether a tenant has messaging cards on (messaging-cards-turn.service); a seam for tests. */
+  cardsEnabled?: (tenantId: string) => boolean;
   /** A video's analysis (video-analysis.service, P3); a seam for tests. */
   analyzeVideo?: (tenantId: string, video: { url?: string; cacheKey?: string }, context: { caption?: string | null }) => Promise<{ status: string; match?: MatchResult | null }>;
   /** The hourly job's card lines (card-button-line.service); a seam for tests. */
@@ -395,7 +398,10 @@ export async function runDescribeTick(deps: VisualDeps = {}): Promise<void> {
     select: { tenantId: true },
     distinct: ["tenantId"],
   });
+  // Opt-in (Supervisor 12-14): only tenants with messaging cards on get vision calls; an off tenant gets none.
+  const cardsOn = deps.cardsEnabled ?? ((t: string) => messagingCardsEnabled(t));
   for (const { tenantId } of withPhotos) {
+    if (!cardsOn(tenantId)) continue;
     const r = await describeCatalog(tenantId, deps).catch((err: any) => { console.warn(`[visual-describe] tenant=${tenantId} failed: ${err?.message ?? err}`); return null; });
     if (r && (r.described || r.failed || r.capped)) {
       console.log(`[visual-describe] tenant=${tenantId} described=${r.described} failed=${r.failed}${r.capped ? " capped" : ""} tokens_in=${r.usage.inputTokens} tokens_out=${r.usage.outputTokens}`);
@@ -408,6 +414,7 @@ export async function runDescribeTick(deps: VisualDeps = {}): Promise<void> {
     distinct: ["tenantId"],
   });
   for (const { tenantId } of cardTenants) {
+    if (!cardsOn(tenantId)) continue;
     const r = await (deps.precomputeLines ?? precomputeCardLines)(tenantId, describeDailyCap()).catch((err: any) => { console.warn(`[card-lines] tenant=${tenantId} failed: ${err?.message ?? err}`); return null; });
     if (r && (r.made || r.capped)) console.log(`[card-lines] tenant=${tenantId} made=${r.made} of=${r.candidates}${r.capped ? " capped" : ""}`);
   }
