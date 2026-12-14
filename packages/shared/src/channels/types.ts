@@ -83,6 +83,17 @@ export function sharedLocationContent(
   };
 }
 
+/** What an Instagram DM refers to, as the adapter reads it (MessageContent.igContext). */
+export interface IgContextRef {
+  kind: "story_reply" | "story_mention" | "post_share" | "reel_share";
+  /** Meta's id of the story, post or reel, when the payload gives one. */
+  mediaId?: string;
+  /** Meta's CDN link to its media; expires. */
+  url?: string;
+  /** Its caption or title, when the payload gives one. */
+  caption?: string;
+}
+
 export interface MessageContent {
   type: "text" | "image" | "sticker" | "document" | "audio" | "video" | "interactive" | "location" | "contact";
   text?: string;
@@ -141,6 +152,12 @@ export interface MessageContent {
    * (Meta's CDN link, which stops working when the story expires, about 24 h).
    */
   storyMention?: { url: string | null };
+  /**
+   * What an Instagram DM refers to (2026-12-14, Instagram plan B1.1): a reply to the brand's story, a mention in the
+   * customer's story, a shared post or reel. `url` is Meta's CDN link (a story's lives about 24 h); the incoming worker
+   * downloads it and stores `metadata.igContext` with our own `mediaUrl` instead.
+   */
+  igContext?: IgContextRef;
   /**
    * A location the customer shared (2026-10-09). Kept structured so the inbox
    * can show a map link and the AI reads where it is, not "[Location]".

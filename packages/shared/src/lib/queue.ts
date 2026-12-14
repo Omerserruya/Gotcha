@@ -121,6 +121,12 @@ export interface IncomingMessageJob {
      * more than nothing.
      */
     replyToExternalId?: string;
+    /**
+     * The other rows the provider sent as ONE message (an Instagram or Messenger DM with several attachments,
+     * channels/meta-attachments.ts), on the first row's job only: "<mid>#2", "<mid>#3"... The first job marks them all
+     * in flight, so a turn that starts on the first row waits for the rest (one reply, never one per photo).
+     */
+    partIds?: string[];
     /** A reaction or a revoke naming an earlier message (channels/types MessageEvent): applied to it, not stored as a row. */
     messageEvent?: { kind: "reaction"; targetExternalId: string; emoji: string } | { kind: "revoke"; targetExternalId: string };
     /**

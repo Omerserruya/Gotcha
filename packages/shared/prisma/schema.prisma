@@ -166,6 +166,8 @@ model Tenant {
   communicationChannels   CommunicationChannel[]
   agentPresences          AgentPresence[]
   voiceAppDevices         VoiceAppDevice[]
+  instagramContent        InstagramContent[]
+  instagramContentMatches InstagramContentMatch[]
   userNotificationPrefs   UserNotificationPreference[]
   pushDevices             PushDevice[]
   insightDismissals       InsightDismissal[]
@@ -364,6 +366,7 @@ model ChannelAccount {
   templates                MessageTemplate[]
   shopifyChatInstallations ShopifyChatInstallation[]
   whatsappNumber           WhatsAppNumber?
+  instagramContent         InstagramContent[]
 
   @@unique([channel, externalId])
   @@index([tenantId])
@@ -8642,6 +8645,15 @@ model ProductIndex {
   imageUrl      String?   @map("image_url")
   permalink     String?
   variants      Json?
+  /// What the product's main photo shows (2026-12-14, Instagram plan P2), described once by the vision model in
+  /// services/ai: { type, colours[], cut, material, details[], textOnItem }. Re-described only when the image changes.
+  visualDesc      Json?     @map("visual_desc")
+  /// The same fields as plain words (Hebrew and English), for matching a customer's photo to candidates.
+  visualText      String?   @map("visual_text")
+  /// Which image was described (its URL and size), so an unchanged image is never described again.
+  visualImageHash String?   @map("visual_image_hash")
+  visualModel     String?   @map("visual_model")
+  visualAt        DateTime? @map("visual_at")
   copyHash      String?   @map("copy_hash")
   /// The last time a sync or a webhook confirmed this row.
   refreshedAt   DateTime? @map("refreshed_at")
@@ -8698,4 +8710,67 @@ model CannedReply {
   @@unique([tenantId, titleKey])
   @@index([tenantId])
   @@map("canned_replies")
+}
+
+/// The brand's own Instagram stories, posts and reels (2026-12-14, Instagram plan B1.5), read by a periodic job in
+/// services/ai: what a DM's "this one?" refers to, and what products the business confirms for each (P2). Only our
+/// own uploads links are kept, plus the permalink; never Meta's CDN link (it expires). One row per media per tenant.
+model InstagramContent {
+  id               String    @id @default(cuid())
+  tenantId         String    @map("tenant_id")
+  channelAccountId String    @map("channel_account_id")
+  mediaId          String    @map("media_id")
+  /// "story" | "post" | "reel"
+  kind             String
+  /// "image" | "video" | "carousel"
+  mediaType        String    @map("media_type")
+  /// Our uploads link; null when the download failed (downloadError says why).
+  mediaUrl         String?   @map("media_url")
+  thumbnailUrl     String?   @map("thumbnail_url")
+  downloadError    String?   @map("download_error")
+  permalink        String?
+  caption          String?
+  publishedAt      DateTime? @map("published_at")
+  /// A story's end of life (published + 24 h); null for posts and reels.
+  expiresAt        DateTime? @map("expires_at")
+  fetchedAt        DateTime  @default(now()) @map("fetched_at")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+
+  tenant         Tenant                  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  channelAccount ChannelAccount          @relation(fields: [channelAccountId], references: [id], onDelete: Cascade)
+  matches        InstagramContentMatch[]
+
+  @@unique([tenantId, mediaId])
+  @@index([tenantId, kind, publishedAt])
+  @@index([channelAccountId])
+  @@map("instagram_content")
+}
+
+/// A store product matched to one InstagramContent (P2): proposed by the vision match, confirmed or rejected by the
+/// business. A tenant can have several store connections, so a product is (source, ref).
+model InstagramContentMatch {
+  id               String    @id @default(cuid())
+  tenantId         String    @map("tenant_id")
+  contentId        String    @map("content_id")
+  /// "shopify" | "woocommerce" | ...
+  productSource    String    @map("product_source")
+  productRef       String    @map("product_ref")
+  title            String?
+  imageUrl         String?   @map("image_url")
+  /// "high" | "medium"
+  confidence       String
+  /// "proposed" | "confirmed" | "rejected"
+  status           String    @default("proposed")
+  decidedByUserId  String?   @map("decided_by_user_id")
+  decidedAt        DateTime? @map("decided_at")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+
+  tenant  Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  content InstagramContent @relation(fields: [contentId], references: [id], onDelete: Cascade)
+
+  @@unique([contentId, productSource, productRef])
+  @@index([tenantId, status])
+  @@map("instagram_content_matches")
 }

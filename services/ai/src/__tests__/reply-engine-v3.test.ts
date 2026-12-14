@@ -40,7 +40,7 @@ vi.mock("../services/reply-engine/skills", async (orig) => ({ ...((await orig())
 vi.mock("../services/connectors/integration-framework", () => ({ executeAdapterTool: vi.fn(), registerAdapter: vi.fn() }));
 
 import { personDecides } from "../services/reply-engine/v3/owner-rule-check";
-import { runV3Turn, STORE_DECIDES, withoutCardTalk, isFragment, withoutNotKnown, passesOn, wrongScript, withoutStrayLetter, ownerRuleNotMet, variantAnswered, selfPromise, repeatsPrevious, resolvableHandoff, resolveInstruction, commitsOnClaim, maskPhones, bindingMissingFact, styleOnlyFailure, maskPersonal, allowedHandoffReason, standaloneQuery, factHandoff, V3_FOLLOW_UP_MS, SHIPPING_ASK, SHIPPING_NOTE, repeatsRecent, SHARED_MEDIA_NOTE, shippingFollowUp, asksAgain, namedAcrossScripts } from "../services/reply-engine/v3/engine";
+import { runV3Turn, STORE_DECIDES, withoutCardTalk, isFragment, withoutNotKnown, passesOn, wrongScript, withoutStrayLetter, ownerRuleNotMet, variantAnswered, selfPromise, repeatsPrevious, resolvableHandoff, resolveInstruction, commitsOnClaim, maskPhones, bindingMissingFact, styleOnlyFailure, maskPersonal, allowedHandoffReason, standaloneQuery, factHandoff, V3_FOLLOW_UP_MS, SHIPPING_ASK, SHIPPING_NOTE, repeatsRecent, SHARED_MEDIA_NOTE, IG_CONTEXT_NOTES, shippingFollowUp, asksAgain, namedAcrossScripts } from "../services/reply-engine/v3/engine";
 import { v3Enabled } from "../services/reply-engine/v3/flags";
 import { keywordCues, taskType, smallTalk, CUE_PHRASES, embeddingCues, resetCueCache } from "../services/reply-engine/v3/cues";
 import { verifyTurn, sizesAreTheCustomers } from "../services/reply-engine/v3/verify";
@@ -3074,6 +3074,39 @@ describe("★ a shared reel: what can be read is read, and it is asked about onc
     const other = deps([respond({ reply: "בשמחה." })]);
     await runV3Turn(say("מה שעות הפעילות?"), other);
     expect(ctxOf(other)).not.toContain(SHARED_MEDIA_NOTE.slice(0, 30));
+  });
+});
+
+describe("★ Instagram context: the story or post she means is seen, and said only when it is (2026-12-14, B1.4)", () => {
+  const ctxOf = (d: any) => JSON.stringify((d.generate.mock.calls[0] as any[])[0].messages);
+  const IMG = "/api/uploads/0f8fad5b-d9cb-469f-a165-70867728950e.jpg";
+  const part = { type: "image_url", image_url: { url: "data:image/png;base64,AAAA", detail: "auto" } };
+  it("★ a reply to the brand's story with its picture attached: the story note, not \"you cannot see it\"", async () => {
+    H.stores = [];
+    const d = deps([respond({ reply: "כן, השמלה מהסטורי קיימת גם בשחור.", claims: [] })], { knowledge: vi.fn(async () => ""), businessLanguage: async () => "he", images: vi.fn(async () => ({ parts: [part], attached: ["s1"], failed: [] })) as any });
+    H.history = [{ id: "s1", direction: "INBOUND", body: "יש את זה בשחור?", messageType: "text", mediaUrl: IMG, metadata: { igContext: { kind: "story_reply", mediaType: "image", mediaUrl: IMG } }, createdAt: new Date() }];
+    await runV3Turn({ ...IN, incomingMessage: "יש את זה בשחור?" }, d);
+    expect(ctxOf(d)).toContain("is a reply to one of the business's Instagram stories");
+    expect(ctxOf(d)).not.toContain("You cannot watch it");
+  });
+  it("★ a shared post whose picture did not attach keeps the shared-media note and claims no picture", async () => {
+    H.stores = [];
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const d = deps([respond({ reply: "מה תרצי לדעת על הפוסט?", claims: [] })], { knowledge: vi.fn(async () => ""), businessLanguage: async () => "he", images: vi.fn(async () => ({ parts: [], attached: [], failed: [{ id: "p1", reason: "status" }] })) as any });
+    H.history = [{ id: "p1", direction: "INBOUND", body: "[Shared post]", messageType: "text", mediaUrl: IMG, metadata: { igContext: { kind: "post_share", mediaType: "image", mediaUrl: IMG } }, createdAt: new Date() }];
+    await runV3Turn({ ...IN, incomingMessage: "[Shared post]" }, d);
+    expect(ctxOf(d)).toContain("You cannot watch it");
+    for (const note of Object.values(IG_CONTEXT_NOTES)) expect(ctxOf(d)).not.toContain(note.split("\n")[1].slice(0, 40));
+    warn.mockRestore();
+  });
+  it("a story reply whose image failed: no note claiming a picture", async () => {
+    H.stores = [];
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const d = deps([respond({ reply: "לאיזה פריט את מתכוונת?", claims: [] })], { knowledge: vi.fn(async () => ""), businessLanguage: async () => "he", images: vi.fn(async () => ({ parts: [], attached: [], failed: [{ id: "s1", reason: "status" }] })) as any });
+    H.history = [{ id: "s1", direction: "INBOUND", body: "כמה זה?", messageType: "text", mediaUrl: IMG, metadata: { igContext: { kind: "story_reply", mediaType: "image", mediaUrl: IMG } }, createdAt: new Date() }];
+    await runV3Turn({ ...IN, incomingMessage: "כמה זה?" }, d);
+    expect(ctxOf(d)).not.toContain(IG_CONTEXT_NOTES.story_reply.split("\n")[1].slice(0, 40));
+    warn.mockRestore();
   });
 });
 
