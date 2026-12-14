@@ -257,7 +257,13 @@ const COLOUR_WORDS = new Set(words(
 export function ownColourWords(row: { visualDesc?: any; docText?: string | null }): string[] {
   const out: string[] = [];
   if (Array.isArray(row.visualDesc?.colours)) out.push(...words(row.visualDesc.colours.join(" ")));
-  for (const m of String(row.docText ?? "").matchAll(/(?:colou?r|צבע)\s*:\s*([^;|\n]+)/gi)) out.push(...words(m[1]));
+  out.push(...attributeColourWords(row.docText));
+  return out;
+}
+/** The colour a store names in a variant attribute (Woo pa_color "Color: ...", Shopify option "Color: ...", "צבע: ..."). */
+export function attributeColourWords(docText: string | null | undefined): string[] {
+  const out: string[] = [];
+  for (const m of String(docText ?? "").matchAll(/(?:colou?rs?|צבע(?:ים)?|גוונים|גוון)\s*:\s*([^;|\n]+)/gi)) out.push(...words(m[1]));
   return out;
 }
 /** The model a product belongs to: its title without colour words; "" when fewer than two words are left. */
@@ -612,7 +618,10 @@ export function colourFamilies(colours: string[]): Set<string> {
  * A product's colours for the colour checks: the colour its own title names wins over its photo's description (the
  * store calls it "בז'" while the photo was described "tan"); the description when the title names none.
  */
-export function productColours(p: { title?: string | null; visualDesc?: any }): string[] | undefined {
+export function productColours(p: { title?: string | null; visualDesc?: any; docText?: string | null }): string[] | undefined {
+  // The store's colour attribute first (Woo pa_color, a Shopify option), then a colour word in the title, then the photo.
+  const fromAttr = attributeColourWords(p.docText).filter((w) => HEBREW_COLOUR_OF.has(w) || COLOUR_FAMILIES.some(([, re]) => re.test(w)));
+  if (fromAttr.length) return fromAttr;
   const fromTitle = words(String(p.title ?? "")).filter((w) => HEBREW_COLOUR_OF.has(w) || COLOUR_FAMILIES.some(([, re]) => re.test(w)));
   if (fromTitle.length) return fromTitle;
   return Array.isArray(p.visualDesc?.colours) ? p.visualDesc.colours : undefined;

@@ -147,6 +147,15 @@ describe("matchProductFromImage", () => {
     it("the title's colour word wins over the photo's description", () => {
       expect(productColours(rows.find((r) => r.productId === "2584"))).toEqual(["בז"]);
       expect(productColours({ title: "Selina blazer", visualDesc: { colours: ["ivory"] } })).toEqual(["ivory"]);
+      // A variant attribute wins over the title and the photo (Woo pa_color, Shopify options), in either language.
+      expect(productColours({ title: "Selina blazer black", docText: "Selina blazer | Blazers | Size: S, M; Color: Camel", visualDesc: { colours: ["brown"] } })).toEqual(["camel"]);
+      expect(productColours({ title: "בלייזר סלינה", docText: "בלייזר סלינה | | צבעים: שחור, בז'", visualDesc: { colours: ["ivory"] } })).toEqual(["שחור", "בז"]);
+      // Titles without a colour word group by the attribute's colour.
+      const attrRows = [
+        { productId: "a1", title: "Selina blazer", docText: "Selina blazer | Color: Black", visualDesc: { colours: ["black"] } },
+        { productId: "a2", title: "Selina blazer", docText: "Selina blazer | Color: Camel", visualDesc: { colours: ["tan"] } },
+      ];
+      expect([...families(attrRows as any).values()]).toEqual([["a1", "a2"]]);
     });
     it("a medium pick of the brown one is answered with the beige one the photo shows", async () => {
       const db2 = { productIndex: { findMany: async () => rows, update: async () => ({}) } } as any;
