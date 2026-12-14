@@ -170,6 +170,8 @@ export const NOT_FOUND_PICTURE_NOTE = [
   "## The customer's picture (checked against the store's catalogue)",
   // Omer 12-14, 3-run set: 4 of 96 "none" answers were store products the shortlist missed; a "none" is not proof.
   "The store's photo check found no close match for the picture. Do NOT say it is or is not sold here: say in a few words what you see, ask for the item's name or a link, and you may offer similar products only from the context, never as the same item.",
+  // Supervisor 12-14: "no close match in the catalogue" reads to a customer as "not sold".
+  "Say nothing at all about the catalogue, the store's range, a search or a match result, in any wording (not \"no match\", not \"not found\", not \"not in the catalogue\"). Only: what you see, the request for the name or a link, and similar products.",
 ].join("\n");
 
 export function comparedNone(reason: string | undefined): boolean {
