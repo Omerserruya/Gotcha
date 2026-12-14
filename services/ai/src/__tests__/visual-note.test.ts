@@ -33,6 +33,7 @@ describe("visualNote", () => {
     expect(visualNote({ confidence: "none", products: [], source: "model" })).toBeNull();
     expect(visualNote({ confidence: "none", products: [], source: "model", reason: "no_candidates" })).toBeNull();
     expect(visualNote({ confidence: "none", products: [], source: "model", reason: "None of the candidates matches." })).toContain("Do NOT say it is or is not sold here");
+    expect(visualNote({ confidence: "none", products: [], source: "model", reason: "None of the candidates matches." })).toContain("Say nothing at all about the catalogue, the store's range, a search or a match result, in any wording");
     expect(visualNote(null)).toBeNull();
   });
 });
