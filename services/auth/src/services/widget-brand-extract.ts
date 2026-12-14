@@ -26,7 +26,13 @@ import { safeFetchBuffer } from "@chatcenter/shared/src/lib/safe-fetch";
 import { decodeEntities } from "./site-crawl.service";
 
 export interface ImageCandidate { url: string; source: string; size: number | null }
-export interface ColorCandidate { hex: string; original: string; source: string }
+export interface ColorCandidate {
+  hex: string; original: string; source: string;
+  /** How many button and bar rules paint it ("rendered"), or how often the variable is used ("css-variable"). */
+  uses?: number;
+  /** The colour the site plainly paints most (rendered, see renderedColors): the widget takes it as is. */
+  dominant?: boolean;
+}
 /**
  * Why a candidate was left out. A fixed list, shared with the AI service's own
  * reasons, so the console preview can say each in words.
@@ -229,6 +235,64 @@ export function readableBrand(hex: string): string {
 const CUSTOM_PROP = /--(?:wp--preset--color--)?(?:color-)?(?:primary|accent|brand|main|theme)(?:-color)?(?:-base|-500)?\s*:\s*([^;}]+)/gi;
 const BUTTON_SELECTOR = /(?:^|[\s,>+~])(?:button|\.btn\b|\.button\b|[.#][\w-]*cta[\w-]*|\.add[_-]to[_-]cart|\.single_add_to_cart_button|\.shopify-payment-button|input\[type=["']?submit)/i;
 
+/** A bar across the page: the announcement or top bar, the header, the navigation. */
+const BAR_SELECTOR = /(?:^|[\s,>+~])[.#][\w-]*(?:announce|announcement|topbar|top-bar|promo-bar|site-header|header-bar|masthead|navbar|nav-bar|utility-bar)[\w-]*/i;
+
+/** Every colour custom property a stylesheet declares, by name (the first declaration wins). */
+export function cssColorVars(css: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const m of css.matchAll(/--([\w-]+)\s*:\s*([^;}]+)/g)) {
+    const c = normalizeColor(m[2]!.replace(/!important/i, "").trim());
+    if (c && !out.has(m[1]!)) out.set(m[1]!, c);
+  }
+  return out;
+}
+
+/** How many times the stylesheet reads a custom property (var(--name)). */
+export function varUses(css: string, name: string): number {
+  const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return (css.match(new RegExp(`var\\(\\s*--${esc}\\s*[,)]`, "g")) ?? []).length;
+}
+
+/** A background declaration's colour, var() resolved; null when none or see-through. */
+function backgroundColorOf(decls: string, vars: Map<string, string>): string | null {
+  const bg = /background(?:-color)?\s*:\s*([^;]+)/i.exec(decls);
+  if (!bg) return null;
+  const v = bg[1]!.replace(/!important/i, "").trim();
+  const ref = /^var\(\s*--([\w-]+)\s*(?:,\s*([^)]+))?\)/i.exec(v);
+  if (ref) return vars.get(ref[1]!) ?? normalizeColor(ref[2]?.trim() ?? null);
+  return normalizeColor(v.split(/\s+(?![^(]*\))/)[0]);
+}
+
+export interface RenderedColor { hex: string; uses: number }
+
+/**
+ * The colours the site paints on its buttons and its bars (announcement, header, navigation), var() resolved, most
+ * used first (2026-12-14, Addict: the buttons and the top bar were all var(--ink), a near-black, while the declared
+ * --accent brown was used three times; the widget came out brown). A near-white is a page, never counted; a
+ * near-black is, since a black-and-white brand paints its buttons black.
+ */
+export function renderedColors(css: string): RenderedColor[] {
+  const vars = cssColorVars(css);
+  const counts = new Map<string, number>();
+  const noComments = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  for (const m of noComments.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const selector = m[1]!;
+    if (!(BUTTON_SELECTOR.test(selector) || BAR_SELECTOR.test(selector)) || /:(?:hover|focus|active|disabled)/i.test(selector)) continue;
+    const c = backgroundColorOf(m[2]!, vars);
+    if (!c || luminance(c) > 0.85) continue;
+    counts.set(c, (counts.get(c) ?? 0) + 1);
+  }
+  return [...counts].map(([hex, uses]) => ({ hex, uses })).sort((a, b) => b.uses - a.uses);
+}
+
+/** The rendered colour the site plainly paints most: at least 3 rules, and twice the next. Null when none leads. */
+export function dominantRendered(list: RenderedColor[]): RenderedColor | null {
+  const [a, b] = list;
+  if (!a || a.uses < 3) return null;
+  return !b || a.uses >= 2 * b.uses ? a : null;
+}
+
 /** Custom properties named like a brand colour, in the order they appear. */
 export function customPropertyColors(css: string): string[] {
   const out: string[] = [];
@@ -323,15 +387,16 @@ export async function extractBrandCandidates(
     if (list.length >= cap) return reject(kind, url, source, "over_cap");
     list.push({ url, source, size });
   };
-  const addColor = (raw: string | null, source: string) => {
+  const addColor = (raw: string | null, source: string, extra: { uses?: number; dominant?: boolean; blackOk?: boolean } = {}) => {
     if (!raw) return;
     const c = normalizeColor(raw);
     if (!c) return;
-    if (isNearWhiteOrBlack(c)) return reject("color", c, source, "near_white_or_black");
+    // A near-black the site paints on its buttons and bars is its colour; anywhere else it is body text.
+    if (isNearWhiteOrBlack(c) && !(extra.blackOk && luminance(c) < 0.5)) return reject("color", c, source, "near_white_or_black");
     const hex = readableBrand(c);
     if (colors.some((x) => x.hex === hex)) return reject("color", c, source, "duplicate");
     if (colors.length >= MAX_COLORS) return reject("color", c, source, "over_cap");
-    colors.push({ hex, original: c, source });
+    colors.push({ hex, original: c, source, ...(extra.uses !== undefined ? { uses: extra.uses } : {}), ...(extra.dominant ? { dominant: true } : {}) });
   };
 
   // ── the manifest (one guarded fetch) ──
@@ -390,8 +455,17 @@ export async function extractBrandCandidates(
     .slice(0, STYLESHEETS_READ);
   const sheets = (await Promise.all(sheetUrls.map((u) => fetchText(u, STYLESHEET_MAX_BYTES).catch(() => null)))).filter((s): s is string => !!s);
   const css = [inlineCss, ...sheets].join("\n");
-  for (const c of customPropertyColors(css)) addColor(c, "css-variable");
+  // What the site paints comes before what it merely declares (2026-12-14): its buttons and bars, most used first,
+  // then a brand-named variable the stylesheet actually reads, then one it barely reads.
+  const rendered = renderedColors(css);
+  const lead = dominantRendered(rendered);
+  for (const r of rendered.slice(0, 2)) addColor(r.hex, "rendered", { uses: r.uses, dominant: r === lead, blackOk: true });
+  const vars = cssColorVars(css);
+  const named = [...css.matchAll(CUSTOM_PROP)].map((m) => /--([\w-]+)\s*:/.exec(m[0])?.[1] ?? "").filter(Boolean);
+  const declared = [...new Set(named)].map((n) => ({ n, c: vars.get(n) ?? null, uses: varUses(css, n) })).filter((x) => x.c);
+  for (const x of declared.filter((x) => x.uses >= 3)) addColor(x.c, "css-variable", { uses: x.uses });
   addColor(buttonColor(css), "button");
+  for (const x of declared.filter((x) => x.uses < 3)) addColor(x.c, "css-variable", { uses: x.uses });
 
   return { logos, colors, heroes, language: widgetLanguage(html), rejected };
 }

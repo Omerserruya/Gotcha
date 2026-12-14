@@ -254,6 +254,17 @@ describe("a pale brand keeps its colour (the widget writes dark text on it)", ()
   });
 });
 
+describe("the colour the site plainly paints is taken as is (2026-12-14, Addict)", () => {
+  it("★ a dominant rendered black wins over the model's pick of a barely used declared colour", async () => {
+    await prefillWidget(input({ colors: [{ hex: "#1b1a18", source: "rendered", uses: 9, dominant: true }, { hex: "#6f553f", source: "css-variable", uses: 3 }] }), deps({ ...ANSWER, color: "#6f553f" }));
+    expect(webchat().appearance.primaryColor).toBe("#1b1a18");
+  });
+  it("without a dominant colour the model still chooses among the candidates", async () => {
+    await prefillWidget(input({ colors: [{ hex: "#1b1a18", source: "rendered", uses: 2 }, { hex: "#6f553f", source: "css-variable", uses: 3 }] }), deps({ ...ANSWER, color: "#6f553f" }));
+    expect(webchat().appearance.primaryColor).toBe("#6f553f");
+  });
+});
+
 describe("the autofill record", () => {
   it("a second scan adds its fields to the first scan's, never drops them", () => {
     const first = JSON.stringify({ source: "https://a.test", at: "t1", fields: { "ux.welcome.title": "Hi" } });
