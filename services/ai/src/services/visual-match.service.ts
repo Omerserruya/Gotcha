@@ -34,6 +34,37 @@ import { liveModelOr } from "@chatcenter/shared/src/lib/platform-models";
 
 export const VISUAL_AI_TYPE = "visual_match";
 export const MAX_CANDIDATES = 10;
+/** How many of the shortlist come from the description's meaning rather than its words. */
+export const MEANING_SLOTS = 3;
+const MEANING_MS = 2000;
+/**
+ * A second way into the shortlist (Omer 12-14, consistency set: the right product was not among the photos compared when
+ * the description named it with another word, "turtleneck top" for a store's "sweatshirt"). The description is searched
+ * in the store's own index (keyword and meaning, as the product search does), and its best hits take the last places of
+ * the shortlist. Bounded; a failure leaves the word ranking as it was.
+ */
+export async function withMeaning(tenantId: string, rows: any[], cands: Candidate[], desc: VisualDesc | null, deps: VisualDeps, max = MAX_CANDIDATES): Promise<Candidate[]> {
+  if (!desc || (!deps.meaning && deps.db)) return cands;
+  const storeKey = String(rows[0]?.storeKey ?? "");
+  if (!storeKey) return cands;
+  const search = deps.meaning ?? (async (t: string, k: string, q: string) => {
+    const { hybridProductSearch } = await import("./product-index.service");
+    return ((await hybridProductSearch({ tenantId: t, storeKey: k, query: q, keywordIds: [], limit: 6 })) ?? []).map((x: any) => String(x.productId));
+  });
+  const ids = await Promise.race([search(tenantId, storeKey, descText(desc)).catch(() => [] as string[]), new Promise<string[]>((r) => setTimeout(() => r([]), MEANING_MS))]);
+  const byId = new Map(rows.map((p: any) => [String(p.productId), p]));
+  const have = new Set(cands.map((c) => c.productId));
+  const extra: Candidate[] = [];
+  for (const id of ids) {
+    if (extra.length >= MEANING_SLOTS) break;
+    const p = byId.get(id);
+    if (!p || have.has(id) || !p.imageUrl) continue;
+    extra.push({ productId: p.productId, storeKey: p.storeKey, title: p.title, imageUrl: p.imageUrl, permalink: p.permalink ?? null, score: 0 });
+  }
+  if (!extra.length) return cands;
+  return [...cands.slice(0, Math.max(0, max - extra.length)), ...extra];
+}
+
 /** One fixed seed for every photo-match call: the same picture should get the same answer (Omer 12-14: consistent). */
 export const VISUAL_SEED = 1214;
 export const MATCH_CACHE_S = 7 * 24 * 60 * 60;
@@ -78,6 +109,8 @@ export interface VisualDeps {
   galleryReady?: boolean;
   /** A video's analysis (video-analysis.service, P3); a seam for tests. */
   analyzeVideo?: (tenantId: string, video: { url?: string; cacheKey?: string }, context: { caption?: string | null }) => Promise<{ status: string; match?: MatchResult | null }>;
+  /** The store index's meaning search for the description (product-index hybridProductSearch); a seam for tests. */
+  meaning?: (tenantId: string, storeKey: string, query: string) => Promise<string[]>;
   /** The hourly job's card lines (card-button-line.service); a seam for tests. */
   precomputeLines?: (tenantId: string, cap: number) => Promise<{ candidates: number; made: number; capped: boolean }>;
 }
@@ -565,7 +598,7 @@ export async function matchProductFromImage(
     const desc = await describeImage(tenantId, q, deps, usage);
     if (desc && /^none\b/i.test(desc.type)) return none("no_item_in_picture", desc);
     const rowsColours = new Map<string, string[] | undefined>(rows.map((p) => [p.productId, Array.isArray(p.visualDesc?.colours) ? p.visualDesc.colours : undefined]));
-    const cands = rankCandidates(rows, desc, `${context.caption ?? ""} ${context.text ?? ""}`);
+    const cands = await withMeaning(tenantId, rows, rankCandidates(rows, desc, `${context.caption ?? ""} ${context.text ?? ""}`), desc, deps);
     if (!cands.length) return none("no_candidates", desc);
     const byPid = new Map(rows.map((p: any) => [p.productId, p]));
     const examples = detailExamples(cands.map((c) => byPid.get(c.productId) ?? {}));
