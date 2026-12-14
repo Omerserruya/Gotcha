@@ -62,7 +62,17 @@ export async function withMeaning(tenantId: string, rows: any[], cands: Candidat
     extra.push({ productId: p.productId, storeKey: p.storeKey, title: p.title, imageUrl: p.imageUrl, permalink: p.permalink ?? null, score: 0 });
   }
   if (!extra.length) return cands;
-  return [...cands.slice(0, Math.max(0, max - extra.length)), ...extra];
+  // The places come from the weakest candidates that are not another colour of a shortlisted model.
+  const keep = [...cands];
+  let free = keep.length + extra.length - max;
+  for (let i = keep.length - 1; i >= 0 && free > 0; i--) {
+    const c = keep[i];
+    if (c.family && keep.some((x, j) => j !== i && x.family === c.family)) continue;
+    keep.splice(i, 1); free--;
+  }
+  // Every candidate a colour of one model: the weakest go anyway.
+  if (free > 0) keep.splice(keep.length - free, free);
+  return [...keep, ...extra];
 }
 
 /** One fixed seed for every photo-match call: the same picture should get the same answer (Omer 12-14: consistent). */
@@ -383,7 +393,14 @@ export function catalogueVariants(rows: VocabRow[]): Set<string> {
       byRest.set(rest, set);
     });
   }
-  for (const set of byRest.values()) if (set.size >= 2) for (const w of set) out.add(w);
+  // Only where the rest still names a model (two words or more that are not colours): "ג'קט ראלן *" gives its colours,
+  // but "ג'קט * שחור" would give the model names (ראלן, סלינה) and no model would group (Omer's photo 12-14: the beige
+  // Ralen jacket never reached the comparison while its brown sibling did).
+  for (const [rest, set] of byRest) {
+    if (set.size < 2) continue;
+    if (rest.split(" ").filter((w) => w !== "*" && !COLOUR_WORDS.has(w)).length < 2) continue;
+    for (const w of set) out.add(w);
+  }
   return out;
 }
 export interface Vocabulary { expand: (ws: Iterable<string>) => Set<string>; kindWords: number; fromCatalogue: boolean }
@@ -506,7 +523,15 @@ export function rankCandidates(rows: Array<{ productId: string; storeKey: string
 export function inColourSeen<C extends { productId: string; family?: string }>(pick: C, desc: VisualDesc | null, colours: Map<string, string[] | undefined>, siblings: (family: string) => C[]): C {
   if (!pick.family || !desc?.colours?.length) return pick;
   if (coloursAgree(desc, colours.get(pick.productId)) && colourFamilies(colours.get(pick.productId) ?? []).size) return pick;
-  const other = siblings(pick.family).find((s) => s.productId !== pick.productId && colourFamilies(colours.get(s.productId) ?? []).size > 0 && coloursAgree(desc, colours.get(s.productId)));
+  // The sibling in the picture's MAIN colour first (its colours are listed most visible first): a beige jacket with a
+  // black collar is the beige one, not the black one (Omer's Ralen photo 12-14).
+  const rank = (s: C): number => {
+    const own = colourFamilies(colours.get(s.productId) ?? []);
+    if (!own.size) return Infinity;
+    const i = desc.colours.findIndex((c) => [...colourFamilies([c])].some((f) => [...own].some((g) => near(f, g))));
+    return i < 0 ? Infinity : i;
+  };
+  const other = siblings(pick.family).filter((s) => s.productId !== pick.productId).map((s) => ({ s, r: rank(s) })).filter((x) => x.r < Infinity).sort((a, b) => a.r - b.r)[0]?.s;
   return other ?? pick;
 }
 
@@ -543,8 +568,10 @@ const COMPARE_PROMPT = (n: number, words: { caption?: string | null; text?: stri
 const COLOUR_FAMILIES: Array<[string, RegExp]> = [
   ["black", /\b(black|charcoal|jet|onyx)\b/],
   ["grey", /\b(gr[ae]y|charcoal|heather|silver|ash|stone)\b/],
-  ["white", /\b(white|ivory|cream|off-white|ecru|beige|oat)\b/],
-  ["brown", /\b(brown|taupe|mocha|chocolate|camel|tan|beige|coffee|truffle|toffee|cognac)\b/],
+  ["white", /\b(white|ivory|cream|off-white|ecru)\b/],
+  // Beige, tan, camel and sand are one colour, apart from brown (Supervisor 12-14: "beige" vs a store's "tan").
+  ["beige", /\b(beige|tan|camel|sand|oat|oatmeal|nude|fawn|biscuit)\b/],
+  ["brown", /\b(brown|taupe|mocha|chocolate|coffee|truffle|toffee|cognac)\b/],
   ["blue", /\b(blue|navy|denim|indigo|cobalt|azure|teal|turquoise|sky)\b/],
   ["green", /\b(green|olive|sage|mint|khaki|emerald|forest)\b/],
   ["red", /\b(red|burgundy|wine|maroon|chili|crimson|cherry)\b/],
@@ -553,17 +580,54 @@ const COLOUR_FAMILIES: Array<[string, RegExp]> = [
   ["yellow", /\b(yellow|mustard|lemon|gold)\b/],
   ["orange", /\b(orange|rust|terracotta|peach|coral)\b/],
 ];
-function colourFamilies(colours: string[]): Set<string> {
+// The same families in Hebrew, by word (geresh dropped, as words() does), with their feminine and plural forms.
+const HEBREW_COLOURS: Array<[string, string[]]> = [
+  ["black", ["שחור", "שחורה", "שחורים", "שחורות"]],
+  ["white", ["לבן", "לבנה", "לבנים", "לבנות", "שמנת", "שנהב", "אוףוייט"]],
+  ["grey", ["אפור", "אפורה", "אפורים", "אפורות"]],
+  ["beige", ["בז", "שזוף", "שזופה", "קאמל", "חול", "ניוד"]],
+  ["brown", ["חום", "חומה", "חומים", "חומות"]],
+  ["blue", ["כחול", "כחולה", "כחולים", "נייבי", "תכלת", "גינס"]],
+  ["green", ["ירוק", "ירוקה", "ירוקים", "זית", "חאקי", "מנטה"]],
+  ["red", ["אדום", "אדומה", "אדומים", "בורדו"]],
+  ["pink", ["ורוד", "ורודה", "ורודים"]],
+  ["purple", ["סגול", "סגולה", "לילך"]],
+  ["yellow", ["צהוב", "צהובה", "חרדל"]],
+  ["orange", ["כתום", "כתומה"]],
+];
+const HEBREW_COLOUR_OF = new Map<string, string>();
+for (const [f, ws] of HEBREW_COLOURS) for (const w of ws) HEBREW_COLOUR_OF.set(w, f);
+export function colourFamilies(colours: string[]): Set<string> {
   const out = new Set<string>();
-  for (const c of colours) for (const [f, re] of COLOUR_FAMILIES) if (re.test(String(c).toLowerCase())) out.add(f);
+  for (const c of colours) {
+    const low = String(c).toLowerCase();
+    let hit = false;
+    for (const [f, re] of COLOUR_FAMILIES) if (re.test(low)) { out.add(f); hit = true; }
+    // A Hebrew colour counts only when the English one did not name it ("beige (בז׳)" is beige once).
+    if (!hit) for (const w of words(low)) { const f = HEBREW_COLOUR_OF.get(w); if (f) out.add(f); }
+  }
   return out;
+}
+/**
+ * A product's colours for the colour checks: the colour its own title names wins over its photo's description (the
+ * store calls it "בז'" while the photo was described "tan"); the description when the title names none.
+ */
+export function productColours(p: { title?: string | null; visualDesc?: any }): string[] | undefined {
+  const fromTitle = words(String(p.title ?? "")).filter((w) => HEBREW_COLOUR_OF.has(w) || COLOUR_FAMILIES.some(([, re]) => re.test(w)));
+  if (fromTitle.length) return fromTitle;
+  return Array.isArray(p.visualDesc?.colours) ? p.visualDesc.colours : undefined;
+}
+/** Colours a photo or a store may call by the other's name: ivory or cream is often sold as "בז'". */
+const NEAR: Array<[string, string]> = [["white", "beige"]];
+function near(a: string, b: string): boolean {
+  return a === b || NEAR.some(([x, y]) => (x === a && y === b) || (x === b && y === a));
 }
 /** A confident match needs a colour in common with the customer's picture (when both sides name one we know). */
 export function coloursAgree(desc: VisualDesc | null, productColours: string[] | undefined): boolean {
   const a = colourFamilies(desc?.colours ?? []);
   const b = colourFamilies(productColours ?? []);
   if (!a.size || !b.size) return true;
-  for (const f of a) if (b.has(f)) return true;
+  for (const f of a) for (const g of b) if (near(f, g)) return true;
   return false;
 }
 
@@ -597,7 +661,7 @@ export async function matchProductFromImage(
     if (!rows.length) return none("no_catalogue");
     const desc = await describeImage(tenantId, q, deps, usage);
     if (desc && /^none\b/i.test(desc.type)) return none("no_item_in_picture", desc);
-    const rowsColours = new Map<string, string[] | undefined>(rows.map((p) => [p.productId, Array.isArray(p.visualDesc?.colours) ? p.visualDesc.colours : undefined]));
+    const rowsColours = new Map<string, string[] | undefined>(rows.map((p) => [p.productId, productColours(p)]));
     const cands = await withMeaning(tenantId, rows, rankCandidates(rows, desc, `${context.caption ?? ""} ${context.text ?? ""}`), desc, deps);
     if (!cands.length) return none("no_candidates", desc);
     const byPid = new Map(rows.map((p: any) => [p.productId, p]));
