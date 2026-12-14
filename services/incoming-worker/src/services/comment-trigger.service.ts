@@ -368,10 +368,6 @@ export const COMMENT_CONTEXT_VAR = "__commentContext";
 export const COMMENT_FROM_VAR = "__commentFrom";
 export const COMMENT_POST_VAR = "__commentPost";
 
-/**
- * A walk for this commenter on this post is already waiting for their DM reply (2026-12-01, prod shani-social: she
- * commented again while the first walk waited, and the same DM went out twice). Within Meta's 24 h bridge only.
- */
 // ─── Approving a comment judge proposal (P4 phase 2, Backend-Team agreed 12-14) ────────────────────────────────
 //
 // The chatbot service's route (OWNER/ADMIN) only enqueues COMMENT_JUDGE_APPROVE_JOB with jobId approve:<run>:<node>,
@@ -403,6 +399,15 @@ export async function resumeJudgedComment(opts: { tenantId: string; runId: strin
     return result;
   };
 
+  // Anything that throws after the claim settles the step as failed (Backend-Team): never left "approving".
+  try {
+    return await actOnApproval();
+  } catch (err: any) {
+    console.warn(`[comment-judge] approve run=${runId} node=${nodeId} threw: ${String(err?.message ?? err).slice(0, 160)}`);
+    return settle("send_failed", "failed", { error: String(err?.message ?? err).slice(0, 300) }).catch(() => "send_failed" as const);
+  }
+
+  async function actOnApproval(): Promise<JudgeApproval> {
   const dm = out.outcome === "dm" || out.outcome === "public_dm" || !!out.aiAgentId;
   const sends = dm || out.outcome === "public";
   if (!sends) return settle("approved", "ok");
@@ -422,7 +427,7 @@ export async function resumeJudgedComment(opts: { tenantId: string; runId: strin
   await runCommentFlow({
     tenantId, nodes: (flow.nodes as GraphNode[]) || [], edges: (flow.edges as GraphEdge[]) || [],
     startNodeId: nodeId,
-    comment: { ...src.comment, timestamp: src.comment.timestamp ?? new Date().toISOString() } as IncomingCommentJob["comment"],
+    comment: { ...src.comment, timestamp: src.comment.timestamp ?? null } as unknown as IncomingCommentJob["comment"],
     sourceChatbotFlowId: flow.id,
     send: { channel: (src.channel || account.channel) as any, channelAccountId: account.id, channelAccountExternalId: account.externalId, credentials, commentId: src.comment.commentId, recipientPsid: null },
     run: ctx,
@@ -435,8 +440,13 @@ export async function resumeJudgedComment(opts: { tenantId: string; runId: strin
   const judgeEntry = ctx.trace.find((t) => t.nodeId === nodeId);
   const failed = ctx.status === "failed" || judgeEntry?.action === "send_failed" || later.some((x) => x.status === "failed");
   return failed ? settle("send_failed", "failed") : settle("approved", "ok");
+  }
 }
 
+/**
+ * A walk for this commenter on this post is already waiting for their DM reply (2026-12-01, prod shani-social: she
+ * commented again while the first walk waited, and the same DM went out twice). Within Meta's 24 h bridge only.
+ */
 export async function commentWalkWaiting(tenantId: string, channelAccountId: string, comment: { fromUserId?: string | null; postId?: string | null }): Promise<string | null> {
   const from = String(comment.fromUserId ?? "").trim();
   const post = String(comment.postId ?? "").trim();

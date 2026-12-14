@@ -16,6 +16,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const H = vi.hoisted(() => ({
+  decryptThrows: false as boolean,
   db: {} as Record<string, any[]>,
   seq: 0,
   sent: [] as Array<{ kind: string; body: string; extra?: any }>,
@@ -122,7 +123,7 @@ vi.mock("@chatcenter/shared", () => ({
     sendTextMessage: async (_c: any, _a: any, to: string, body: string) => { H.sent.push({ kind: "dm", body, extra: { to } }); return `mid.${++H.seq}`; },
     sendInteractiveMessage: async (_c: any, _a: any, to: string, body: string, buttons: any[]) => { H.sent.push({ kind: "dm_buttons", body, extra: { to, buttons } }); return `mid.${++H.seq}`; },
   }),
-  decryptCredentials: () => ({}),
+  decryptCredentials: (x: any) => { if (H.decryptThrows) throw new Error("bad key"); return {}; },
   publishEvent: async () => undefined,
   flowResumeQueue: { add: async (_n: string, data: any, opts: any) => { H.queued.push({ data, opts }); } },
   notificationsQueue: { add: async () => undefined },
@@ -645,6 +646,26 @@ describe("★ approving a watched proposal (P4 phase 2)", () => {
     H.db.automationRun![0].conversationId = "conv-dm";
     expect(await resumeJudgedComment({ tenantId: T, runId: runId(), nodeId: "j", by: "a" })).toBe("already_dm");
     expect(H.sent).toEqual([]);
+  });
+
+  it("a throw after the claim (decryption fails): settled failed with the error, never left approving", async () => {
+    await processCommentTrigger(job());
+    H.decryptThrows = true;
+    try {
+      H.db.channelAccount![0].credentials = "enc:xyz";
+      expect(await resumeJudgedComment({ tenantId: T, runId: runId(), nodeId: "j", by: "a" })).toBe("send_failed");
+    } finally { H.decryptThrows = false; }
+    expect(step()).toMatchObject({ status: "failed", output: { action: "approve_send_failed", error: "bad key", approvedBy: "a" } });
+    expect(H.sent).toEqual([]);
+  });
+
+  it("a comment with no stored time is passed on as unknown, not made brand new", async () => {
+    await processCommentTrigger(job({ timestamp: undefined }));
+    expect(step().output.source.comment.timestamp).toBeUndefined();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await resumeJudgedComment({ tenantId: T, runId: runId(), nodeId: "j", by: "a" });
+    warn.mockRestore();
+    expect(step().output.action).toBe("approved");
   });
 
   it("hide approved: recorded, nothing hidden or sent; Meta refusing the send: failed, not retried", async () => {
