@@ -4,6 +4,8 @@ import { useTranslations } from 'next-intl';
 import { useEffect } from 'react';
 
 import { Logo } from '@/design-system/brand/Logo';
+import { WorkspaceSwitchList } from '@/tenant/WorkspaceSwitchList';
+import type { WorkspaceChoice } from '@/tenant/workspaces';
 
 import { BackoffRetry } from './BackoffRetry';
 import { usePurchaseLinksAllowed } from './mobile/web-only';
@@ -24,12 +26,15 @@ export function WorkspaceGate({
   route,
   paymentPath = null,
   setupAdmin = null,
+  workspaces = [],
   inApp = false,
 }: {
   readonly route: 'waiting' | 'unavailable' | 'payment';
   readonly paymentPath?: string | null;
   /** Who is setting it up, when the server names them (only while it is). */
   readonly setupAdmin?: string | null;
+  /** ★★ The person's other workspaces - a way out of this one (dev 14.12). */
+  readonly workspaces?: readonly WorkspaceChoice[];
   /**
    * Drawn by /m, which the native app loads (App Store 3.1.1): inside the app
    * no way to the checkout - no button, no redirect - and the lead says what
@@ -62,12 +67,17 @@ export function WorkspaceGate({
               : t(`${route}.lead`)}
         </p>
         {route === 'unavailable' ? (
-          <BackoffRetry className={styles.primary} label={t('unavailable.retry')} testid="gate-retry" />
+          <BackoffRetry
+            className={styles.primary}
+            label={t('unavailable.retry')}
+            testid="gate-retry"
+          />
         ) : route === 'payment' && paymentPath && mayPay ? (
           <a href={paymentPath} className={styles.primary} data-testid="gate-pay">
             {t('payment.go')}
           </a>
         ) : null}
+        <WorkspaceSwitchList workspaces={workspaces} />
       </div>
     </main>
   );

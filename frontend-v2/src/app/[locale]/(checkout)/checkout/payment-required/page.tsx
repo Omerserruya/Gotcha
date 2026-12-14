@@ -14,6 +14,8 @@ import styles from '@/features/checkout/Checkout.module.css';
 import { redirect } from '@/i18n/navigation';
 import { pageMetadata } from '@/shell/page-metadata';
 import { SupportRefused } from '@/features/support/SupportRefused';
+import { readOtherWorkspaces } from '@/tenant/read-other-workspaces';
+import { WorkspaceSwitchList } from '@/tenant/WorkspaceSwitchList';
 
 /**
  * "One step left": the plan, its price, and the way to the provider's card
@@ -43,11 +45,11 @@ export default async function Page({
     }
     if (mine.kind === 'expired') redirect({ href: checkoutPagePath('expired'), locale });
     if (mine.kind === 'cardRequired') return await cardRequiredScreen(q);
-    return <CheckoutUnavailable />;
+    return <CheckoutUnavailable workspaces={await readOtherWorkspaces()} />;
   }
 
   const summary = await checkoutFor('payment-required', reference, locale);
-  if (!summary) return <CheckoutUnavailable />;
+  if (!summary) return <CheckoutUnavailable workspaces={await readOtherWorkspaces()} />;
   const t = await getTranslations('checkout.paymentRequired');
   const declined = summary.declineCategory;
 
@@ -118,6 +120,8 @@ async function cardRequiredScreen(query: CheckoutQuery) {
           testid="checkout-add-card"
         />
       </SupportRefused>
+      {/* ★★ A trial waiting for a card is not the only way on (dev 14.12). */}
+      <WorkspaceSwitchList workspaces={await readOtherWorkspaces()} />
     </CheckoutFrame>
   );
 }

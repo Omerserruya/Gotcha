@@ -4,6 +4,7 @@ import { isApiError } from '@/api/client/api-error';
 import { loadMe } from '@/api/client/load-me';
 import { isSoleHuman } from '@/api/contracts/identity';
 import { logger } from '@/observability/logger';
+import { otherWorkspaces, type WorkspaceChoice } from '@/tenant/workspaces';
 
 import {
   consoleOnly,
@@ -40,6 +41,8 @@ export async function readWorkspaceGate(): Promise<{
   readonly consoleOnly: boolean;
   /** One person in the workspace (`isSoleHuman`): the inbox draws one view. */
   readonly soleHuman: boolean;
+  /** ★★ The person's other workspaces: the gate offers them (dev 14.12). */
+  readonly workspaces: readonly WorkspaceChoice[];
 }> {
   try {
     const me = await loadMe();
@@ -51,6 +54,7 @@ export async function readWorkspaceGate(): Promise<{
       tenantId: me.user.tenantId || null,
       consoleOnly: consoleOnly(who),
       soleHuman: isSoleHuman(me),
+      workspaces: otherWorkspaces(me),
     };
   } catch (cause) {
     if (isApiError(cause) && cause.status === 401) {
@@ -61,6 +65,7 @@ export async function readWorkspaceGate(): Promise<{
         tenantId: null,
         consoleOnly: false,
         soleHuman: false,
+        workspaces: [],
       };
     }
     logger.warn('gate.me_failed', { status: isApiError(cause) ? cause.status : undefined });
@@ -71,6 +76,7 @@ export async function readWorkspaceGate(): Promise<{
       tenantId: null,
       consoleOnly: false,
       soleHuman: false,
+      workspaces: [],
     };
   }
 }
