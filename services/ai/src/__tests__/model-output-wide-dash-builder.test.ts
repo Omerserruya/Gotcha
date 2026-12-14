@@ -7,7 +7,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import express from "express";
 import request from "supertest";
 
-const H = vi.hoisted(() => ({ content: "", stream: [] as any[], updates: [] as any[], briefWrites: [] as any[], briefRow: null as any }));
+const H = vi.hoisted(() => ({ content: "", stream: [] as any[], updates: [] as any[], briefWrites: [] as any[], briefRow: null as any, siblings: [] as string[] }));
 const DASHED = "Fast\u2014friendly \u2013 clear\u2015done";
 const WIDE = /[\u2013\u2014\u2015]/;
 
@@ -23,7 +23,7 @@ vi.mock("../services/agent-memory.service", () => ({
   appendToMemory: async () => undefined, getSessionMemory: async () => [], memoryToChatMessages: () => [], sanitizeHistoryForLLM: (x: any) => x,
 }));
 vi.mock("../services/memory/customer-context.service", () => ({
-  loadCustomerContext: async () => ({ personId: "p1", crmContactId: null, vendor: null, crmObjectKind: null, sibling_conversation_ids: [], recent_summaries: [], open_issues: [], recent_crm_notes: [], recent_activities: [], sentiment_trend: [], facts: [], profile: {} }),
+  loadCustomerContext: async () => ({ personId: "p1", crmContactId: null, vendor: null, crmObjectKind: null, sibling_conversation_ids: H.siblings, recent_summaries: [], open_issues: [], recent_crm_notes: [], recent_activities: [], sentiment_trend: [], facts: [], profile: {} }),
 }));
 vi.mock("../services/customer-commerce-facts.service", async (importOriginal) => {
   const actual: any = await importOriginal();
@@ -65,7 +65,7 @@ import { runBuilder } from "../services/agent-builder.service";
 import { getCustomerBrief, refreshCustomerBriefFromConversation } from "../services/customer-brief.service";
 import aiAgents from "../routes/ai-agents";
 
-beforeEach(() => { H.content = ""; H.stream = []; H.updates = []; H.briefWrites = []; H.briefRow = null; });
+beforeEach(() => { H.content = ""; H.stream = []; H.updates = []; H.briefWrites = []; H.briefRow = null; H.siblings = []; });
 
 describe("★ the employee builder", () => {
   it("streams no wide dash, and writes none into the draft", async () => {
@@ -85,6 +85,8 @@ describe("★ the employee builder", () => {
 
 describe("★ the customer brief", () => {
   it("a newly generated brief is stored without one", async () => {
+    // A person with an earlier conversation: since d2150eb1e no brief is made when nothing is known about them.
+    H.siblings = ["c0"];
     H.content = JSON.stringify({ brief: DASHED, signals: [DASHED], tone: DASHED, mood: null, recommended_behaviors: [DASHED] });
     await refreshCustomerBriefFromConversation({ tenantId: "T", conversationId: "c1", locale: "en" });
     expect(H.briefWrites.length).toBe(1);
