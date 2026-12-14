@@ -104,6 +104,8 @@ export interface MatchResult {
    * match. Present only when two or more were found; the result is then "medium" and products holds each item's first.
    */
   look?: LookItem[];
+  /** How many items the describe step saw in the customer's picture (1 when it saw one, or for an older result). */
+  items?: number;
 }
 /** One item of a look: what it is (from the description) and its own match. */
 export interface LookItem { item: string; confidence: "high" | "medium"; products: Candidate[]; reason: string }
@@ -745,11 +747,11 @@ export async function matchProductFromImage(
   if (cacheKey) {
     const hit = await r.get(cacheKey).catch(() => null);
     if (hit) { try { return { ...JSON.parse(hit), cached: true }; } catch { /* recompute */ } }
-    // The picture's match with no words (an IG item's, made when it was saved) still answers, unless it is a look:
-    // only a look's answer can change with the item the words name.
+    // The picture's match with no words (an IG item's, made when it was saved) still answers, when the picture showed one
+    // item: with several, the answer can change with the item the words name (a look, or one item of several matched).
     if (said) {
       const base = await r.get(`vis:match:${tenantId}:${image.cacheKey}`).catch(() => null);
-      if (base) { try { const b = JSON.parse(base); if (!b?.look?.length) return { ...b, cached: true }; } catch { /* recompute */ } }
+      if (base) { try { const b = JSON.parse(base); if (!b?.look?.length && (b?.items ?? 1) <= 1) return { ...b, cached: true }; } catch { /* recompute */ } }
     }
   }
   const fetchImage = deps.fetchImage ?? defaultFetchImage;
@@ -857,14 +859,17 @@ export async function matchProductFromImage(
     const targets = seen?.named != null ? [items[seen.named]] : items.slice(0, LOOK_MAX);
     const several = items.length > 1;
     let result: MatchResult;
+    const seenItems = Math.max(1, items.length);
     if (targets.length <= 1) result = await matchItem(targets[0] ?? null, several ? itemLine(targets[0]) : undefined);
     else result = lookResult(await Promise.all(targets.map((d) => matchItem(d, itemLine(d)))), usage);
+    if (seenItems > 1) result = { ...result, items: seenItems };
     if (cacheKey) {
       const saved = JSON.stringify({ ...result, usage: { calls: 0, inputTokens: 0, outputTokens: 0, ms: 0 } });
       await r.set(cacheKey, saved, "EX", MATCH_CACHE_S).catch(() => undefined);
-      // Not a look: the picture's own key too (never over one already there), so a later turn's other words ("how much
-      // is it?") get the same product back, no new match (Backend-Team 12-14). A look stays under its words only.
-      if (said && !result.look?.length) await r.set(`vis:match:${tenantId}:${image.cacheKey}`, saved, "EX", MATCH_CACHE_S, "NX").catch(() => undefined);
+      // One item in the picture: the picture's own key too (never over one already there), so a later turn's other words
+      // ("how much is it?") get the same product back, no new match (Backend-Team 12-14). A picture of several items stays
+      // under its words only (12-14 live: the sweater of an outfit came back for "and the trousers?").
+      if (said && !result.look?.length && (result.items ?? 1) <= 1) await r.set(`vis:match:${tenantId}:${image.cacheKey}`, saved, "EX", MATCH_CACHE_S, "NX").catch(() => undefined);
     }
     return result;
   } catch (err: any) {
@@ -911,7 +916,8 @@ export async function matchContent(tenantId: string, contentId: string, deps: Vi
   for (const p of r.products) {
     await db.instagramContentMatch.upsert({
       where: { contentId_productSource_productRef: { contentId: row.id, productSource: p.storeKey, productRef: p.productId }, tenantId },
-      create: { tenantId, contentId: row.id, productSource: p.storeKey, productRef: p.productId, title: p.title.slice(0, 300), imageUrl: p.imageUrl, confidence: r.confidence, status: "proposed" },
+      // A look's item keeps its own certainty (an outfit post: the sure jacket is not "medium" for the owner).
+      create: { tenantId, contentId: row.id, productSource: p.storeKey, productRef: p.productId, title: p.title.slice(0, 300), imageUrl: p.imageUrl, confidence: r.look?.find((l) => l.products[0]?.productId === p.productId)?.confidence ?? r.confidence, status: "proposed" },
       update: {},
     });
     proposals++;
