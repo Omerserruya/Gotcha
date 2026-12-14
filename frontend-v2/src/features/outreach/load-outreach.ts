@@ -29,6 +29,13 @@ export interface OutreachData {
   readonly finished: readonly Campaign[] | null;
   /** True when the read failed. Both lists are null in that case. */
   readonly unavailable: boolean;
+  /**
+   * A 403: campaigns are not this person's to read (the route is admins only,
+   * 14.12) - a fact about them, not a failed read. Both lists are null and
+   * `unavailable` is false; a screen that can say nothing about campaigns
+   * says nothing.
+   */
+  readonly forbidden?: boolean;
 }
 
 export async function loadOutreach(): Promise<OutreachData> {
@@ -51,6 +58,9 @@ export async function loadOutreach(): Promise<OutreachData> {
       unavailable: false,
     };
   } catch (cause) {
+    if (cause instanceof ApiError && cause.kind === 'authorization') {
+      return { inFlight: null, finished: null, unavailable: false, forbidden: true };
+    }
     logger.warn('outreach.list_failed', { cause });
     return { inFlight: null, finished: null, unavailable: true };
   }

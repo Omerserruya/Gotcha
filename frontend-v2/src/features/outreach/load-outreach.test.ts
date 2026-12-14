@@ -39,3 +39,24 @@ describe('★ loadCampaign - three answers', () => {
     expect(await loadCampaign('b1')).toEqual({ state: 'failed' });
   });
 });
+
+describe('★★ loadOutreach - a 403 is "not yours", not a failed read (14.12)', () => {
+  it('★★ 403: forbidden, not unavailable', async () => {
+    get.mockRejectedValue(new ApiError({ kind: 'authorization', status: 403 }));
+    const { loadOutreach } = await import('./load-outreach');
+    expect(await loadOutreach()).toEqual({
+      inFlight: null,
+      finished: null,
+      unavailable: false,
+      forbidden: true,
+    });
+  });
+
+  it('★ a 500 is still unavailable', async () => {
+    get.mockRejectedValue(new ApiError({ kind: 'server', status: 500 }));
+    const { loadOutreach } = await import('./load-outreach');
+    const read = await loadOutreach();
+    expect(read.unavailable).toBe(true);
+    expect(read.forbidden).toBeUndefined();
+  });
+});
