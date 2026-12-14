@@ -57,7 +57,7 @@ import { keywordCues, embeddingCues, smallTalk, taskType, KNOWLEDGE_CUE, type Cu
 import { prefetch, itemsOf, withVariations, variableProductId, compactProduct, FOCUS_VARIATIONS_MAX, NAMED_MAX, type PrefetchDeps } from "./prefetch";
 import { buildV3Prefix, buildV3MicroPrefix, prefixHash, renderTurnContext, renderOwnerFirst, ownerFirstOn, v3RespondTool, cardIdsOn, V3_PROMPT_VERSION } from "./prompt";
 import { turnImages, isImageRow, MAX_TURN_IMAGES, type TurnMediaRow, type TurnImages } from "./images";
-import { pictureToMatch, matchTurnPicture, waitForMatch, visualNote, visualMatchOn, LATE_PICTURE_NOTE, type VisualDeps } from "./visual-note";
+import { pictureToMatch, matchTurnPicture, waitForMatch, visualNote, visualMatchOn, matchClock, PHOTO_FOLLOW_UP_ROWS, LATE_PICTURE_NOTE, type VisualDeps } from "./visual-note";
 import { continueOnWhatsapp, continueAvailability, readWhatsappContinue, websiteChatConfig, type ContinueResult } from "../../whatsapp-continue.service";
 import { orderVerifyGate, type OrderGate, type OrderGateDeps } from "./order-verify-gate";
 import { ORDER_VERIFY_LINES, readOrderVerification, startOrderVerification, confirmOrderCode, latestOrderChallengeFor, orderGranted } from "../../order-verification.service";
@@ -1225,6 +1225,20 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   mark("load");
   live();
 
+  // Which store product is in her picture (Instagram plan P2): started first thing in the turn, before transcripts,
+  // cues and prefetch (Supervisor 12-14, test org set 1: started 1 s in and waited 10 s, the match was late on 11 of 22
+  // photos and the reply said 7 times that the store does not carry an item it does). Her own photo of this turn, else
+  // a photo of her last few messages (a question a turn later is about it; a late match finished since is cached by
+  // message id, so it comes back at once). Only for tenants with product cards on; a turn the model skips ignores it.
+  const ownTurnRows: any[] = (picked as any[]).length ? (picked as any[]) : (history as any[]).filter((m) => m.direction === "INBOUND").slice(-1);
+  const matchPic = visualMatchOn() && messagingCardsEnabled(input.tenantId)
+    ? pictureToMatch(ownTurnRows) ?? pictureToMatch((history as any[]).slice(-PHOTO_FOLLOW_UP_ROWS).filter((m) => m?.direction === "INBOUND"))
+    : null;
+  const matchStarted = Date.now();
+  const matchP = matchPic ? matchTurnPicture(input.tenantId, matchPic, ownTurnRows.map((m) => String(m?.body ?? "")).filter(Boolean).join("\n") || null, d.visual) : null;
+  // The wait runs from her message, not from the match's start; a replay waits from now (its messages are old).
+  const matchFrom = input.replay ? matchStarted : matchClock(history as any[], ownTurnRows, matchStarted);
+
   // The customer's voice notes of this turn as text (item 3, 2026-11-30): stored transcripts as they are, the rest
   // transcribed now (VOICE_TRANSCRIBE_VENDOR; off by default). A replay reads stored ones and writes none.
   const voiceRows: any[] = ((picked as any[]).length ? (picked as any[]) : (history as any[]).filter((m) => m.direction === "INBOUND").slice(-1)).filter((m) => m?.id && isAudioRow(m));
@@ -1716,9 +1730,6 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // reads; the reply waits for it at most VISUAL_MATCH_WAIT_MS, a late one is dropped. Fixed note, catalogue ids/titles.
   // Only for tenants with product cards on (Supervisor 12-14): the measured path (0 wrong-confident) had the photo
   // descriptions, which the describe job makes only for them. Every other tenant keeps the shared-media note, no match.
-  const matchPic = !skipModel && visualMatchOn() && messagingCardsEnabled(input.tenantId) ? pictureToMatch((picked as any[]).length ? (picked as any[]) : (history as any[]).filter((m) => m.direction === "INBOUND").slice(-1)) : null;
-  const matchStarted = Date.now();
-  const matchP = matchPic ? matchTurnPicture(input.tenantId, matchPic, typeof incoming === "string" ? incoming : null, d.visual) : null;
   const gotImages: TurnImages = skipModel || !mediaRows.length ? { parts: [], attached: [], failed: [] } : await Promise.resolve((d.images ?? turnImages)(input.tenantId, mediaRows))
     .then((r: any) => (Array.isArray(r) ? { parts: r, attached: mediaRows.slice(Math.max(0, mediaRows.length - r.length)).map((m) => m.id), failed: [] } : r))
     .catch((e: any) => ({ parts: [], attached: [], failed: mediaRows.map((m) => ({ id: m.id, reason: "fetch_failed" as const, detail: String(e?.message ?? "").slice(0, 40) })) }));
@@ -1726,9 +1737,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // Instagram context (B1.4): its note when its picture is attached; otherwise, as before, the shared-media note.
   const igKind = igTurnRows.length ? attachedIgContext(igTurnRows, gotImages.attached) : null;
   const igNote = igKind ? IG_CONTEXT_NOTES[igKind] : igTurnRows.length && SHARED_MEDIA.test(String(incoming ?? "")) ? SHARED_MEDIA_NOTE : null;
-  const matched = matchP ? await waitForMatch(matchP, matchStarted) : null;
+  const matched = matchP && !skipModel ? await waitForMatch(matchP, matchFrom) : null;
   // A late match: a fixed note so the reply neither claims nor denies the item (visual-note LATE_PICTURE_NOTE).
-  const pictureNote = matchP && !matched ? LATE_PICTURE_NOTE : visualNote(matched);
+  const pictureNote = matchP && !skipModel && !matched ? LATE_PICTURE_NOTE : visualNote(matched);
   // The product in her picture, read by its id (2026-12-14, test org ec0e14cc: "יש לכם את זה?" with a high match on a
   // blazer in stock, nothing read it, and the reply handed over for "no stock data"). The note says its price and stock
   // come from the store's live data: this is that data, a source like any product block. Any connected store that reads
@@ -1792,7 +1803,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   if (queryFrom) (trace as any).queryFrom = queryFrom;
   if (knowledgeQuery !== searchText && !aboutFocus) (trace as any).followUpQuery = knowledgeQuery.slice(0, 160);
   if (imageParts.length) (trace as any).images = imageParts.length;
-  if (matchP) (trace as any).visualMatch = matched ? { confidence: matched.confidence, source: matched.source, products: matched.products.map((p) => p.productId), ...(matchRead ? { read: matchRead } : {}) } : { late: true };
+  // fromInboundMs: how long before the match started her message came (the wait counts from it).
+  if (matchP && !skipModel) (trace as any).visualMatch = { ...(matched ? { confidence: matched.confidence, source: matched.source, products: matched.products.map((p) => p.productId), ...(matchRead ? { read: matchRead } : {}) } : { late: true }), fromInboundMs: matchStarted - matchFrom };
   if (voiceRows.length) (trace as any).voice = { notes: voiceRows.length, heard: [...voice.texts.values()].filter(Boolean).length, empty: [...voice.texts.values()].filter((t) => !t).length, failed: voice.failed.map((f) => f.reason) };
   if (gotImages.attached.some((id) => earlierRows.some((m) => m.id === id))) (trace as any).imagesEarlier = gotImages.attached.filter((id) => earlierRows.some((m) => m.id === id)).length;
   if (gotImages.failed.length) (trace as any).imagesFailed = gotImages.failed.map((f) => f.reason);
