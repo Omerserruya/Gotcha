@@ -24,6 +24,8 @@ import { stablePrefixOf } from "./prompt-builder.service";
 export interface AIRequestParams {
   tenantId: string;
   model?: string;
+  /** A fixed seed, for calls that should answer the same way each time (the photo match); unset for everything else. */
+  seed?: number;
   // Loosened to `any[]` so callers can pass tool/tool-call roles (OpenAI's
   // ChatCompletionMessageParam is a union that includes those variants).
   messages: any[];
@@ -435,6 +437,7 @@ export async function generateResponse(params: AIRequestParams): Promise<AIRespo
   if (params.responseFormat) {
     requestParams.response_format = params.responseFormat;
   }
+  if (typeof params.seed === "number") (requestParams as any).seed = params.seed;
   let toolNameMap: Map<string, string> | null = null;
   if (params.tools && params.tools.length > 0) {
     const s = sanitizeToolsForOpenAI(params.tools);
