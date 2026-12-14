@@ -54,7 +54,7 @@ import type { StateLane } from "../contract";
 import type { AIBotReplyResult } from "../../ai-bot.service";
 import { TASK_BUDGET, prefetchTimeoutMs, productWaitMs, v3Models, type TaskType } from "./flags";
 import { keywordCues, embeddingCues, smallTalk, taskType, KNOWLEDGE_CUE, type Cues } from "./cues";
-import { prefetch, itemsOf, withVariations, variableProductId, compactProduct, FOCUS_VARIATIONS_MAX, type PrefetchDeps } from "./prefetch";
+import { prefetch, itemsOf, withVariations, variableProductId, compactProduct, FOCUS_VARIATIONS_MAX, NAMED_MAX, type PrefetchDeps } from "./prefetch";
 import { buildV3Prefix, buildV3MicroPrefix, prefixHash, renderTurnContext, renderOwnerFirst, ownerFirstOn, v3RespondTool, cardIdsOn, V3_PROMPT_VERSION } from "./prompt";
 import { turnImages, isImageRow, MAX_TURN_IMAGES, type TurnMediaRow, type TurnImages } from "./images";
 import { pictureToMatch, matchTurnPicture, waitForMatch, visualNote, visualMatchOn, type VisualDeps } from "./visual-note";
@@ -1415,6 +1415,20 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     products: storePlatform ? (q) => d.adapter({ tenantId: input.tenantId, conversationId: input.conversationId, contactId: (contact as any)?.id, accessScope: "customer", purpose: "prefetch",
       toolFunctionName: storePlatform === "woocommerce" ? "woocommerce.list_products" : "shopify.search_products",
       args: storePlatform === "woocommerce" ? cleanSearchArgs({ query: q, per_page: 6, lang: locale } as any, spokenOnly(incoming)) : { query: q, first: 6 } }) : null,
+    // A product the knowledge names, by the catalogue the cards read (cards.ts namedInReply): read by its id so its
+    // price and stock are in the turn (2026-12-14, Smoovee 39102fbf). Woo only: the id read is woocommerce.get_product.
+    namedIn: storePlatform === "woocommerce"
+      ? async (text, have) => {
+        const pt = await productTurnP;
+        if (!pt) return null;
+        let catalogue: ShownProduct[] | null = null;
+        try { catalogue = d.catalogue(pt, locale); } catch { catalogue = null; }
+        const refs = namedInReply(text, catalogue ?? []).map((p) => p.ref).filter((r) => /^\d+$/.test(r) && !have.has(r)).slice(0, NAMED_MAX);
+        if (!refs.length) return null;
+        const got = await Promise.all(refs.map((ref) => d.adapter({ tenantId: input.tenantId, conversationId: input.conversationId, contactId: (contact as any)?.id, accessScope: "customer", toolFunctionName: "woocommerce.get_product", args: { product_id: ref, lang: locale } }).catch(() => null)));
+        return got.flatMap((g) => itemsOf(g).slice(0, 1));
+      }
+      : null,
     // The product in play, and its variations when it has them (prefetch.ts withVariations): a question about its
     // options is answered from them.
     focusProduct: focusRef && /^\d+$/.test(focusRef) && storePlatform === "woocommerce"
@@ -2925,6 +2939,14 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   trace.handoffWhy = handoff;
   const statusOf = (o: string): V3TurnResult["actions"][number]["status"] => o === "ok" || o === "simulated" ? "executed" : o === "approval" ? "pending_approval" : o === "denied" ? "refused" : "failed";
   const actions = records.filter((r) => WRITE_TOOL(r.tool)).map((r) => ({ tool: r.tool, status: statusOf(String(r.outcome ?? r.decision)), approvalRequestId: turnTools.approvals.find((a) => a.tool === r.tool)?.approvalRequestId }));
+  // The playbook the reply followed becomes a skill run, as legacy records it (skill-runs.ts). Live turns the model
+  // answered only; after the reply, never in its way.
+  if (lane === "live" && !skipModel && out) {
+    void recordV3SkillRun({
+      tenantId: input.tenantId, conversationId: input.conversationId, aiAgentId: config.id, skills: skills as any,
+      named: out.skill, records, surface: (surface.tools ?? []).map((t: any) => String(t?.function?.name ?? "")), handedOver: !!handoff,
+    }, d.skillRuns).catch((e: any) => console.warn("[v3] skill run record failed:", e?.message));
+  }
   // The products the reply names, by the cards' own reading (cards.ts namedInReply: its title, its model word, or its
   // whole head in the model's own words). None named and the product in focus was read for an answer: it stays in focus
   // (2026-11-28, prod, Teva: "29 ש״ח לקילו" named nothing and the next turn had no product to read).
