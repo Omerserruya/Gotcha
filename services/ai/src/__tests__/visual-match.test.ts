@@ -681,9 +681,27 @@ describe("a look: an outfit matched item by item (Omer 12-14)", () => {
     const part = (conf: "high" | "medium", ids: string[], type: string) => ({ confidence: conf, products: ids.map(c), reason: "", described: item(type, []), candidates: 3, usage: { calls: 0, inputTokens: 0, outputTokens: 0, ms: 0 } });
     const usage = { calls: 0, inputTokens: 0, outputTokens: 0, ms: 0 };
     expect(lookResult([part("high", ["a"], "coat"), part("medium", ["a"], "blazer")], usage).look).toBeUndefined();
-    const r = lookResult([part("medium", ["a", "b"], "coat"), part("high", ["a"], "shirt"), part("medium", ["c"], "pants")], usage);
-    expect(r.look?.map((l) => l.products.map((p) => p.productId))).toEqual([["a"], ["b"], ["c"]]);
-    expect(r.products.map((p) => p.productId)).toEqual(["a", "b", "c"]);
+    const r = lookResult([part("medium", ["a", "b"], "coat"), part("high", ["a"], "shirt"), part("high", ["c"], "pants")], usage);
+    expect(r.look?.map((l) => l.products.map((p) => p.productId))).toEqual([["a"], ["c"], ["b"]]);
+    expect(r.products.map((p) => p.productId)).toEqual(["a", "c", "b"]);
+  });
+  it("★ a lesser item counts only when sure (12-14: an outfit's sweatpants were a \"possibly\" on 3 not-sold photos)", () => {
+    const c = (id: string) => ({ productId: id, storeKey: "s", title: id, imageUrl: null, permalink: null, score: 1 });
+    const part = (conf: "high" | "medium" | "none", ids: string[], type: string, reason = "") => ({ confidence: conf, products: ids.map(c), reason, described: item(type, []), candidates: 3, candidateIds: ["x"], usage: { calls: 0, inputTokens: 0, outputTokens: 0, ms: 0 } });
+    const usage = { calls: 0, inputTokens: 0, outputTokens: 0, ms: 0 };
+    // The main item not in the store, the lesser one unsure: none, as before the look.
+    const none = lookResult([part("none", [], "hoodie", "Not the same hoodie."), part("medium", ["2375"], "sweatpants")], usage);
+    expect(none.confidence).toBe("none");
+    expect(none.reason).toBe("Not the same hoodie.");
+    // The main item unsure, a lesser one unsure: the main item alone, no look.
+    const main = lookResult([part("medium", ["j1", "j2"], "jacket"), part("medium", ["1802"], "jeans")], usage);
+    expect(main.look).toBeUndefined();
+    expect(main.products.map((p) => p.productId)).toEqual(["j1", "j2"]);
+    // A lesser item that is sure: a look.
+    expect(lookResult([part("medium", ["j1"], "jacket"), part("high", ["p9"], "pants")], usage).look?.length).toBe(2);
+    // Only a lesser item, unsure: none, saying why.
+    const lesser = lookResult([part("medium", [], "jacket"), part("medium", ["1802"], "jeans")], usage);
+    expect(lesser.confidence).toBe("none");
   });
   it("cleanLook: an older single-item answer is one item; a named number out of range names none; no items is none", () => {
     expect(cleanLook(JSON.parse(desc("dress (שמלה)", ["black"])))!.items.length).toBe(1);

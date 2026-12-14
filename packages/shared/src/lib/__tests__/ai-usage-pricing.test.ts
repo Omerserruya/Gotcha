@@ -1,8 +1,9 @@
 import { describe, it, expect } from "vitest";
 import { AI_MODEL_PRICING, resolveModelPricing, estimateAICost, computeAICostUsd } from "../ai-usage";
+import { PLATFORM_DEFAULT_MODEL } from "../platform-models";
 
 describe("resolveModelPricing", () => {
-  it("resolves the platform default model exactly", () => {
+  it("resolves a listed model exactly", () => {
     expect(resolveModelPricing("gpt-5-mini")).toEqual(AI_MODEL_PRICING["gpt-5-mini"]);
   });
 
@@ -12,9 +13,14 @@ describe("resolveModelPricing", () => {
     expect(resolveModelPricing("gpt-5-nano-preview")).toEqual(AI_MODEL_PRICING["gpt-5-nano"]);
   });
 
-  it("falls back to gpt-5-mini rates for unknown models and null", () => {
-    expect(resolveModelPricing("claude-fable-5")).toEqual(AI_MODEL_PRICING["gpt-5-mini"]);
-    expect(resolveModelPricing(null)).toEqual(AI_MODEL_PRICING["gpt-5-mini"]);
+  it("falls back to the platform default model's rates (gpt-6-luna, 81b3105de) for unknown models and null", () => {
+    expect(resolveModelPricing("claude-fable-5")).toEqual(AI_MODEL_PRICING[PLATFORM_DEFAULT_MODEL]);
+    expect(resolveModelPricing(null)).toEqual(AI_MODEL_PRICING[PLATFORM_DEFAULT_MODEL]);
+    expect(PLATFORM_DEFAULT_MODEL).toBe("gpt-6-luna");
+  });
+
+  it("a retired model keeps its own row: usage recorded on it prices as it was billed", () => {
+    expect(resolveModelPricing("gpt-5-mini")).toEqual({ prompt: 0.25, completion: 2.0, cachedPrompt: 0.025 });
   });
 });
 

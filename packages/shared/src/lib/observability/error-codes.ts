@@ -29,6 +29,14 @@ export const ERROR_CODES = {
   ai_rate_limit: "ai_rate_limit",
   /** The model returned output that failed schema or parse validation. */
   ai_invalid_output: "ai_invalid_output",
+  /**
+   * The provider no longer serves the model named, or never did (retired, not found). Every call to it fails until a
+   * setting or the code changes, however few calls a feature makes (gpt-5-mini went 38 h silent on 2026-12-11/13).
+   * Sent once per model per hour, tagged with the model and the feature that hit it.
+   */
+  ai_model_unavailable: "ai_model_unavailable",
+  /** A feature that made AI calls yesterday made none today by midday: something upstream stopped it, quietly. */
+  ai_feature_silent: "ai_feature_silent",
 
   // ── HITL: #gotcha-ai-ops ──────────────────────────────────────────────────
   /** An approval request could not be created, so nobody can approve it. */
@@ -124,6 +132,8 @@ export const CODE_CHANNEL: Record<ErrorCode, "#gotcha-security" | "#gotcha-ai-op
   ai_timeout: "#gotcha-ai-ops",
   ai_rate_limit: "#gotcha-ai-ops",
   ai_invalid_output: "#gotcha-ai-ops",
+  ai_model_unavailable: "#gotcha-ai-ops",
+  ai_feature_silent: "#gotcha-ai-ops",
 
   hitl_request_creation_failed: "#gotcha-ai-ops",
   hitl_notification_failed: "#gotcha-ai-ops",

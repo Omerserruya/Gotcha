@@ -35,6 +35,11 @@ describe("tags an alert can filter on", () => {
     expect(buildFailureTags(base).provider).toBeUndefined();
   });
 
+  it("adds extra low-cardinality tags (model, feature) without ever replacing the contract tags", () => {
+    const t = buildFailureTags({ ...base, errorCode: ERROR_CODES.ai_model_unavailable, provider: "openai", tags: { model: "gpt-5-mini", feature: "summary", error_code: "x", service: "y" } });
+    expect(t).toEqual({ error_code: "ai_model_unavailable", domain: "ai", service: "ai", provider: "openai", model: "gpt-5-mini", feature: "summary" });
+  });
+
   it.each([
     ["ai", "core-backend"],
     ["conversation", "core-backend"],

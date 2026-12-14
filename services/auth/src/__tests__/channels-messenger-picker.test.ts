@@ -128,6 +128,12 @@ vi.mock("@chatcenter/shared", async () => {
           Object.assign(row, data);
           return row;
         },
+        // The takeover releases another workspace's row with it (lib/channel-claim, 7682da132).
+        updateMany: async ({ where, data }: any) => {
+          const rows = DB.rows.filter((r) => matches(r, where));
+          for (const r of rows) Object.assign(r, data);
+          return { count: rows.length };
+        },
       },
       routerRule: { findMany: async () => [], create: async (a: any) => a.data, update: async (a: any) => a.data },
       $transaction: async (ops: any[]) => Promise.all(ops),
@@ -191,7 +197,9 @@ const select = (session: string, pageIds: unknown) => request(app).post("/api/ch
 const sessionOf = (location: string) => new URL(location).searchParams.get("session")!;
 const byExternal = (externalId: string) => DB.rows.find((r) => r.externalId === externalId);
 const page = (id: string, extra: Record<string, unknown> = {}) => ({ id, name: `Page ${id}`, access_token: `pat_${id}`, category: "Shop", ...extra });
-const row = (o: Record<string, unknown>) => ({ id: `ca_${++DB.seq}`, channel: "MESSENGER", connectionStatus: "CONNECTED", lastError: null, ...o });
+const row = (o: Record<string, unknown>) => ({ id: `ca_${++DB.seq}`, channel: "MESSENGER", connectionStatus: "CONNECTED", isActive: true, lastError: null, ...o });
+/** Another workspace's row after a takeover: released (renamed out of the way), off, its credentials cleared. */
+const releasedOf = (tenantId: string, externalId: string) => DB.rows.find((r) => r.tenantId === tenantId && String(r.externalId).startsWith(`${externalId}:released:`));
 
 /** Run the redesign callback with three Pages and return the session id. */
 async function grantThree(): Promise<string> {
@@ -276,13 +284,14 @@ describe("★ callback, redesign flow, exactly one Page connects itself", () => 
     expect(byExternal("pg_x")).toBeUndefined();
   });
 
-  it("★ a lone Page another workspace owns lands on already_connected, and theirs is untouched", async () => {
+  it("★ a lone Page another workspace owns is taken over: connected here, theirs released (7682da132)", async () => {
     DB.rows.push(row({ tenantId: "tenant_b", externalId: "pg_a", credentials: "theirs", connectedBy: "u_b" }));
     A.pages = [page("pg_a")];
     const r = await callback("redesign_studio");
-    expect(r.headers.location).toBe(`${V2}?platform=messenger&error=already_connected`);
-    expect(byExternal("pg_a")).toMatchObject({ tenantId: "tenant_b", credentials: "theirs", connectedBy: "u_b" });
-    expect(A.subscribed).toEqual([]);
+    expect(r.headers.location).toBe(`${V2}?connected=messenger&count=1`);
+    expect(byExternal("pg_a")).toMatchObject({ tenantId: "tenant_a" });
+    expect(releasedOf("tenant_b", "pg_a")).toMatchObject({ isActive: false, connectionStatus: "DISCONNECTED", credentials: {}, connectedBy: "u_b" });
+    expect(A.subscribed).toEqual(["pg_a"]);
   });
 
   it("no plan room for the one new Page: limit_reached, nothing written", async () => {
@@ -315,11 +324,15 @@ describe("★ callback, v1 flow: still connects every Page", () => {
     expect(A.subscribed).toEqual([]);
   });
 
-  it("★ nothing saved is no longer connected&count=0: every Page taken elsewhere is already_connected", async () => {
+  it("★ every Page held by another workspace is taken over: connected, count=2, theirs released (7682da132)", async () => {
     DB.rows.push(row({ tenantId: "tenant_b", externalId: "pg_a" }), row({ tenantId: "tenant_b", externalId: "pg_b" }));
     A.pages = [page("pg_a"), page("pg_b")];
     const r = await callback();
-    expect(r.headers.location).toBe("https://dev.example.test/settings/channels?error=already_connected");
+    expect(r.headers.location).toBe("https://dev.example.test/settings/channels?connected=messenger&count=2");
+    expect(byExternal("pg_a")).toMatchObject({ tenantId: "tenant_a" });
+    expect(byExternal("pg_b")).toMatchObject({ tenantId: "tenant_a" });
+    expect(releasedOf("tenant_b", "pg_a")).toMatchObject({ isActive: false, connectionStatus: "DISCONNECTED" });
+    expect(releasedOf("tenant_b", "pg_b")).toMatchObject({ isActive: false, connectionStatus: "DISCONNECTED" });
   });
 
   it("Pages none of which carry a token are no_pages, not count=0", async () => {
@@ -342,14 +355,14 @@ describe("★ callback, v1 flow: still connects every Page", () => {
 });
 
 describe("★ GET /messenger/candidates", () => {
-  it("names, ids and standing; never a token", async () => {
+  it("names, ids and standing; never a token (another workspace's Page is not 'taken': a connect takes it over)", async () => {
     DB.rows.push(row({ tenantId: "tenant_a", externalId: "pg_a" }), row({ tenantId: "tenant_b", externalId: "pg_b" }));
     const session = await grantThree();
     const r = await candidates(session);
     expect(r.status).toBe(200);
     expect(r.body.data.pages).toEqual([
       { id: "pg_a", name: "Page pg_a", category: "Shop", connectedHere: true, takenElsewhere: false },
-      { id: "pg_b", name: "Page pg_b", category: "Shop", connectedHere: false, takenElsewhere: true },
+      { id: "pg_b", name: "Page pg_b", category: "Shop", connectedHere: false, takenElsewhere: false },
       { id: "pg_c", name: "Page pg_c", category: "Shop", connectedHere: false, takenElsewhere: false },
     ]);
     expect(Date.parse(r.body.data.expiresAt)).not.toBeNaN();
@@ -433,7 +446,7 @@ describe("★ POST /messenger/select", () => {
     expect(A.subscribed).toEqual(["pg_b"]);
   });
 
-  it("★ a Page another workspace owns is reported taken and never overwritten", async () => {
+  it("★ a Page another workspace owns is taken over: a new row here, theirs released with its history (7682da132)", async () => {
     DB.rows.push(row({ tenantId: "tenant_b", externalId: "pg_b", credentials: "theirs", connectedBy: "u_b", displayName: "Theirs" }));
     const session = await grantThree();
     const r = await select(session, ["pg_a", "pg_b"]);
@@ -441,28 +454,39 @@ describe("★ POST /messenger/select", () => {
     expect(r.body.data).toEqual({
       results: [
         { id: "pg_a", name: "Page pg_a", status: "connected", subscribed: true },
-        { id: "pg_b", name: "Page pg_b", status: "taken", subscribed: false },
+        { id: "pg_b", name: "Page pg_b", status: "connected", subscribed: true },
       ],
-      connected: 1,
+      connected: 2,
     });
-    expect(byExternal("pg_b")).toMatchObject({ tenantId: "tenant_b", credentials: "theirs", connectedBy: "u_b", displayName: "Theirs" });
-    expect(A.subscribed).toEqual(["pg_a"]);
+    expect(byExternal("pg_b")).toMatchObject({ tenantId: "tenant_a" });
+    expect(releasedOf("tenant_b", "pg_b")).toMatchObject({ isActive: false, connectionStatus: "DISCONNECTED", credentials: {}, connectedBy: "u_b", displayName: "Theirs" });
+    expect(A.subscribed).toEqual(["pg_a", "pg_b"]);
   });
 
-  it("every chosen Page taken: 409 none_connected with the results, the session kept", async () => {
+  it("a takeover that loses a race (their row moved meanwhile) is still reported taken: 409 none_connected, the session kept", async () => {
     DB.rows.push(row({ tenantId: "tenant_b", externalId: "pg_b" }));
     const session = await grantThree();
-    const r = await select(session, ["pg_b"]);
-    expect(r.status).toBe(409);
-    expect(r.body).toEqual({
-      error: "none_connected",
-      code: "NONE_CONNECTED",
-      data: { results: [{ id: "pg_b", name: "Page pg_b", status: "taken", subscribed: false }], connected: 0 },
-    });
+    // Their row changes between the read and the release: the guarded updateMany matches nothing.
+    const { prisma } = await import("@chatcenter/shared");
+    const ca: any = (prisma as any).channelAccount;
+    const real = ca.updateMany;
+    ca.updateMany = async () => ({ count: 0 });
+    try {
+      const r = await select(session, ["pg_b"]);
+      expect(r.status).toBe(409);
+      expect(r.body).toEqual({
+        error: "none_connected",
+        code: "NONE_CONNECTED",
+        data: { results: [{ id: "pg_b", name: "Page pg_b", status: "taken", subscribed: false }], connected: 0 },
+      });
+    } finally {
+      ca.updateMany = real;
+    }
+    expect(byExternal("pg_b")).toMatchObject({ tenantId: "tenant_b" });
     expect((await select(session, ["pg_a"])).status).toBe(200);
   });
 
-  it("★ capacity counts only NEW Pages: a reconnect needs no seat, one new Page needs one", async () => {
+  it("★ capacity counts only NEW Pages: a reconnect needs no seat; a new Page, or one taken over, needs one", async () => {
     // Two live channels on a plan of two: full.
     DB.rows.push(
       row({ tenantId: "tenant_a", externalId: "pg_a", credentials: "old" }),
@@ -472,22 +496,30 @@ describe("★ POST /messenger/select", () => {
     L.limit = 2;
     const session = await grantThree();
 
-    const reconnectOnly = await select(session, ["pg_a", "pg_c"]);
+    const reconnectOnly = await select(session, ["pg_a"]);
     expect(reconnectOnly.status).toBe(200);
     expect(L.calls).toEqual([]);
-    expect(reconnectOnly.body.data.results.map((x: any) => x.status)).toEqual(["reconnected", "taken"]);
+    expect(reconnectOnly.body.data.results.map((x: any) => x.status)).toEqual(["reconnected"]);
 
+    // Another workspace's Page comes here on a connect (7682da132), so it takes a seat like a new one.
     const again = await grantThree();
+    const withTakeover = await select(again, ["pg_a", "pg_c"]);
+    expect(withTakeover.status).toBe(402);
+    expect(withTakeover.body).toMatchObject({ code: "PLAN_LIMIT_REACHED", feature: "limit:channels", limit: 2, current: 2 });
+    expect(L.calls).toEqual([{ current: 2, adding: 1 }]);
+    expect(byExternal("pg_c")).toMatchObject({ tenantId: "tenant_b" });
+
     const withNew = await select(again, ["pg_a", "pg_b", "pg_c"]);
     expect(withNew.status).toBe(402);
-    expect(withNew.body).toMatchObject({ code: "PLAN_LIMIT_REACHED", feature: "limit:channels", limit: 2, current: 2 });
-    expect(L.calls).toEqual([{ current: 2, adding: 1 }]);
+    expect(L.calls[1]).toEqual({ current: 2, adding: 2 });
     expect(byExternal("pg_b")).toBeUndefined();
 
-    L.limit = 3;
+    L.limit = 4;
     expect((await select(again, ["pg_a", "pg_b", "pg_c"])).status).toBe(200);
-    expect(L.calls[1]).toEqual({ current: 2, adding: 1 });
+    expect(L.calls[2]).toEqual({ current: 2, adding: 2 });
     expect(byExternal("pg_b")).toMatchObject({ tenantId: "tenant_a" });
+    expect(byExternal("pg_c")).toMatchObject({ tenantId: "tenant_a" });
+    expect(releasedOf("tenant_b", "pg_c")).toMatchObject({ isActive: false, connectionStatus: "DISCONNECTED" });
   });
 
   it("a DISCONNECTED Page of ours takes a seat again when it comes back", async () => {

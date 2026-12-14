@@ -315,6 +315,9 @@ import { startVisualDescribeScheduler } from "./services/visual-match.service";
 startVisualDescribeScheduler().catch((err) => console.error("[visual-describe] failed to start:", err?.message));
 import { startBoughtTogetherScheduler } from "./services/bought-together.service";
 startBoughtTogetherScheduler().catch((err) => console.error("[bought-together] failed to start:", err?.message));
+// A feature that went quiet (2026-12-14): daily at noon, a feature with calls yesterday and none today is reported.
+import { startFeatureSilenceScheduler } from "./services/feature-silence.service";
+startFeatureSilenceScheduler().catch((err) => console.error("[feature-silence] failed to start:", err?.message));
 // Relevance labels for every conversation of every tenant unless RELEVANCE_CLASSIFY_EXCLUDE names it ("*" = none).
 import { startRelevanceWorker } from "./workers/relevance/worker";
 startRelevanceWorker();

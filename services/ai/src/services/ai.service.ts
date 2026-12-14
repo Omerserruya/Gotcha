@@ -475,6 +475,7 @@ export async function generateResponse(params: AIRequestParams): Promise<AIRespo
       )),
     }),
     params.signal,
+    { model, feature: laneFeature(type) },
   );
   const llmDurationMs = Date.now() - llmStartedAt;
 
@@ -593,6 +594,9 @@ export async function generateEmbedding(params: EmbeddingRequestParams): Promise
   const response = await client.embeddings.create({
     model,
     input: params.input.replace(/\n/g, " ").trim(),
+  }).catch((err: any) => {
+    if (isModelUnavailable(err)) reportModelUnavailable(err, model, laneFeature("embedding"));
+    throw err;
   });
 
   const usage = {
@@ -631,6 +635,9 @@ export async function generateEmbeddings(params: { tenantId: string; inputs: str
   const response = await client.embeddings.create({
     model,
     input: params.inputs.map((t) => t.replace(/\n/g, " ").trim() || "-"),
+  }).catch((err: any) => {
+    if (isModelUnavailable(err)) reportModelUnavailable(err, model, laneFeature(params.feature ?? "embedding"));
+    throw err;
   });
   trackAIUsage({
     tenantId: params.tenantId,
@@ -703,6 +710,10 @@ export async function* streamResponse(params: AIRequestParams): AsyncGenerator<A
       const s = await (client as any).responses.create({ ...toResponsesRequest(req), stream: true }, params.signal ? { signal: params.signal } : undefined);
       return chatChunksFromResponsesStream(s);
     },
+  }).catch((err: any) => {
+    // A streamed call has no retry wrapper: a model the provider does not serve is reported here.
+    if (isModelUnavailable(err)) reportModelUnavailable(err, model, laneFeature(type));
+    throw err;
   });
   let reasoningTokens: number | null = null;
 
@@ -843,6 +854,7 @@ function isRetryable(err: any): boolean {
  * misfiled as a provider outage sends someone looking at the wrong dashboard.
  */
 export function classifyLlmFailure(err: any) {
+  if (isModelUnavailable(err)) return ERROR_CODES.ai_model_unavailable;
   const status = err?.status ?? err?.response?.status;
   if (status === 429) return ERROR_CODES.ai_rate_limit;
   if (status === 408) return ERROR_CODES.ai_timeout;
@@ -853,10 +865,53 @@ export function classifyLlmFailure(err: any) {
   return ERROR_CODES.ai_provider_failure;
 }
 
+/**
+ * The provider no longer serves the model named, or never did (2026-12-14): gpt-5-nano (12-12) and gpt-5-mini (12-11)
+ * were shut down and every call to them failed, and a low-volume feature never reached the provider-failure alert's
+ * rate. A 404, or a 400 whose message names the model as gone, or OpenAI's model_not_found code.
+ */
+export function isModelUnavailable(err: any): boolean {
+  if (!err || isAbort(err)) return false;
+  const status = err?.status ?? err?.response?.status;
+  const code = String(err?.code ?? err?.error?.code ?? "");
+  if (code === "model_not_found") return true;
+  if (status !== 404 && status !== 400) return false;
+  const msg = String(err?.error?.message ?? err?.message ?? "");
+  return /\bmodel\b/i.test(msg) && /(does not exist|not found|deprecated|retired|shut ?down|no longer (?:available|supported))/i.test(msg);
+}
+
+/** One alert per model per hour: enough to page, never a flood (each process keeps its own clock). */
+export const MODEL_ALERT_EVERY_MS = 60 * 60_000;
+const modelAlertAt = new Map<string, number>();
+/** Tests only. */
+export function resetModelAlerts(): void { modelAlertAt.clear(); }
+
+/**
+ * Report a model the provider does not serve: an error-level ai_model_unavailable event tagged with the model and the
+ * feature, at most once per model per hour; a log line every time. Returns whether an event was sent.
+ */
+export function reportModelUnavailable(err: any, model: string, feature: string, now: number = Date.now()): boolean {
+  const status = err?.status ?? err?.response?.status ?? null;
+  console.error(`[aiService] model ${model} is not served (status=${status ?? "-"}, feature=${feature}): ${String(err?.message ?? "").slice(0, 160)}`);
+  const last = modelAlertAt.get(model);
+  if (last != null && now - last < MODEL_ALERT_EVERY_MS) return false;
+  modelAlertAt.set(model, now);
+  reportOperationalFailure({
+    errorCode: ERROR_CODES.ai_model_unavailable,
+    domain: "ai",
+    service: "ai",
+    provider: "openai",
+    cause: err,
+    tags: { model: model || "unknown", feature: feature || "unknown" },
+    context: { status },
+  });
+  return true;
+}
+
 export async function callWithRetry<T>(
   fn: () => Promise<T>,
   signal?: AbortSignal,
-  opts: { maxRetries?: number; baseDelayMs?: number } = {},
+  opts: { maxRetries?: number; baseDelayMs?: number; model?: string; feature?: string } = {},
 ): Promise<T> {
   const maxRetries = opts.maxRetries ?? 2;
   const baseDelayMs = opts.baseDelayMs ?? 400;
@@ -871,6 +926,8 @@ export async function callWithRetry<T>(
         // Filing it would bury real provider outages in cancellation noise.
         if (isAbort(err) || signal?.aborted) {
           recordExpectedOutcome("ai_turn_cancelled", { attempts: attempt + 1 });
+        } else if (isModelUnavailable(err)) {
+          reportModelUnavailable(err, opts.model ?? "unknown", opts.feature ?? "unknown");
         } else {
           // Reported once, AFTER retries are exhausted - alerting on each
           // attempt would triple the rate of every transient blip.

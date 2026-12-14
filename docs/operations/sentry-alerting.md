@@ -187,6 +187,8 @@ All: **Environment** `production` · **Action** Slack → `#gotcha-ai-ops`.
 | A4 | `gotcha-core-backend` | `error_code:action_persistence_failed` | Issue Alert - first event | first event | n/a | **Manual.** The action ran and the record did not - the system's memory and the world disagree. Never auto-resolve |
 | A5 | `gotcha-core-backend` | `error_code:action_notification_failed` | Metric Alert - count | **> 10 in 15 min** (critical) | 15 min | Auto-resolves |
 | A6 | `gotcha-core-backend` | `error_code:[ai_provider_failure,ai_timeout,ai_rate_limit]` | Metric Alert - count | **> 20 in 5 min** (critical); **> 8 in 5 min** (warning) | 5 min, 1 min interval | Auto-resolves below warning for one window |
+| A7 | `gotcha-core-backend` | `error_code:ai_model_unavailable` | Issue Alert - first event | first event (the service sends at most one per model per hour, tagged `model` and `feature`) | n/a | **Manual.** Every call to that model fails until a setting or the code moves off it. A low-volume feature never reaches A6: gpt-5-mini's shutdown (2026-12-11) stopped summaries, suggestions and briefs for 38 h |
+| A8 | `gotcha-core-backend` | `error_code:ai_feature_silent` | Issue Alert - first event | first event (daily check at 12:00 Asia/Jerusalem, tagged `feature`) | n/a | **Manual.** A feature with at least 20 calls yesterday made none today: find what stopped it |
 
 **Threshold rationale.** A3 sits above A2 deliberately: provider failures are the
 common, self-healing case (a rate limit, a 502 from Shopify) and should not page
@@ -234,7 +236,7 @@ written for. This table is **derived from a test that scans the source**
 
 **28 of 34 codes emit. 6 are blocked. 0 are documented only.**
 
-### EMITTED IN PRODUCTION CODE (28)
+### EMITTED IN PRODUCTION CODE (31)
 
 | Domain | Code | Where |
 |---|---|---|
@@ -242,6 +244,8 @@ written for. This table is **derived from a test that scans the source**
 | ai | `ai_timeout` | same seam, classified by status/code |
 | ai | `ai_rate_limit` | same seam, HTTP 429 |
 | ai | `ai_invalid_output` | `output-validator.service.ts` - categories only |
+| ai | `ai_model_unavailable` | `ai.service.ts` - a model the provider does not serve (404 / model_not_found / deprecated), once per model per hour |
+| ai | `ai_feature_silent` | `feature-silence.service.ts` - daily, a feature with calls yesterday and none today by noon |
 | hitl | `hitl_request_creation_failed` | `approval-requests.ts` |
 | hitl | `hitl_notification_failed` | `event-bridge.ts` - approver notify |
 | hitl | `hitl_callback_invalid` | `approvals.ts` - unknown id |

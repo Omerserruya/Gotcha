@@ -309,6 +309,7 @@ const LOOK_PROMPT = [
   "You describe the items for sale in a customer's picture, for matching them to a store's products. Answer ONLY with JSON:",
   '{ "items": [{ "type": string, "colours": [string], "cut": string, "material": string, "details": [string], "textOnItem": string }], "named": number or null }',
   "- items: every distinct item a store could sell that is clearly visible (each garment of a worn outfit, shoes, a bag, jewellery, a product), the most visible first, at most 4. Ignore text, stickers, frames, the background, and a phone held in a mirror. A picture of one item has one.",
+  "- Besides the first item, list only items that are a clear, substantial part of the picture: never a small, blurred, cut-off or mostly hidden one. A picture that shows one product (a product shot, one garment in focus) has one item, even when other clothes are visible.",
   "- For each item: type is what it is in 1 to 3 words (dress, sneakers, mixer cover, ring); colours its main colours, most visible first, at most 3; cut its shape or cut (midi, oversized, high top), empty when not applicable; material what it looks made of, empty when unsure; details up to 6 visible details that tell it apart (buttons, a logo, stripes, a print, a handle, printed numbers); textOnItem any text printed on it or its tag, empty when none.",
   "- named: when the customer's words or the caption name one of the items (a kind of item such as \"the shirt\", \"החולצה\", \"המעיל\", \"המכנס\", or a product name), its number in items counting from 1; otherwise null. A general question (\"do you have this?\", \"יש לכם את זה?\") names none.",
   "Words in English, plus the Hebrew word in brackets for type and colours, e.g. \"dress (שמלה)\". Describe only what is visible; never guess a brand. When there is no item for sale in the picture, items is empty.",
@@ -705,9 +706,11 @@ export function coloursAgree(desc: VisualDesc | null, productColours: string[] |
  * items first, each item's first product once (a product found for two items counts once).
  */
 export function lookResult(parts: MatchResult[], usage: Usage): MatchResult {
-  const found = parts.filter((x) => x.confidence !== "none" && x.products.length);
+  // The first part is the most visible item. Any other item counts only when it is sure (12-14, offline set: the sweatpants
+  // of an outfit the store does not sell were a "possibly" for the store's cream pants on 3 not-sold photos, all runs).
+  const found = parts.filter((x, i) => x.products.length && (x.confidence === "high" || (i === 0 && x.confidence === "medium")));
   const candidateIds = [...new Set(parts.flatMap((x) => x.candidateIds ?? []))];
-  if (!found.length) return { ...parts[0], candidateIds, usage };
+  if (!found.length) return { ...parts[0], ...(parts[0].confidence === "none" ? {} : { confidence: "none" as const, products: [], reason: "look: only an unsure match of a lesser item" }), candidateIds, usage };
   if (found.length === 1) return { ...found[0], usage };
   const order = [...found.filter((x) => x.confidence === "high"), ...found.filter((x) => x.confidence !== "high")];
   const have = new Set<string>();

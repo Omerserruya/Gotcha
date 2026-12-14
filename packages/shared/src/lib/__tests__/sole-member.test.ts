@@ -87,7 +87,9 @@ describe("every automated handoff calls it", () => {
   const read = (p: string) => readFileSync(join(root, p), "utf8");
   it("bot escalation (all channels), web chat and Shopify chat, phone takeover, owner-recent, automation, approval expiry", () => {
     const sites: Array<[string, RegExp]> = [
-      ["services/incoming-worker/src/services/ai-bot.service.ts", /reason: "escalation",[\s\S]{0,120}\}\);\n[\s\S]{0,120}const soleMember = await assignSoleMemberOnHandoff\(tenantId, conversationId\);/],
+      // Since a1e6c0253 (11-26) the bot's hand-over goes through the hand-over policy, which falls back to the sole member.
+      ["services/incoming-worker/src/services/ai-bot.service.ts", /reason: "escalation",[\s\S]*?: await assignOnAiHandover\(tenantId, conversationId, aiAgentId \?\? null\);\n\s+const soleMember = assignment\.assignedAgentId;/],
+      ["packages/shared/src/lib/handover-assignment.ts", /export async function assignOnAiHandover\([\s\S]*?await assignSoleMemberOnHandoff\(tenantId, conversationId, db\)/],
       ["services/ai/src/routes/embedded-chat.ts", /assignSoleMemberOnHandoff\(conv\.tenantId, conv\.id\)/],
       ["services/ai/src/routes/shopify-chat-public.ts", /assignSoleMemberOnHandoff\(session\.tenantId, conversation\.id\)[\s\S]*assignSoleMemberOnHandoff\(session\.tenantId, conversation\.id\)/],
       ["services/incoming-worker/src/services/outbound-echo.service.ts", /aiWasDriving \|\| createdConversation \? await assignSoleMemberOnHandoff\(tenantId, conversation\.id\)/],

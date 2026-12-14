@@ -73,7 +73,7 @@ function emittedCodes(): Map<ErrorCode, string[]> {
  * and the lists must match what the scan finds.
  */
 const EXPECTED_EMITTED: ErrorCode[] = [
-  "ai_provider_failure", "ai_timeout", "ai_rate_limit", "ai_invalid_output",
+  "ai_provider_failure", "ai_timeout", "ai_rate_limit", "ai_invalid_output", "ai_model_unavailable", "ai_feature_silent",
   "hitl_request_creation_failed", "hitl_notification_failed",
   "hitl_callback_invalid", "hitl_expired", "hitl_already_consumed",
   "integration_oauth_failed", "integration_token_refresh_failed",
@@ -88,11 +88,13 @@ const EXPECTED_EMITTED: ErrorCode[] = [
   "voice_twiml_failed", "voice_media_stream_failed", "voice_transcription_failed",
   "authorization_invariant_broken", "cross_tenant_exposure",
   "irreversible_duplicate_execution",
+  // The v3 outbox reports a provider refusal of a send (services/outgoing-worker/src/workers/v3-outbox.ts).
+  "action_provider_failed",
 ];
 
 /** Blocked by the protected P0 execution routes - see the PR description. */
 const BLOCKED_BY_P0_ROUTES: ErrorCode[] = [
-  "action_execution_failed", "action_provider_failed",
+  "action_execution_failed",
   "action_persistence_failed", "action_notification_failed",
   "hitl_execution_failed", "hitl_payload_mismatch",
 ];
