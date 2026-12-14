@@ -142,7 +142,9 @@ describe("storeIgContext with its owner (B1.5, on demand): recorded once per med
     expect(second).toMatchObject({ mediaUrl: first!.mediaUrl, mediaType: "image" });
     expect(second!.expired).toBeUndefined();
     expect(d2.gets).toEqual([]);
-    expect(f).toHaveBeenCalledTimes(1);
+    // Asked again (services/ai skips a matched item and answers a tried one from its cache): a lost request heals.
+    await new Promise((r) => setTimeout(r, 0));
+    expect(f).toHaveBeenCalledTimes(2);
   });
 
   it("an expired link is recorded with why, and no match is asked for", async () => {

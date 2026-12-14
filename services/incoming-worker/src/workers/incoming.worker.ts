@@ -387,6 +387,8 @@ export async function storeIgContext(
     if (earlier.mediaType === "image" || earlier.mediaType === "video") out.mediaType = earlier.mediaType;
     else out.mediaType = /\.(mp4|mov|webm|3gp)$/i.test(earlier.mediaUrl) ? "video" : "image";
     out.caption ??= earlier.caption ?? undefined;
+    // Self-healing: a match that never ran (a lost request) runs now; one that ran is skipped or cached in services/ai.
+    void requestContentMatch(owner!.tenantId, earlier.id, deps.content);
     return out;
   }
   const url = typeof r.url === "string" ? r.url : "";
