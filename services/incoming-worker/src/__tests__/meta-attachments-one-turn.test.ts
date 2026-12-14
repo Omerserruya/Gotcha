@@ -15,7 +15,7 @@ vi.mock("../services/ai-bot.service", () => ({ buildSendContext: vi.fn(), escala
 
 import { pushPendingInbound, markInboundInflight, clearInboundInflight, v3InflightKey } from "@chatcenter/shared";
 import { instagramInboundAdapter } from "@chatcenter/shared/src/channels/instagram.adapter";
-import { splitPartIds, inflightMembers } from "@chatcenter/shared/src/channels/meta-attachments";
+import { splitPartIds, inflightMembers, isSplitContinuation } from "@chatcenter/shared/src/channels/meta-attachments";
 import { runV3TurnJob, type V3TurnEffects } from "../workers/v3-turn.worker";
 
 let clock = 5000;
@@ -97,5 +97,9 @@ describe("a text and two photos in one Instagram DM", () => {
     expect(inflightMembers({ externalMessageId: "m1#2" })).toEqual(["m1#2"]);
     expect(splitPartIds(["m1"]).size).toBe(0);
     expect(splitPartIds(["a#b", "x#2"]).size).toBe(0);
+  });
+
+  it("the second and later rows are continuations (a parked flow does not take them as its next answer)", () => {
+    expect(["m1", "m1#2", "m1#10", "#2", "a#b"].map(isSplitContinuation)).toEqual([false, true, true, false, false]);
   });
 });

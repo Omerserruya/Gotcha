@@ -12,6 +12,9 @@
  * A text that came WITH attachments keeps its text row first. Only real media rides along with a text: a link
  * preview or template card ("share", "fallback", "template") attached to a text is the text's own decoration, and
  * reading it as a second message would answer the customer twice.
+ *
+ * Note for a future Meta unsend/reaction event: Meta names the bare mid, which is only the FIRST row. An unsend has to
+ * remove "<mid>#n" too (the adapters emit no such event today, 2026-12-14).
  */
 import type { MessageContent } from "./types";
 
@@ -64,4 +67,9 @@ export function inflightMembers(msg: { externalMessageId?: unknown; partIds?: un
   const own = typeof msg?.externalMessageId === "string" && msg.externalMessageId ? [msg.externalMessageId] : [];
   const parts = Array.isArray(msg?.partIds) ? (msg!.partIds as unknown[]).filter((id): id is string => typeof id === "string" && !!id) : [];
   return own.length ? [...own, ...parts.filter((id) => id !== own[0]).slice(0, MAX_ATTACHMENTS - 1)] : [];
+}
+
+/** A row after the first of a split provider message ("<mid>#2"...): not the customer's next answer to a flow. */
+export function isSplitContinuation(externalMessageId: unknown): boolean {
+  return typeof externalMessageId === "string" && /.#\d+$/.test(externalMessageId);
 }

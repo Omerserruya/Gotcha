@@ -1,0 +1,83 @@
+/**
+ * Instagram and Messenger media saved into uploads when it arrives (B0.1, 2026-12-14): Meta's CDN links expire, so a
+ * linked image or voice note was gone from the inbox and the AI's history after a few days. Fails soft: on any miss
+ * the caller keeps the CDN link, as before.
+ */
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import os from "os";
+import path from "path";
+
+process.env.UPLOADS_DIR = path.join(os.tmpdir(), "ig-media-test-unused");
+vi.mock("@chatcenter/shared", async () => {
+  const actual = await vi.importActual<any>("@chatcenter/shared");
+  return { ...actual, prisma: {}, createWorker: vi.fn(), reportOperationalFailure: vi.fn() };
+});
+
+import { downloadMetaMedia, META_MEDIA_CAPS } from "../workers/incoming.worker";
+
+const CDN = "https://scontent.cdninstagram.com/v/t51/abc.jpg?oh=x";
+const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
+
+function deps(over: { size?: number | null; mime?: string | null; body?: Buffer; ct?: string; getThrows?: Error; writeThrows?: Error } = {}) {
+  const writes: Array<[string, Buffer]> = [];
+  const gets: string[] = [];
+  return {
+    writes, gets,
+    head: async () => ({ mime: over.mime === undefined ? "image/jpeg" : over.mime, size: over.size === undefined ? jpeg.length : over.size }),
+    get: async (u: string) => { gets.push(u); if (over.getThrows) throw over.getThrows; return { data: over.body ?? jpeg, contentType: over.ct ?? "image/jpeg" }; },
+    write: (f: string, d: Buffer) => { if (over.writeThrows) throw over.writeThrows; writes.push([f, d]); },
+  };
+}
+
+beforeEach(() => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+});
+
+describe("downloadMetaMedia", () => {
+  it("★ an Instagram photo is written under a uuid and served from uploads, with its facts", async () => {
+    const d = deps();
+    const r = await downloadMetaMedia(CDN, "image", { at: new Date("2026-12-14T10:00:00Z") }, d);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.localUrl).toMatch(/^\/api\/uploads\/[0-9a-f-]{36}\.jpg$/);
+    expect(r.displayName).toBe("image-2026-12-14.jpg");
+    expect(r.media).toEqual({ mimeType: "image/jpeg", byteSize: jpeg.length, originalName: null });
+    expect(d.writes).toHaveLength(1);
+    expect(path.basename(d.writes[0][0])).toBe(r.localUrl.split("/").pop());
+  });
+
+  it("an Instagram voice note (audio/mp4) is stored as .m4a", async () => {
+    const r = await downloadMetaMedia("https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=1", "audio", {}, deps({ mime: "audio/mp4", ct: "audio/mp4" }));
+    expect(r.ok && r.localUrl.endsWith(".m4a")).toBe(true);
+  });
+
+  it("a sender's file name is kept for people, never for the stored file", async () => {
+    const r = await downloadMetaMedia("https://cdn.fbsbx.com/v/x.pdf", "document", { fileName: "../quote.html" }, deps({ mime: "application/pdf", ct: "application/pdf" }));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.displayName).toBe(".._quote.html");
+    expect(r.localUrl).toMatch(/\.bin$/); // .html is never an allowed stored extension
+  });
+
+  it("over the kind's cap by HEAD: not fetched, the link stays", async () => {
+    const d = deps({ size: META_MEDIA_CAPS.image + 1 });
+    const r = await downloadMetaMedia(CDN, "image", {}, d);
+    expect(r).toMatchObject({ ok: false, reason: "too_large", media: { byteSize: META_MEDIA_CAPS.image + 1 } });
+    expect(d.gets).toHaveLength(0);
+  });
+
+  it("a host that is not Meta's is never fetched", async () => {
+    const d = deps();
+    expect(await downloadMetaMedia("https://evil.example/x.jpg", "image", {}, d)).toMatchObject({ ok: false, reason: "not_meta" });
+    expect(await downloadMetaMedia("http://scontent.cdninstagram.com/x.jpg", "image", {}, d)).toMatchObject({ ok: false, reason: "not_meta" });
+    expect(d.gets).toHaveLength(0);
+  });
+
+  it("a failed download or an unwritable volume falls back, never throws", async () => {
+    expect(await downloadMetaMedia(CDN, "image", {}, deps({ getThrows: new Error("timeout of 15000ms exceeded") }))).toMatchObject({ ok: false, reason: "download_failed" });
+    expect(await downloadMetaMedia(CDN, "image", {}, deps({ getThrows: new Error("maxContentLength size of 10485760 exceeded") }))).toMatchObject({ ok: false, reason: "too_large" });
+    expect(await downloadMetaMedia(CDN, "image", {}, deps({ body: Buffer.alloc(0) }))).toMatchObject({ ok: false, reason: "download_failed" });
+    const eacces = Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+    expect(await downloadMetaMedia(CDN, "image", {}, deps({ writeThrows: eacces }))).toMatchObject({ ok: false, reason: "storage_failed" });
+  });
+});

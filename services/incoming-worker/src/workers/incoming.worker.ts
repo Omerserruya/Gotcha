@@ -6,7 +6,7 @@ import crypto from "crypto";
 import { handleApprovalButtonReply } from "../services/whatsapp-approval-inbound.service";
 // Deep import: the v3 pure helpers, because this file's tests mock the barrel.
 import { v3QueueEnabled, v3InflightKey, markInboundInflight, clearInboundInflight } from "@chatcenter/shared/src/lib/v3-turn";
-import { inflightMembers } from "@chatcenter/shared/src/channels/meta-attachments";
+import { inflightMembers, isSplitContinuation } from "@chatcenter/shared/src/channels/meta-attachments";
 import { prisma, createWorker, type AutomationEventJob, IncomingMessageJob, IncomingCommentJob, OutboundEchoJob, WebhookTriggerJob, HistoricalImportChunkJob, analyticsQueue, outgoingMessageQueue, publishEvent, decryptCredentials, metaGraphBaseUrl, suggestBySameName, isInboundExcluded, probeUploadsDir, describeUploadsProbe, classifyMediaFailure, reportOperationalFailure, ERROR_CODES, type MediaFailureReason, type InboundReferral } from "@chatcenter/shared";
 import { safeUploadExtension } from "@chatcenter/shared/src/lib/upload-safety";
 import { attachConversationAccount, conversationAccountScope } from "@chatcenter/shared/src/lib/channel-account-reattach";
@@ -281,6 +281,72 @@ export async function headMetaMedia(url: string): Promise<{ mime: string | null;
   }
 }
 
+/**
+ * The most we keep of one Messenger/Instagram attachment, by kind (B0.1, 2026-12-14). Above it the CDN link stays
+ * (as before) and the facts say how big it was.
+ */
+export const META_MEDIA_CAPS: Record<string, number> = {
+  image: 10 * 1024 * 1024,
+  sticker: 2 * 1024 * 1024,
+  audio: 16 * 1024 * 1024,
+  video: 25 * 1024 * 1024,
+  document: 25 * 1024 * 1024,
+};
+export const META_MEDIA_FETCH_MS = 15_000;
+
+/**
+ * A Messenger/Instagram attachment saved into uploads when it arrives (B0.1, 2026-12-14, Instagram plan).
+ *
+ * Meta's CDN links expire within days (a story's within 24h), so an image or a voice note that was only linked was
+ * gone from the inbox and from the AI's history after a while. WhatsApp media was always downloaded; these were only
+ * HEADed. Now: https Meta hosts only, one HEAD for the type and size, the body only under the kind's cap, written
+ * under a uuid with an allowlisted extension. Never throws: on any failure it returns the reason, and the caller keeps
+ * the CDN link, exactly as before.
+ */
+export async function downloadMetaMedia(
+  url: string,
+  messageType: string,
+  opts: { fileName?: string; mimeType?: string; at?: Date } = {},
+  deps: { head?: typeof headMetaMedia; get?: (url: string, max: number) => Promise<{ data: Buffer; contentType: string }>; write?: (file: string, data: Buffer) => void } = {},
+): Promise<{ ok: true; localUrl: string; displayName: string; media: MediaFacts } | { ok: false; reason: "not_meta" | "too_large" | "download_failed" | "storage_failed"; media: MediaFacts }> {
+  const head = await (deps.head ?? headMetaMedia)(url);
+  const facts = mediaFacts({ declaredMime: opts.mimeType, downloadedMime: head.mime, byteSize: head.size, senderFileName: opts.fileName });
+  let host = "";
+  try { const u = new URL(url); host = u.protocol === "https:" ? u.hostname : ""; } catch { /* not a URL */ }
+  if (!host || !META_MEDIA_HOSTS.test(host)) return { ok: false, reason: "not_meta", media: facts };
+  const cap = META_MEDIA_CAPS[messageType] ?? META_MEDIA_CAPS.document;
+  if (head.size !== null && head.size > cap) return { ok: false, reason: "too_large", media: facts };
+  let got: { data: Buffer; contentType: string };
+  try {
+    got = await (deps.get ?? (async (u: string, max: number) => {
+      const r = await axios.get(u, { responseType: "arraybuffer", timeout: META_MEDIA_FETCH_MS, maxRedirects: 3, maxContentLength: max, maxBodyLength: max, validateStatus: (st) => st >= 200 && st < 300 });
+      return { data: Buffer.from(r.data), contentType: String(r.headers["content-type"] ?? "") };
+    }))(url, cap);
+  } catch (err: any) {
+    return { ok: false, reason: /maxContentLength/i.test(String(err?.message ?? "")) ? "too_large" : "download_failed", media: facts };
+  }
+  if (!got.data?.length) return { ok: false, reason: "download_failed", media: facts };
+  if (got.data.length > cap) return { ok: false, reason: "too_large", media: facts };
+  const senderExt = opts.fileName ? path.extname(opts.fileName) : "";
+  const ext = safeUploadExtension(senderExt, extensionFromMimeOrEmpty(opts.mimeType ?? head.mime ?? undefined), getExtensionFromMime(String(got.contentType).split(";")[0].trim().toLowerCase(), messageType));
+  const fileName = `${crypto.randomUUID()}${ext}`;
+  try {
+    (deps.write ?? ((f: string, d: Buffer) => fs.writeFileSync(f, d)))(path.join(UPLOADS_DIR, fileName), got.data);
+  } catch (err: any) {
+    const reason = classifyMediaFailure(err);
+    console.error(`[incoming-worker] Meta media could not be STORED (${reason}): ${err?.message}`);
+    reportOperationalFailure({ errorCode: ERROR_CODES.media_storage_unwritable, domain: "media", service: "incoming-worker", cause: err, context: { dir: UPLOADS_DIR, reason } });
+    return { ok: false, reason: "storage_failed", media: facts };
+  }
+  const media = mediaFacts({ declaredMime: opts.mimeType, downloadedMime: got.contentType || head.mime, byteSize: got.data.length, senderFileName: opts.fileName });
+  return {
+    ok: true,
+    localUrl: `${UPLOADS_BASE_URL}/${fileName}`,
+    displayName: sanitizeDisplayName(opts.fileName) || defaultMediaName(messageType, ext, opts.at ?? new Date()),
+    media,
+  };
+}
+
 function byteLengthOf(data: unknown): number | null {
   if (data && typeof (data as { byteLength?: unknown }).byteLength === "number") {
     return (data as { byteLength: number }).byteLength;
@@ -337,7 +403,7 @@ function getExtensionFromMime(contentType: string, messageType: string): string 
   const mimeMap: Record<string, string> = {
     "image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif", "image/webp": ".webp",
     "video/mp4": ".mp4", "video/webm": ".webm", "video/quicktime": ".mov",
-    "audio/ogg": ".ogg", "audio/mpeg": ".mp3", "audio/aac": ".aac",
+    "audio/ogg": ".ogg", "audio/mpeg": ".mp3", "audio/aac": ".aac", "audio/mp4": ".m4a", "audio/x-m4a": ".m4a", "audio/wav": ".wav",
     "application/pdf": ".pdf",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
@@ -679,12 +745,18 @@ async function processIncomingMessage(job: Job<IncomingMessageJob>): Promise<voi
       }
       media ??= mediaFacts({ declaredMime: senderMimeType, senderFileName });
     } else {
-      // Messenger/Instagram: URL is directly usable
-      resolvedMediaUrl = rawMediaUrl;
-      // Their facts too (2026-10-10): the CDN's own type and size, one HEAD.
-      const head = await headMetaMedia(rawMediaUrl);
-      media = mediaFacts({ declaredMime: senderMimeType, downloadedMime: head.mime, byteSize: head.size, senderFileName });
-      resolvedFileName = senderFileName;
+      // Messenger/Instagram: saved into uploads now, before Meta's link expires (B0.1, 2026-12-14). On any failure the
+      // CDN link stays, as before, with the CDN's own facts (one HEAD).
+      const saved = await downloadMetaMedia(rawMediaUrl, messageType, { fileName: senderFileName, mimeType: senderMimeType, at: new Date(normalizedMessage.timestamp ?? Date.now()) });
+      media = saved.media;
+      if (saved.ok) {
+        resolvedMediaUrl = saved.localUrl;
+        resolvedFileName = saved.displayName;
+      } else {
+        resolvedMediaUrl = rawMediaUrl;
+        resolvedFileName = senderFileName;
+        if (saved.reason !== "not_meta") console.warn(`[incoming-worker] ${channel} ${messageType} kept as a CDN link (${saved.reason})`);
+      }
     }
     // No sender name: a readable default, for the facts and the bubble alike.
     if (media && !media.originalName) {
@@ -993,6 +1065,14 @@ async function processIncomingMessage(job: Job<IncomingMessageJob>): Promise<voi
       // One responder per inbound: when one of them answered, nothing else
       // (AI employee, playbook) answers this message too. They never run while
       // a person owns the conversation (this whole block is skipped then).
+      // The second and later rows of one split Instagram/Messenger DM (a text and its photos): a run or a playbook
+      // flow parked here already took the first row as its answer, so the rest are stored and shown, never read as
+      // the answer to its NEXT question (Backend-Team 2026-12-14).
+      const parkedFlow = !!(conversation as any).automationRunId || (!!(conversation as any).chatbotNodeId && (conversation as any).handledBy === "flow");
+      if (parkedFlow && (channel === "INSTAGRAM" || channel === "MESSENGER") && isSplitContinuation(externalMessageId)) {
+        console.log(`[incoming] conv=${conversation.id}: an extra attachment of one DM while a flow waits, stored only`);
+        return;
+      }
       const { automationsForInbound, automationAnsweredBefore } = await import("../services/automation-runner.service");
       const answeredByAutomation = await automationsForInbound({
         tenantId,
