@@ -68,6 +68,13 @@ describe("★ decideComment", () => {
     const b = await decideComment(args({ mode: "live" }, old), { db: db(), fetch: model({ outcome: "dm", publicText: null, dmText: "היי", reason: "r" }).f as any, now: () => NOW });
     expect(b).toMatchObject({ outcome: "person", dmText: null });
   });
+  it("an unreadable comment time: logged and marked, never silently skipped", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const d = await decideComment(args({ mode: "live" }, { timestamp: "garbage" }), { db: db(), fetch: model({ outcome: "dm", publicText: null, dmText: "היי", reason: "r" }).f as any, now: () => NOW });
+    expect(d).toMatchObject({ outcome: "dm", policy: ["comment_time_unknown"] });
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+  });
   it("the judge errs (status, error flag, junk) or the DB throws: none, decidedBy error", async () => {
     const bad = vi.fn(async () => ({ ok: false, status: 500, json: async () => ({}) })) as any;
     expect((await decideComment(args(), { db: db(), fetch: bad, now: () => NOW })).decidedBy).toBe("error");

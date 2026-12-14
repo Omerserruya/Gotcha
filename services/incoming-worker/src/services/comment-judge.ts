@@ -142,6 +142,11 @@ export async function decideComment(
     }
     // Meta: a private reply only within 7 days of the comment.
     const at = Date.parse(String(args.comment.timestamp ?? ""));
+    // Unknown time (Backend-Team nit): not silently skipped; Meta's own refusal then marks the send failed.
+    if (!Number.isFinite(at) && (d.outcome === "dm" || d.outcome === "public_dm")) {
+      console.warn(`[comment-judge] tenant=${args.tenantId} comment=${args.comment.commentId}: no readable comment time, the 7-day window is unchecked`);
+      d = { ...d, policy: [...(d.policy ?? []), "comment_time_unknown"] };
+    }
     if (Number.isFinite(at) && now - at > PRIVATE_REPLY_DAYS * 24 * 3600 * 1000 && (d.outcome === "dm" || d.outcome === "public_dm")) {
       d = d.outcome === "public_dm" && d.publicText
         ? { ...d, outcome: "public", dmText: null, aiAgentId: undefined, policy: [...(d.policy ?? []), "older_than_7_days"] }
