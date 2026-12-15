@@ -168,3 +168,33 @@ describe("where it does not run", () => {
     expect(orderRefIn("0541112222")).toBeNull();
   });
 });
+
+describe("★ an order question with no order number, on a chat that proves no identity (support audit item 2)", () => {
+  const sys = (d: any) => ((d.generate.mock.calls[0] as any)[0].messages as any[]).filter((m) => m.role === "system").map((m) => String(m.content)).join("\n");
+  it("setting on: the model is told, before it writes, to ask only for the order number", async () => {
+    const d = deps([respond({ reply: "מה מספר ההזמנה?" })], gate());
+    await runV3Turn(say("הזמנתי לפני שבוע, איפה ההזמנה שלי?"), d);
+    expect(sys(d)).toContain("Ask only for the order number");
+    expect(sys(d)).toContain("Never ask for a phone number or an email address");
+  });
+  it("setting off: the model is told to ask for none of them and hand the order question to the team", async () => {
+    H.im = {};
+    const d = deps([respond({ reply: "הצוות יבדוק." })], gate());
+    await runV3Turn(say("הזמנתי לפני שבוע, איפה ההזמנה שלי?"), d);
+    expect(sys(d)).toContain("Do not ask for an order number, a phone number or an email address");
+  });
+  it("WhatsApp, a question that is not about an order, or no store: no such note", async () => {
+    for (const [conv, text, stores] of [
+      [{ channel: "WHATSAPP", customerExternalId: "972541112222" }, "איפה ההזמנה שלי?", [{ integration: { slug: "woocommerce" } }]],
+      [{}, "יש לכם כוסות?", [{ integration: { slug: "woocommerce" } }]],
+      [{}, "איפה ההזמנה שלי?", []],
+    ] as const) {
+      H.conv = conv; H.stores = stores as any;
+      const d = deps([respond({ reply: "בטח." })], gate());
+      // The harness's embed gives every text one vector, so every cue would match: here her text matches none.
+      d.embed = vi.fn(async (xs: string[]) => xs.map((x) => (x === text ? [1, 0] : [0, 1])));
+      await runV3Turn(say(text), d);
+      expect([text, (sys(d).match(/This chat cannot prove who the customer is/) ?? [])[0] ?? null]).toEqual([text, null]);
+    }
+  });
+});

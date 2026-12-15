@@ -61,6 +61,7 @@ import type { MatchedProduct } from "./visual-note";
 import { pictureToMatch, matchTurnPicture, waitForMatch, visualNote, visualMatchOn, matchClock, PHOTO_FOLLOW_UP_ROWS, LATE_PICTURE_NOTE, NOT_FOUND_PICTURE_NOTE, LOOK_CARDS_MAX, type VisualDeps } from "./visual-note";
 import { continueOnWhatsapp, continueAvailability, readWhatsappContinue, websiteChatConfig, type ContinueResult } from "../../whatsapp-continue.service";
 import { orderVerifyGate, type OrderGate, type OrderGateDeps } from "./order-verify-gate";
+import { IDENTITY_PROVING_CHANNELS, noIdentityReason } from "../../connectors/customer-access-guard";
 import { ORDER_VERIFY_LINES, readOrderVerification, startOrderVerification, confirmOrderCode, latestOrderChallengeFor, orderGranted } from "../../order-verification.service";
 
 /** The live order verification effects. */
@@ -1948,6 +1949,15 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   if (verifiedOrder) messages.splice(messages.length - 1, 0, { role: "system", content: `## The customer just verified order ${verifiedOrder.split(":").slice(2).join(":")} with a code sent to the phone or email stored on it\nRead that order with the ${verifiedOrder.split(":")[1]} order tools and answer what they asked about it in their earlier messages. Do not say anything about the code or the verification: a fixed line already thanks them.` });
   const coreBlock = !skipModel && (cues.orders || invoiceTurn || !!deliveryNote || !!verifiedOrder) ? renderBusinessCoreBlock(coreMap) : "";
   if (coreBlock) messages.splice(messages.length - 1, 0, { role: "system", content: `${coreBlock}\nA fact of a part comes from its system above first, then from another connected system that serves that part; only then a person.` });
+  // An order question on a chat that proves no identity (2026-12-15, support audit item 2, live dev web chat): the
+  // model asked for "the order number, or the phone or email used" before any tool ran, so the guard's refusal never
+  // reached it. The same words as the guard, told before the model writes.
+  const noIdentityNote = !skipModel && cues.orders && !!storePlatform && !verifiedOrder && !IDENTITY_PROVING_CHANNELS.has(String(conversation.channel ?? "").toUpperCase())
+    ? noIdentityReason(readOrderVerification(config.interactiveMessages).enabled) : null;
+  if (noIdentityNote) {
+    messages.splice(messages.length - 1, 0, { role: "system", content: `## This chat cannot prove who the customer is\n${noIdentityNote.replace(/^no_customer_identity: /, "")}` });
+    (trace as any).noIdentity = readOrderVerification(config.interactiveMessages).enabled ? "order_number_only" : "team";
+  }
   let out: { reply: string; claims: V3Claim[]; handoff: string | null; card?: CardUpdate; quickReplies?: unknown; sendVideo?: unknown; skill?: unknown; answered?: unknown; products?: unknown } | null = null;
   // The model's drafts as written, before any sentence was cut (newest-ask.ts: a cut never leaves a leftover as the answer).
   const modelDrafts: string[] = [];
