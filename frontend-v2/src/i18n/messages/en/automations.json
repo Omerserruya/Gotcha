@@ -146,7 +146,7 @@
     "ab_split": "A/B split",
     "send_message_text": "Message",
     "send_message_file": "File",
-    "send_buttons": "Buttons",
+    "send_buttons": "Buttons and links",
     "send_list": "List",
     "send_message_template": "Template",
     "send_location": "Location",
@@ -362,12 +362,14 @@
       "undo": "Undo the last change",
       "publish": "Publish changes",
       "edit": "Edit",
-      "duplicate": "Duplicate step",
+      "duplicate": "Duplicate",
       "addHere": "Add a step here",
       "removeTitle": "Remove {count} steps?",
       "removeWhat": "The selected steps go, and so does anything only they lead to. You can undo until you publish.",
       "removeYes": "Remove {count} steps",
-      "notInFields": "Shortcuts do nothing while you type in a field."
+      "notInFields": "Shortcuts do nothing while you type in a field.",
+      "replace": "Replace",
+      "delete": "Delete"
     },
     "nowhereFree": "Every step's ways out are taken: add a step on a line with its “+”"
   },
@@ -425,14 +427,12 @@
   "inspector": {
     "notListed": "A choice no longer in the list",
     "notListedNote": "The step still keeps it and runs with it. To replace it, choose from the list.",
-    "type": "Step type",
     "typeRefused": {
       "reply_pair": "A wait for the reply reads this step's buttons. Remove the wait first.",
       "terminal_has_next": "Nothing can follow that kind of step, and steps follow this one. Remove them first.",
       "branches_lost": "That kind of step doesn't have the branches leaving this one. Remove the steps on them first.",
       "trigger": "The trigger can't become a step."
     },
-    "label": "Name on the canvas",
     "notHere": "This step's settings can't be edited here yet.",
     "statsUnread": "Couldn't read how often it ran",
     "stats": "Reached {reached, plural, =1 {once} other {# times}} in 7 days",
@@ -440,7 +440,7 @@
     "removeOne": "Remove this step? What came before it leads on to what came after.",
     "removeWithAfter": "Remove this step and the {count, plural, =1 {step} other {# steps}} only it leads to?",
     "keep": "Keep it",
-    "remove": "Remove step",
+    "remove": "Delete",
     "unread": "Couldn't read the choices just now",
     "choose": "Choose…",
     "unit": "Unit",
@@ -499,7 +499,7 @@
       "none": "You haven’t connected any channels yet."
     },
     "keywords": "Keywords",
-    "keywordsHint": "catalogue, menu - separated by commas",
+    "keywordsHint": "For example: catalog, menu. Separate them with commas.",
     "match": "Match",
     "matches": {
       "contains": "Contains the word",
@@ -619,11 +619,10 @@
       "handledNumber": "Hand-overs from <account></account> go to <person></person>.",
       "handledAccount": "Hand-overs from <account></account> go to <person></person>."
     },
-    "buttonType": "Button {n}: what it does",
-    "buttonUrl": "Button {n}: link",
+    "buttonUrl": "Link address",
     "buttonKind": {
-      "reply": "Reply",
-      "url": "Link"
+      "reply": "Reply button",
+      "url": "Link button"
     },
     "buttonRules": {
       "ownBranch": "Its own branch on the canvas.",
@@ -637,7 +636,8 @@
       "legacy": "The branches are on the next step, which waits for the reply. New buttons steps branch on each button.",
       "waitUpTo": "Wait for a tap up to",
       "noTimeout": "With no time set, it waits until they answer: no “No reply” branch.",
-      "dropBranch": "{count, plural, =1 {This removes the step on its branch too.} other {This removes the # steps on its branch too.}}"
+      "dropBranch": "{count, plural, =1 {This removes the step on its branch too.} other {This removes the # steps on its branch too.}}",
+      "commentInstagram": "In the first message to an Instagram comment: up to 3 buttons, answers and links together."
     },
     "judge": {
       "mode": {
@@ -685,7 +685,16 @@
       }
     },
     "replyIn": "Where to reply",
-    "replyFallback": "If the AI writes nothing, send this"
+    "replyFallback": "If the AI writes nothing, send this",
+    "rename": "Rename",
+    "variants": {
+      "add": "+ Add a variant",
+      "item": "Variant {n}",
+      "remove": "Remove variant {n}",
+      "hint": "Each comment gets one of them, picked at random."
+    },
+    "addReplyButton": "+ Reply button",
+    "addLinkButton": "+ Link button"
   },
   "runLog": {
     "reading": "Reading…",
@@ -848,7 +857,7 @@
     "label": "Which posts",
     "any": "Any post",
     "chosen": "Chosen posts",
-    "noneYet": "Pick at least one post below. Until then it answers comments on any post.",
+    "noneYet": "Choose at least one post. Until then it answers comments on every post.",
     "count": "{count, plural, =1 {1 post chosen} other {# posts chosen}}",
     "account": "Account",
     "empty": "No posts on this account yet.",
@@ -872,6 +881,11 @@
       "expired": "The connection to this account has expired. Reconnect it in Channels.",
       "permission": "The account didn’t give us permission to read its posts.",
       "failed": "We couldn’t read the posts just now."
-    }
+    },
+    "choose": "Choose posts",
+    "change": "Change the posts",
+    "dialogTitle": "Choose posts",
+    "confirm": "{count, plural, =1 {Choose one post} other {Choose # posts}}",
+    "cancel": "Cancel"
   }
 }

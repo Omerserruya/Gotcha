@@ -11,6 +11,7 @@ import {
   useTransition,
   type DragEvent,
   type MouseEvent,
+  useSyncExternalStore,
 } from 'react';
 
 import {
@@ -29,6 +30,9 @@ import {
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuSeparator,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from '@/design-system/primitives/overlay/ContextMenu';
 import { Dialog, DialogContent } from '@/design-system/primitives/overlay/Dialog';
@@ -47,9 +51,12 @@ import {
   appendTarget,
   freeHandles,
   UNREACHABLE_HANDLE,
+  changeRefusal,
+  changeType,
   insertAfter,
   insertBetween,
   insertRefusal,
+  nodesForSave,
   removeSteps,
   isLabelled,
   layout,
@@ -92,6 +99,24 @@ const CARD_H = ROW_CARD_H;
  * ★ Test is Phase 3: drawn, off, saying so. Edits are this page's until
  *   Publish - the bar says so, and closing the tab with changes asks first.
  */
+/**
+ * A narrow screen (a phone): no room beside the menu for a submenu, so
+ * "Replace" lists its types in the menu itself (measured 15.12 at 390: the
+ * submenu opened at x = -47, cut by the screen's edge).
+ */
+const NARROW = '(width <= 640px)';
+function useNarrow(): boolean {
+  return useSyncExternalStore(
+    (on) => {
+      const query = window.matchMedia(NARROW);
+      query.addEventListener('change', on);
+      return () => query.removeEventListener('change', on);
+    },
+    () => window.matchMedia(NARROW).matches,
+    () => false,
+  );
+}
+
 export function Builder({
   automation: initial,
   catalog,
@@ -233,7 +258,7 @@ export function Builder({
     const timer = setTimeout(() => {
       void checkGraph(automation.id, {
         trigger: { type: trigger.type ?? '', config: trigger.config },
-        nodes: graph.nodes,
+        nodes: nodesForSave(graph.nodes),
         edges: graph.edges,
       }).then((result) => {
         if (!current) return;
@@ -315,6 +340,28 @@ export function Builder({
     commit(next);
     setPicked(new Set());
     if (selected && !next.nodes.some((n) => n.id === selected)) setSelected(null);
+  };
+
+  /**
+   * ★ The step types the catalogue offers here (available, never a trigger):
+   * what a step may become, by the menu's "Replace" (Omer, 15.12; it was the
+   * inspector's type select, AU8).
+   */
+  const narrow = useNarrow();
+  const stepTypes =
+    catalog?.groups
+      .filter((group) => group.key !== 'trigger')
+      .flatMap((group) => group.items)
+      .filter((item) => item.available)
+      .map((item) => item.type) ?? [];
+
+  /** Replace: the same step as another type - its id and its lines kept (graph.ts changeType). */
+  const replace = (id: string, type: string) => {
+    const next = changeType(graph, id, type);
+    if (!next) return;
+    commit(next);
+    setSelected(id);
+    setPanel('inspector');
   };
 
   const duplicate = (id: string) => {
@@ -400,7 +447,7 @@ export function Builder({
       const result = await publishAutomation(automation.id, {
         name: savedName(name, automation, routeNames(t)),
         trigger: { type: trigger.type ?? '', config: trigger.config },
-        nodes: graph.nodes,
+        nodes: nodesForSave(graph.nodes),
         edges: graph.edges,
         expectedUpdatedAt: automation.updatedAt,
       });
@@ -985,6 +1032,59 @@ export function Builder({
                       {t('builder.keys.duplicate')}
                     </ContextMenuItem>
                   ) : null}
+                  {(() => {
+                    // Replace: each type the step may become; one it may not is shown off, and why, once.
+                    const options = stepTypes
+                      .map((type) => ({ type, why: changeRefusal(graph, menuFor, type) }))
+                      .filter((o) => o.why !== 'same' && o.why !== 'trigger');
+                    if (options.length === 0) return null;
+                    const reasons = [
+                      ...new Set(options.flatMap((o) => (o.why === null ? [] : [o.why]))),
+                    ];
+                    const list = (
+                      <>
+                          {options.map((o) => (
+                            <ContextMenuItem
+                              key={o.type}
+                              disabled={o.why !== null}
+                              onSelect={() => replace(menuFor, o.type)}
+                              data-testid={`menu-replace-${o.type}`}
+                            >
+                              {t(`nodes.${o.type}` as 'nodes.wait')}
+                            </ContextMenuItem>
+                          ))}
+                          {reasons.map((why) => (
+                            <p
+                              key={why}
+                              className={styles.menuWhy}
+                              data-testid={`menu-replace-why-${why}`}
+                            >
+                              {t(`inspector.typeRefused.${why}`)}
+                            </p>
+                          ))}
+                      </>
+                    );
+                    return narrow ? (
+                      <>
+                        <ContextMenuSeparator />
+                        <p className={styles.menuLabel} data-testid="menu-replace">
+                          {t('builder.keys.replace')}
+                        </p>
+                        <div className={styles.menuInline} data-testid="menu-replace-list">
+                          {list}
+                        </div>
+                      </>
+                    ) : (
+                      <ContextMenuSub>
+                        <ContextMenuSubTrigger data-testid="menu-replace">
+                          {t('builder.keys.replace')}
+                        </ContextMenuSubTrigger>
+                        <ContextMenuSubContent data-testid="menu-replace-list">
+                          {list}
+                        </ContextMenuSubContent>
+                      </ContextMenuSub>
+                    );
+                  })()}
                   {graph.nodes.find((n) => n.id === menuFor)?.type === TRIGGER_NODE ? null : (
                     <>
                       <ContextMenuSeparator />
@@ -995,7 +1095,7 @@ export function Builder({
                       >
                         {picked.size > 1
                           ? t('builder.keys.removeMany', { count: picked.size })
-                          : t('inspector.remove')}
+                          : t('builder.keys.delete')}
                       </ContextMenuItem>
                     </>
                   )}
@@ -1067,13 +1167,6 @@ export function Builder({
                 defaultRouteOf(automation) === null
               }
               automationName={name}
-              types={
-                catalog?.groups
-                  .filter((group) => group.key !== 'trigger')
-                  .flatMap((group) => group.items)
-                  .filter((item) => item.available)
-                  .map((item) => item.type) ?? []
-              }
               onNode={(next: AutomationNode) =>
                 setGraph({ ...graph, nodes: graph.nodes.map((n) => (n.id === next.id ? next : n)) })
               }

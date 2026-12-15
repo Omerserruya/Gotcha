@@ -911,7 +911,23 @@ describe('★★ the new triggers and steps (Backend 972ae66d), edited where the
     tall.mockRestore();
   });
 
-  it('★★ AU8: a step changes type in its place; one it may not become says why, and nothing changes', async () => {
+  it('★ the inspector has no type select (Omer, 15.12): the type is fixed, its name the title', () => {
+    showBuilder(
+      draftOf(
+        { type: 'message_received', config: {} },
+        [
+          { id: 't', type: 'automation_trigger', data: {} },
+          { id: 'm', type: 'send_message_text', data: { text: 'hi' } },
+        ],
+        [{ id: 'e1', source: 't', target: 'm', sourceHandle: null }],
+      ),
+    );
+    fireEvent.click(screen.getByTestId('node-m'));
+    expect(screen.queryByTestId('inspector-type')).toBeNull();
+    expect(screen.getByTestId('inspector-title')).toHaveTextContent('Message');
+  });
+
+  it('★★ Replace (Omer, 15.12): right-click a step, Replace, a type - its id and its lines kept; one it may not become is off, with why', async () => {
     showBuilder(
       draftOf(
         { type: 'message_received', config: {} },
@@ -932,8 +948,21 @@ describe('★★ the new triggers and steps (Backend 972ae66d), edited where the
         ],
       ),
     );
-    fireEvent.click(screen.getByTestId('node-m'));
-    fireEvent.change(screen.getByTestId('inspector-type'), { target: { value: 'send_buttons' } });
+    const openReplace = async (id: string) => {
+      fireEvent.contextMenu(screen.getByTestId(`node-${id}`), { clientX: 10, clientY: 10 });
+      const menu = screen.getByTestId('builder-menu');
+      expect(within(menu).getByTestId('menu-replace')).toHaveTextContent('Replace');
+      await act(async () => {
+        fireEvent.click(within(menu).getByTestId('menu-replace'));
+      });
+      return screen.getByTestId('menu-replace-list');
+    };
+    let list = await openReplace('m');
+    // Its own type is not offered.
+    expect(within(list).queryByTestId('menu-replace-send_message_text')).toBeNull();
+    await act(async () => {
+      fireEvent.click(within(list).getByTestId('menu-replace-send_buttons'));
+    });
     await waitFor(() => {
       const graph = actions.checkGraph.mock.calls.at(-1)?.[1] as
         | { nodes: { id: string; type: string; data: Record<string, unknown> }[]; edges: unknown[] }
@@ -944,12 +973,50 @@ describe('★★ the new triggers and steps (Backend 972ae66d), edited where the
       });
       expect(graph?.edges).toHaveLength(3);
     });
-    fireEvent.click(screen.getByTestId('node-b'));
-    fireEvent.change(screen.getByTestId('inspector-type'), { target: { value: 'add_tag' } });
-    expect(screen.getByTestId('inspector-type-refused')).toHaveTextContent(
+    // A wait reads b's buttons: every type is off, and why is said once.
+    list = await openReplace('b');
+    expect(within(list).getByTestId('menu-replace-add_tag')).toHaveAttribute('data-disabled');
+    expect(within(list).getAllByTestId(/^menu-replace-why-/)).toHaveLength(1);
+    expect(within(list).getByTestId('menu-replace-why-reply_pair')).toHaveTextContent(
       'A wait for the reply reads this step',
     );
-    expect(screen.getByTestId('inspector-type')).toHaveValue('send_buttons');
+  });
+
+  it('★ Replace on a phone: the types in the menu itself, no submenu to fall off the screen', async () => {
+    const real = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes('640px'),
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    })) as unknown as typeof window.matchMedia;
+    try {
+      showBuilder(
+        draftOf(
+          { type: 'message_received', config: {} },
+          [
+            { id: 't', type: 'automation_trigger', data: {} },
+            { id: 'm', type: 'send_message_text', data: { text: 'hi' } },
+          ],
+          [{ id: 'e1', source: 't', target: 'm', sourceHandle: null }],
+        ),
+      );
+      fireEvent.contextMenu(screen.getByTestId('node-m'), { clientX: 10, clientY: 10 });
+      const menu = screen.getByTestId('builder-menu');
+      // The list is in the menu, shown at once; "Replace" is its heading, not a trigger.
+      const list = within(menu).getByTestId('menu-replace-list');
+      expect(within(menu).getByTestId('menu-replace').tagName).toBe('P');
+      await act(async () => {
+        fireEvent.click(within(list).getByTestId('menu-replace-send_buttons'));
+      });
+      await waitFor(() =>
+        expect(screen.getByTestId('node-m')).toHaveTextContent(
+          automationsMessages.nodes.send_buttons,
+        ),
+      );
+    } finally {
+      window.matchMedia = real;
+    }
   });
 
   it('★★ AU9: a "+" on a line puts a step between the two - the line keeps its id', async () => {

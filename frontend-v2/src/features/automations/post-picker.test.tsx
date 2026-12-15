@@ -88,37 +88,83 @@ describe('★★ the contract', () => {
   });
 });
 
-describe('★★ the picker', () => {
-  it('★★ nothing saved: "Any post", and nothing is read until posts are chosen', () => {
+/** "Chosen posts" (when not already), then "Choose posts": the dialog, with the first account read. */
+const openDialog = async () => {
+  if (!(screen.getByTestId('post-picker-chosen') as HTMLInputElement).checked) {
+    fireEvent.click(screen.getByTestId('post-picker-chosen'));
+  }
+  await act(async () => {
+    fireEvent.click(screen.getByTestId('post-picker-open'));
+  });
+  return screen.getByTestId('post-picker-dialog');
+};
+
+describe('★★ the picker (Omer, 15.12: the posts are chosen in a dialog)', () => {
+  it('★★ nothing saved: "Any post", and nothing is read until the dialog opens', () => {
     show();
     expect(screen.getByTestId('post-picker-any')).toBeChecked();
+    expect(screen.queryByTestId('post-picker-open')).toBeNull();
+    fireEvent.click(screen.getByTestId('post-picker-chosen'));
+    // "Chosen posts" alone shows the button, never a grid in the panel, and reads nothing.
+    expect(screen.getByTestId('post-picker-open')).toHaveTextContent(en.postPicker.choose);
     expect(screen.queryByTestId('post-picker-grid')).toBeNull();
+    expect(screen.getByTestId('post-picker-none-yet')).toHaveTextContent(en.postPicker.noneYet);
     expect(actions.readPosts).not.toHaveBeenCalled();
   });
 
-  it('★★ chosen: the first account’s posts with thumbnail, caption, kind and date; a tap picks one', async () => {
+  it('★★ the dialog: the first account’s posts as checkbox tiles; ticks are kept until Confirm', async () => {
     const { onChange } = show();
-    await act(async () => {
-      fireEvent.click(screen.getByTestId('post-picker-chosen'));
-    });
+    const dialog = await openDialog();
+    expect(dialog).toHaveAccessibleName(en.postPicker.dialogTitle);
     expect(actions.readPosts).toHaveBeenCalledWith('ig1', {});
     const tile = screen.getByTestId('post-picker-post-ig1-1');
+    expect(tile).toHaveAttribute('role', 'checkbox');
     expect(tile).toHaveTextContent('Caption ig1-1');
     expect(tile).toHaveTextContent('Reel · Nov 30, 2026');
     expect(tile.querySelector('img')).toHaveAttribute('src', 'https://cdn.example/ig1-1.jpg');
-    expect(tile).toHaveAttribute('aria-pressed', 'false');
-    expect(screen.getByTestId('post-picker-none-yet')).toHaveTextContent(en.postPicker.noneYet);
+    expect(tile).toHaveAttribute('aria-checked', 'false');
+    // Nothing ticked: Confirm cannot save "none" (that is "any post", the other radio).
+    expect(screen.getByTestId('post-picker-confirm')).toBeDisabled();
     fireEvent.click(tile);
-    expect(onChange).toHaveBeenLastCalledWith(['ig1-1']);
+    fireEvent.click(screen.getByTestId('post-picker-post-ig1-2'));
+    expect(tile).toHaveAttribute('aria-checked', 'true');
+    expect(onChange).not.toHaveBeenCalled();
+    expect(screen.getByTestId('post-picker-confirm')).toHaveTextContent('Choose 2 posts');
+    fireEvent.click(screen.getByTestId('post-picker-confirm'));
+    expect(onChange).toHaveBeenLastCalledWith(['ig1-1', 'ig1-2']);
+    expect(screen.queryByTestId('post-picker-dialog')).toBeNull();
   });
 
-  it('★★ saved ones open chosen, ticked, and read again by id; a tap takes one off', async () => {
+  it('★★ Cancel (and Esc) change nothing', async () => {
     const { onChange } = show(['ig1-2']);
-    await waitFor(() => expect(screen.getByTestId('post-picker-post-ig1-2')).toBeInTheDocument());
+    await openDialog();
+    fireEvent.click(screen.getByTestId('post-picker-post-ig1-1'));
+    fireEvent.click(screen.getByTestId('post-picker-cancel'));
+    expect(screen.queryByTestId('post-picker-dialog')).toBeNull();
+    await openDialog();
+    // Opened again: the saved ones, not the cancelled tick.
+    expect(screen.getByTestId('post-picker-post-ig1-1')).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByTestId('post-picker-post-ig1-2')).toHaveAttribute('aria-checked', 'true');
+    fireEvent.keyDown(screen.getByTestId('post-picker-dialog'), { key: 'Escape' });
+    expect(screen.queryByTestId('post-picker-dialog')).toBeNull();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('★★ the panel shows only the chosen ones, read again by id, each with its thumbnail; one can be taken off', async () => {
+    const { onChange } = show(['ig1-2']);
+    await waitFor(() =>
+      expect(screen.getByTestId('post-picker-saved-ig1-2')).toHaveTextContent('Caption ig1-2'),
+    );
     expect(screen.getByTestId('post-picker-chosen')).toBeChecked();
-    expect(screen.getByTestId('post-picker-post-ig1-2')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('post-picker-count')).toHaveTextContent('1 post chosen');
+    expect(screen.getByTestId('post-picker-saved-ig1-2').querySelector('img')).toHaveAttribute(
+      'src',
+      'https://cdn.example/ig1-2.jpg',
+    );
+    expect(screen.queryByTestId('post-picker-grid')).toBeNull();
+    expect(screen.getByTestId('post-picker-open')).toHaveTextContent(en.postPicker.change);
     expect(actions.readPosts).toHaveBeenCalledWith('ig1', { ids: ['ig1-2'] });
-    fireEvent.click(screen.getByTestId('post-picker-post-ig1-2'));
+    fireEvent.click(screen.getByTestId('post-picker-takeoff-ig1-2'));
     expect(onChange).toHaveBeenLastCalledWith([]);
   });
 
@@ -151,9 +197,7 @@ describe('★★ the picker', () => {
 
   it('★★ more pages with Meta’s cursor, added under the first', async () => {
     show();
-    await act(async () => {
-      fireEvent.click(screen.getByTestId('post-picker-chosen'));
-    });
+    await openDialog();
     await act(async () => {
       fireEvent.click(screen.getByTestId('post-picker-more'));
     });
@@ -166,27 +210,26 @@ describe('★★ the picker', () => {
     expect(screen.queryByTestId('post-picker-more')).toBeNull();
   });
 
-  it('★ another account: its own posts', async () => {
-    show();
-    await act(async () => {
-      fireEvent.click(screen.getByTestId('post-picker-chosen'));
-    });
+  it('★ another account: its own posts, and a tick on each account is kept', async () => {
+    const { onChange } = show();
+    await openDialog();
+    fireEvent.click(screen.getByTestId('post-picker-post-ig1-1'));
     await act(async () => {
       fireEvent.change(screen.getByTestId('post-picker-account'), { target: { value: 'fb1' } });
     });
-    expect(screen.getByTestId('post-picker-post-fb1-1')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('post-picker-post-fb1-1'));
+    fireEvent.click(screen.getByTestId('post-picker-confirm'));
+    expect(onChange).toHaveBeenLastCalledWith(['ig1-1', 'fb1-1']);
   });
 
-  it('★★ an expired connection says so, with Meta’s own words', async () => {
+  it('★★ an expired connection says so in the dialog, with Meta’s own words', async () => {
     actions.readPosts.mockResolvedValue({
       ok: false,
       reason: 'expired',
       detail: 'Error validating access token: The session has been invalidated',
     });
     show([], vi.fn(), 'he');
-    await act(async () => {
-      fireEvent.click(screen.getByTestId('post-picker-chosen'));
-    });
+    await openDialog();
     const said = screen.getByTestId('post-picker-problem');
     expect(said).toHaveTextContent(he.postPicker.problem.expired);
     expect(said.querySelector('bdi')).toHaveTextContent('The session has been invalidated');
@@ -194,9 +237,17 @@ describe('★★ the picker', () => {
 
   it('★★ back to "Any post": none saved, which is any post', async () => {
     const { onChange } = show(['ig1-2']);
-    await waitFor(() => expect(screen.getByTestId('post-picker-grid')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId('post-picker-chosen-list')).toBeInTheDocument());
     fireEvent.click(screen.getByTestId('post-picker-any'));
     expect(onChange).toHaveBeenLastCalledWith([]);
-    expect(screen.queryByTestId('post-picker-grid')).toBeNull();
+  });
+
+  it('★ Hebrew: the approved words', async () => {
+    show(['ig1-2'], vi.fn(), 'he');
+    expect(screen.getByTestId('post-picker-open')).toHaveTextContent('שינוי הבחירה');
+    await openDialog();
+    expect(screen.getByTestId('post-picker-dialog')).toHaveAccessibleName('בחירת פוסטים');
+    expect(screen.getByTestId('post-picker-confirm')).toHaveTextContent('לבחור פוסט אחד');
+    expect(screen.getByTestId('post-picker-cancel')).toHaveTextContent('ביטול');
   });
 });
