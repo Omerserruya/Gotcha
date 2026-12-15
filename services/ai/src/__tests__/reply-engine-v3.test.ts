@@ -5098,3 +5098,24 @@ describe("★ P0 12-15: a blank wait var is the default, not 0 ms", () => {
     expect(v.visualMatchWaitMs({ VISUAL_MATCH_WAIT_MS: "abc" } as any)).toBe(15000);
   });
 });
+
+describe("★ a variant option beats a material word in the title (2026-12-15, dev demo2 cab59a)", () => {
+  const ME = JSON.stringify({ id: 1425, name: "צמיד פנדורה ME קישורים כסף סטרלינג", variants: [{ title: "17 ס\"מ / זהב", inStock: true }, { title: "17 ס\"מ / זהב ורוד", inStock: true }, { title: "17 ס\"מ / כסף", inStock: true }] });
+  const VARS = JSON.stringify({ product_variations: [{ option: "17 ס\"מ / זהב", stock_status: "instock" }] });
+  it("deniedOptions: the denied option is in the product's options", async () => {
+    const e = await import("../services/reply-engine/v3/engine");
+    expect(e.deniedOptions("צמיד ה-ME קישורים מופיע בכסף סטרלינג, ולא מופיע בזהב.", [ME])).toEqual(["זהב"]);
+    expect(e.deniedOptions("הוא לא מגיע בזהב ורוד", [ME])).toEqual(["זהב ורוד"]);
+    expect(e.deniedOptions("לא מופיע בזהב", [VARS])).toEqual(["זהב"]);
+    expect(e.deniedOptions("It is not available in gold", [JSON.stringify({ attributes: [{ name: "Color", options: ["Silver", "gold"] }] })])).toEqual(["gold"]);
+    // Not an option of what was read: left alone.
+    expect(e.deniedOptions("לא מופיע בשחור", [ME])).toEqual([]);
+    expect(e.deniedOptions("יש אותו גם בזהב במידה 17", [ME])).toEqual([]);
+  });
+  it("a draft that denies an option the read has is asked again; the corrected draft goes", async () => {
+    const d = deps([respond({ reply: "צמיד ה-ME קישורים מופיע בכסף סטרלינג, ולא מופיע בזהב.", claims: [] }), respond({ reply: "כן, צמיד ה-ME קישורים קיים גם בזהב במידה 17.", claims: [] }, "r2")],
+      { adapter: vi.fn(async () => ({ ok: true, result: [JSON.parse(ME)] })) } as any);
+    const r = await runV3Turn({ ...IN, incomingMessage: "יש את צמיד ME קישורים גם בזהב? במידה 17" }, d);
+    expect(r.reply).toBe("כן, צמיד ה-ME קישורים קיים גם בזהב במידה 17.");
+  });
+});

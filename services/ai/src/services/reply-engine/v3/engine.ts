@@ -404,6 +404,30 @@ const OFFERS_SEARCH = /(?<![\u0590-\u05FF])(?:אפשר|רוצה|רוצים|תר�
  * "לגבי הצבע השחור, הוא לא מופיע במידע שמצאתי עבור החלקים העליונים" with no variations read): read them first.
  */
 const VARIANT_UNREAD = /(?:צבע|גוון|מידה|מידות|שחור|לבן|בצבע|במידה)[^.!?\n]{0,60}(?:לא\s+(?:מופיע|מופיעה|מופיעים|מצוין|מצוינת|רשום|רשומה)\s+(?:ב|ל)?(?:מידע|פרטים|נתונים)|אין\s+(?:לי\s+)?מידע)|(?:אין\s+(?:לי\s+)?מידע|לא\s+(?:מופיע|מצוין)\s+(?:ב|ל)?(?:מידע|פרטים|נתונים))[^.!?\n]{0,60}(?:צבע|גוון|מידה|מידות|שחור|לבן)|\b(?:colou?r|size)\b[^.!?]{0,60}\b(?:not\s+(?:listed|shown|mentioned)\s+in\s+the\s+(?:info|information|details)|no\s+information)\b/iu;
+/**
+ * The reply says a product does not come in an option its read options have (2026-12-15, dev demo2 cab59a: "צמיד ה-ME
+ * קישורים מופיע בכסף סטרלינג, ולא מופיע בזהב", and its variations were כסף/זהב/זהב ורוד; the title's "כסף סטרלינג" won).
+ * The options of this turn's product reads (a variation's option, an attribute's options, a variant's "size / colour"
+ * title) beat a material word in a title. Returns the denied options that are in them.
+ */
+const OPTION_DENIED = /(?:לא\s+(?:מופיע|מופיעה|מופיעים|קיים|קיימת|קיימים|זמין|זמינה|זמינים|מגיע|מגיעה|מגיעים|נמכר|נמכרת|יוצר|מיוצר|מיוצרת)|אין\s+(?:אותו|אותה|אותם|לנו|לו|לה)?)\s*(?:גם\s+)?ב-?([\u0590-\u05FF"'׳״]{2,}(?:\s+[\u0590-\u05FF"'׳״]{2,})?)|\b(?:not\s+(?:available|offered|sold|made)|doesn'?t\s+come|does\s+not\s+come)\s+in\s+([a-z]+(?:\s+[a-z]+)?)/giu;
+const escRe = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+export function deniedOptions(reply: string, sourceTexts: string[]): string[] {
+  const out: string[] = [];
+  for (const m of String(reply ?? "").matchAll(OPTION_DENIED)) {
+    const words = String(m[1] ?? m[2] ?? "").trim().split(/\s+/);
+    // The longest leading run that is an option ("זהב ורוד" before "זהב").
+    for (let n = words.length; n >= 1; n--) {
+      const t = words.slice(0, n).join(" ");
+      const e = escRe(t);
+      // A JSON string's content, its escaped quotes too ("17 ס\"מ / זהב").
+      const c = String.raw`(?:[^"\\]|\\.)*`;
+      const inOptions = new RegExp(String.raw`"option"\s*:\s*"${c}(?<![\u0590-\u05FFa-z])${e}(?![\u0590-\u05FFa-z])|"options"\s*:\s*\[[^\]]*"${e}"|"title"\s*:\s*"(?:${c}/\s*${e}\s*(?:/|")|${e}\s*/)`, "iu");
+      if (sourceTexts.some((x) => inOptions.test(x))) { out.push(t); break; }
+    }
+  }
+  return [...new Set(out)];
+}
 export const variantUnread = (reply: string) => VARIANT_UNREAD.test(String(reply ?? ""));
 export const offersSearch = (reply: string) => OFFERS_SEARCH.test(String(reply ?? ""));
 export function selfPromise(reply: string): boolean {
@@ -1232,7 +1256,7 @@ export function namesValue(sentence: string, values: string[]): boolean {
 /** Her need or an ask to see: a preference verb, or a see/show word. */
 export const NEED_OR_SEE = /(?<![\u0590-\u05FF])[ו]?(?:אוהבת|אוהב|אוהבים|מחפשת|מחפש|מחפשים|רוצה|רוצים|מעדיפה|מעדיף|בא\s+לי|מתאים\s+לי|לראות|תראי|תראו|תראה|הראי|להראות|להציג|תציגי|תציגו|תשלחי|תשלחו)(?![\u0590-\u05FF])|\b(?:looking\s+for|i\s+(?:like|love|want|prefer)|show\s+me|can\s+i\s+see|see\s+(?:some|the))\b/iu;
 /** A question about a size or a colour ("יש במידה M?", "באיזה צבעים?"). */
-export const VARIANT_ASK = /(?<![\u0590-\u05FF])[ובה]?(?:מידה|מידות|במידה|מידת|צבע|צבעים|בצבע|גוון|גוונים|שחור|שחורה|לבן|לבנה|חום|חומה|אדום|אדומה|כחול|כחולה|ירוק|ירוקה|ורוד|ורודה|אפור|אפורה|סגול|סגולה|צהוב|צהובה|כתום|כתומה|בז׳|בז'|נוד|זית|בורדו|מוקה|תכלת|קרם)(?![\u0590-\u05FF])|\b(?:size|sizes|colou?rs?|black|white|brown|red|blue|green|pink|grey|gray|beige|navy|XXS|XS|S|M|L|XL|XXL)\b/u;
+export const VARIANT_ASK = /(?<![\u0590-\u05FF])[ובה]?(?:מידה|מידות|במידה|מידת|צבע|צבעים|בצבע|גוון|גוונים|שחור|שחורה|לבן|לבנה|חום|חומה|אדום|אדומה|כחול|כחולה|ירוק|ירוקה|ורוד|ורודה|אפור|אפורה|סגול|סגולה|צהוב|צהובה|כתום|כתומה|בז׳|בז'|נוד|זית|בורדו|מוקה|תכלת|קרם|זהב|בזהב|וזהב)(?![\u0590-\u05FF])|\b(?:size|sizes|colou?rs?|gold|silver|black|white|brown|red|blue|green|pink|grey|gray|beige|navy|XXS|XS|S|M|L|XL|XXL)\b/u;
 export const BUSINESS_FACTS_QUERY = "סניפים שעות פתיחה שעות פעילות כתובת יצירת קשר טלפון opening hours branches address contact";
 /** Her search and the business-facts search, merged: the facts' best two sources first, each source once (by title). */
 export async function withBusinessFacts(q: string, search: (q: string) => Promise<string>, factsSearch?: (q: string) => Promise<string>): Promise<string> {
@@ -2376,6 +2400,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         const seen = [...pf.shown, ...productsFromRecords(records)];
         if (seen.length && namedInReply(o.reply, seen).length === 0) st.push(`style: the customer asks to see products and this turn has them (${[...new Set(seen.map((x) => x.title).filter(Boolean))].slice(0, 4).join(" | ")}): name the one or two that fit her best by their names from the context (their cards are shown with the reply); never point at products without naming them`);
       }
+      const denied = o.handoff ? [] : deniedOptions(o.reply, [...sources.values()].filter((x) => x.kind === "product" || x.kind === "tool").map((x) => x.text));
+      if (denied.length) st.push(`the material the reply states is not the one its options give: the reply says a product is not available in "${denied.join(", ")}", and the options read in this turn include it. A variant option from the product's options beats a material word in its title: answer from its options`);
       if (!o.handoff && variantUnread(o.reply) && !records.some((r) => /list_product_variations$/.test(r.tool) && r.outcome === "ok")) st.push("the reply says a colour or size is not in the information, and no product's variations were read: read them with the product variations tool for the products you name, then answer");
       // A size or colour ask after a reply that showed several products, answered naming none of them (2026-12-05, live
       // rerun of 4a1bcae81, Strongful c3409338 turn 3: "כן, יש את הטייץ המתרחב בצבע חום" after Lisse and Astra flared):
