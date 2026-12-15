@@ -829,3 +829,19 @@ export function appendTarget(
   }
   return best ? { id: best.id, handle: best.handle } : null;
 }
+
+/**
+ * The steps as they are saved: a comment reply's empty wordings dropped
+ * (Backend c257ef2d7 never sends them; a box opened and left empty is not a
+ * wording), and no `textVariants` at all when none is left.
+ */
+export function nodesForSave(nodes: readonly AutomationNode[]): AutomationNode[] {
+  return nodes.map((n) => {
+    const v = (n.data as { textVariants?: unknown }).textVariants;
+    if (n.type !== 'send_comment_reply' || !Array.isArray(v)) return n;
+    const kept = v.filter((x): x is string => typeof x === 'string' && x.trim() !== '');
+    const { textVariants: _dropped, ...rest } = n.data as Record<string, unknown>;
+    return { ...n, data: kept.length > 0 ? { ...rest, textVariants: kept } : rest };
+  });
+}
+

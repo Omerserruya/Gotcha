@@ -56,6 +56,7 @@ import {
   insertAfter,
   insertBetween,
   insertRefusal,
+  nodesForSave,
   removeSteps,
   isLabelled,
   layout,
@@ -257,7 +258,7 @@ export function Builder({
     const timer = setTimeout(() => {
       void checkGraph(automation.id, {
         trigger: { type: trigger.type ?? '', config: trigger.config },
-        nodes: graph.nodes,
+        nodes: nodesForSave(graph.nodes),
         edges: graph.edges,
       }).then((result) => {
         if (!current) return;
@@ -446,7 +447,7 @@ export function Builder({
       const result = await publishAutomation(automation.id, {
         name: savedName(name, automation, routeNames(t)),
         trigger: { type: trigger.type ?? '', config: trigger.config },
-        nodes: graph.nodes,
+        nodes: nodesForSave(graph.nodes),
         edges: graph.edges,
         expectedUpdatedAt: automation.updatedAt,
       });

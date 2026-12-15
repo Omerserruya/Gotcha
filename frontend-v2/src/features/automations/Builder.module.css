@@ -748,6 +748,28 @@
     resize: block;
   }
 
+  /* ★ The public reply's wordings (Omer, 15.12): each a message box, the others removable. */
+  .variants {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .variant {
+    display: flex;
+    gap: 4px;
+    align-items: flex-start;
+  }
+
+  .variant > :first-child {
+    flex: 1;
+    min-inline-size: 0;
+  }
+
+  .variant > .iconButton {
+    margin-block-start: 18px;
+  }
+
   /* ★ The editor's message box (MessageBox): its height is the text's, 4 to about 12 lines. */
   .messageBox,
   .field .messageBox {

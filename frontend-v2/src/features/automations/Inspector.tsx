@@ -687,12 +687,96 @@ function AssigneeWords({
   );
 }
 
+/** Instagram's comment limit, per wording (Backend ecff984db: `text_too_long` past it). */
+export const PUBLIC_REPLY_MAX = 2200;
+/** The other wordings beside the first (Backend c257ef2d7: `textVariants`, at most 10). */
+export const REPLY_VARIANTS_MAX = 10;
+
+/**
+ * ★ The public reply in several wordings (Omer, 15.12, like ManyChat): the
+ * first is `text`, as every older automation has it; the others are
+ * `textVariants`. Each comment gets one of them at random (the worker picks,
+ * empty ones never sent). The DM stays one text.
+ */
+function PublicReplyVariants({
+  text,
+  variants,
+  variables,
+  onChange,
+}: {
+  readonly text: string;
+  readonly variants: readonly string[];
+  readonly variables: readonly string[];
+  readonly onChange: (patch: { text?: string; textVariants?: string[] | undefined }) => void;
+}) {
+  const t = useTranslations('automations');
+  const setVariants = (next: readonly string[]) =>
+    onChange({ textVariants: next.length > 0 ? [...next] : undefined });
+  const many = variants.length > 0;
+  return (
+    <div className={styles.variants} data-testid="inspector-reply-variants">
+      {many ? <span className={styles.fieldLabel}>{t('branches.public')}</span> : null}
+      <Message
+        value={text}
+        onChange={(next) => onChange({ text: next })}
+        variables={variables}
+        label={many ? t('inspector.variants.item', { n: 1 }) : t('branches.public')}
+        testid="inspector-reply-text"
+        maxLength={PUBLIC_REPLY_MAX}
+      />
+      {variants.map((v, i) => (
+        <div key={i} className={styles.variant} data-testid={`inspector-variant-${i + 2}`}>
+          <Message
+            value={v}
+            onChange={(next) => setVariants(variants.map((x, j) => (j === i ? next : x)))}
+            variables={variables}
+            label={t('inspector.variants.item', { n: i + 2 })}
+            testid={`inspector-variant-text-${i + 2}`}
+            maxLength={PUBLIC_REPLY_MAX}
+          />
+          <button
+            type="button"
+            className={styles.iconButton}
+            onClick={() => setVariants(variants.filter((_, j) => j !== i))}
+            aria-label={t('inspector.variants.remove', { n: i + 2 })}
+            data-testid={`inspector-variant-remove-${i + 2}`}
+          >
+            <X size={12} aria-hidden="true" />
+          </button>
+        </div>
+      ))}
+      {many ? (
+        <p className={styles.quiet} data-testid="inspector-variants-hint">
+          {t('inspector.variants.hint')}
+        </p>
+      ) : null}
+      <span>
+        <button
+          type="button"
+          className={styles.textButton}
+          disabled={variants.length >= REPLY_VARIANTS_MAX}
+          title={
+            variants.length >= REPLY_VARIANTS_MAX
+              ? t('inspector.atMost', { max: REPLY_VARIANTS_MAX + 1 })
+              : undefined
+          }
+          onClick={() => setVariants([...variants, ''])}
+          data-testid="inspector-variant-add"
+        >
+          {t('inspector.variants.add')}
+        </button>
+      </span>
+    </div>
+  );
+}
+
 function Message({
   value,
   onChange,
   variables,
   label,
   testid = 'inspector-text',
+  maxLength = 4096,
 }: {
   readonly value: string;
   readonly onChange: (text: string) => void;
@@ -700,6 +784,8 @@ function Message({
   /** The field's own words; "Message" when not given. */
   readonly label?: string;
   readonly testid?: string;
+  /** At most this many characters; 4096 when not given. */
+  readonly maxLength?: number;
 }) {
   const t = useTranslations('automations');
   const box = useRef<HTMLTextAreaElement>(null);
@@ -722,7 +808,7 @@ function Message({
       <MessageBox
         ref={box}
         value={value}
-        maxLength={4096}
+        maxLength={maxLength}
         onChange={(e) => onChange(e.target.value)}
         dir="auto"
         data-testid={testid}
@@ -1249,12 +1335,11 @@ function StepFields({
           ) : (
             <>
               {replyInOf(d) !== 'dm' ? (
-                <Message
-                  value={str(d.text)}
-                  onChange={(text) => set({ text })}
+                <PublicReplyVariants
+                  text={str(d.text)}
+                  variants={strs(d.textVariants)}
                   variables={replyVariables}
-                  label={t('branches.public')}
-                  testid="inspector-reply-text"
+                  onChange={(patch) => set(patch)}
                 />
               ) : null}
               {replyInOf(d) !== 'public' ? (

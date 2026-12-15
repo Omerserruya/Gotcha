@@ -686,7 +686,13 @@
     },
     "replyIn": "Where to reply",
     "replyFallback": "If the AI writes nothing, send this",
-    "rename": "Rename"
+    "rename": "Rename",
+    "variants": {
+      "add": "+ Add a variant",
+      "item": "Variant {n}",
+      "remove": "Remove variant {n}",
+      "hint": "Each comment gets one of them, picked at random."
+    }
   },
   "runLog": {
     "reading": "Reading…",
