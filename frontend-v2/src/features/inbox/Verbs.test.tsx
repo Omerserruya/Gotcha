@@ -399,6 +399,32 @@ describe('★★ a colleague’s action is not a message from the customer', () 
     },
   );
 
+  it('★★ GOTCHA put a question to the team: a divider with the question, and the AI keeps answering', async () => {
+    // The row as Backend 4c7519c16 writes it (team-question-alert.ts).
+    await stream([
+      systemMessage('team_question', { teamQuestion: '  Does it come in 44?  ', engine: 'v3' }),
+    ]);
+    const divider = screen.getByTestId('system-m-team_question');
+    // The AI's question is isolated inside our sentence: either language, either direction.
+    expect(divider.textContent?.trim()).toBe(
+      'An open question for the team: \u2068Does it come in 44?\u2069',
+    );
+    expect(screen.queryByText('System update')).toBeNull();
+  });
+
+  it('★ a team question that carries none: the line alone, never an empty colon', async () => {
+    await stream([systemMessage('team_question', { teamQuestion: '   ' })]);
+    expect(screen.getByTestId('system-m-team_question').textContent?.trim()).toBe(
+      'An open question for the team',
+    );
+  });
+
+  it('the Hebrew placeholder is the one Supervisor gave, until Omer approves', () => {
+    const sys = he.stream.system as unknown as Record<string, string>;
+    expect(sys.team_question).toBe('שאלה פתוחה לצוות: {teamQuestion}');
+    expect(typeof sys.team_question_bare).toBe('string');
+  });
+
   it('the Hebrew reads as approved (Omer, 2026-12-09)', () => {
     const sys = he.stream.system as unknown as Record<string, string>;
     expect(sys.handover_unavailable_asked_for_person).toBe(
