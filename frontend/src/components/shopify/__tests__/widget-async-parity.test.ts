@@ -628,6 +628,30 @@ function rulesFor(h: { shadow: ShadowRoot }, selector: string): string[] {
 }
 const css = (h: { shadow: ShadowRoot }) => Array.from(h.shadow.querySelectorAll("style")).map((n) => n.textContent ?? "").join("\n");
 
+describe("★ scrollbars (Omer, 15.12): the list's thumb only, in the main colour; none on the strips", () => {
+  it.each(["gotcha", "whatsapp"] as const)("★ %s: a 6px rounded thumb at half strength, no track; Firefox's pair only where the pseudo-element is missing", async (look) => {
+    const h = await boot({ look, primary: "#1D4ED8" });
+    expect(rulesFor(h, ".bd::-webkit-scrollbar")).toEqual([".bd::-webkit-scrollbar{width:6px;height:6px;background:transparent;}"]);
+    expect(rulesFor(h, ".bd::-webkit-scrollbar-track")).toEqual([".bd::-webkit-scrollbar-track{background:transparent;}"]);
+    expect(rulesFor(h, ".bd::-webkit-scrollbar-thumb")).toEqual([".bd::-webkit-scrollbar-thumb{background:#1D4ED880;border-radius:99px;}"]);
+    // Chrome lets scrollbar-width/-color override the 6px bar: they sit behind @supports not selector(...).
+    expect(css(h)).toContain("@supports not selector(::-webkit-scrollbar){.bd{scrollbar-width:thin;scrollbar-color:#1D4ED880 transparent;}}");
+  });
+
+  it("★ a main colour that is not hex (\"teal\") gives a neutral thumb, never an invalid rule", async () => {
+    const h = await boot({ primary: "teal" });
+    expect(rulesFor(h, ".bd::-webkit-scrollbar-thumb")).toEqual([".bd::-webkit-scrollbar-thumb{background:rgba(100,116,139,0.5);border-radius:99px;}"]);
+  });
+
+  it("★ the carousel and the colour row draw no scrollbar at all", async () => {
+    const h = await boot({ messages: [productMessage([priced("120.00", null)])] });
+    expect(rulesFor(h, ".car-tr::-webkit-scrollbar")).toEqual([".car-tr::-webkit-scrollbar{display:none;}"]);
+    expect(rulesFor(h, ".sws::-webkit-scrollbar")).toEqual([".sws::-webkit-scrollbar{display:none;}"]);
+    expect(css(h)).toMatch(/\.car-tr\{[^}]*scrollbar-width:none;/);
+    expect(css(h)).toMatch(/\.sws\{[^}]*scrollbar-width:none;/);
+  });
+});
+
 describe("★★ 5. the glossy panel (Omer, 03.12)", () => {
   const CONV = ".panel[data-look]:not([data-view='welcome'])";
 

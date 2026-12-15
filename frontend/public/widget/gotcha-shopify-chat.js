@@ -973,6 +973,15 @@ window.__gotchaShopifyChatApp = function (boot) {
   // stored contrastColor. Settings never writes that, so it stayed #ffffff
   // and a pale brand drew white on beige in the WhatsApp look (03.12).
   var onBrand = inkOn(brand);
+  // The main colour at an opacity, for the scrollbar's thumb: "#abc" and "#aabbcc" take a hex alpha;
+  // anything else (a name, rgb()) a neutral slate, never an invalid colour that drops the rule.
+  function brandAt(alpha) {
+    var c = String(brand || "").trim();
+    var a = ("0" + Math.round(alpha * 255).toString(16)).slice(-2);
+    if (/^#[0-9a-f]{6}$/i.test(c)) return c + a;
+    if (/^#[0-9a-f]{3}$/i.test(c)) return "#" + c[1] + c[1] + c[2] + c[2] + c[3] + c[3] + a;
+    return "rgba(100,116,139," + alpha + ")";
+  }
   var side = appearance.launcherPosition === "left" ? "left" : "right";
 
   // A function, not a constant: the direction it lays out in changes when
@@ -1163,6 +1172,20 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".bd{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;",
     "  padding:var(--pad) var(--pad) var(--s4);scroll-behavior:smooth;overscroll-behavior:contain;}",
     "@media (prefers-reduced-motion: reduce){.bd{scroll-behavior:auto}}",
+    /*
+     * ★ The message list's scrollbar (Omer, 15.12): the thumb only, thin and rounded, in the main
+     *   colour at half strength; no track, no gutter look. Chrome and Safari draw the 6px
+     *   ::-webkit-scrollbar. Firefox has no such pseudo-element: scrollbar-width/-color there, and
+     *   only there, because Chrome lets the standard pair override the 6px bar with its own.
+     *   Phones and overlay-scrollbar systems lay it over the text; a classic desktop scrollbar
+     *   keeps its 6px (CSS cannot make it overlay).
+     */
+    ".bd::-webkit-scrollbar{width:6px;height:6px;background:transparent;}",
+    ".bd::-webkit-scrollbar-track{background:transparent;}",
+    ".bd::-webkit-scrollbar-thumb{background:" + brandAt(0.5) + ";border-radius:99px;}",
+    ".bd::-webkit-scrollbar-thumb:hover{background:" + brandAt(0.6) + ";}",
+    ".bd::-webkit-scrollbar-button{display:none;}",
+    "@supports not selector(::-webkit-scrollbar){.bd{scrollbar-width:thin;scrollbar-color:" + brandAt(0.5) + " transparent;}}",
 
     // Welcome
     // One gap between blocks, and a tighter one inside the title/subtitle
@@ -1380,8 +1403,10 @@ window.__gotchaShopifyChatApp = function (boot) {
     // Carousel
     // Full width: cards sized as halves of a shrink-to-fit strip collapse to their minimum.
     ".car{position:relative;width:100%;max-width:100%;}",
+    // No scrollbar on the strip (Omer, 15.12): touch, the trackpad, the arrows and the keys move it.
     ".car-tr{display:flex;gap:10px;overflow-x:auto;scroll-snap-type:x mandatory;padding:2px 2px 8px;",
-    "  scrollbar-width:thin;-webkit-overflow-scrolling:touch;}",
+    "  scrollbar-width:none;-webkit-overflow-scrolling:touch;}",
+    ".car-tr::-webkit-scrollbar{display:none;}",
     // Two whole cards share the strip (Omer, 2026-10-25): a 186px card
     // peeking past the end edge cut a Latin title's START in Hebrew
     // ("…tton Trench") and read as broken. A third is a scroll away, said
