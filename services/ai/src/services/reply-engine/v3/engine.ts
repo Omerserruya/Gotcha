@@ -71,7 +71,7 @@ import { verifyTurn, styleReasons, checkClaim, DONE_ACTION, statesUndeclared, ty
 import { BANNED_HE, fixInCode, withoutHedges } from "../../reply-style-check.service";
 import { renderCard, nextCard, HANDOFF, type CardUpdate } from "./card";
 import { beforeModel, damagedCase, CALL_ME, asksCollectedAgain, alreadyPending, STOP_USE_LINE, type EdgeDecision } from "./edges";
-import { hasStopUse, claimsTeam, withoutTeamClaims, attributeGiven, saysNotKnown, defersCheck, neutralSecondPerson, dropSentencesBy } from "../gates";
+import { hasStopUse, useRisk, claimsTeam, withoutTeamClaims, attributeGiven, saysNotKnown, defersCheck, neutralSecondPerson, dropSentencesBy } from "../gates";
 import { pickCards, stageV3Cards, COMPLEMENT_ASK, complementRefs, idShadow, namedByWord, namedInReply, shownLastIn, FOLLOW_UP_ASK, type CardTurn, type CardRef, type ShownProduct } from "./cards";
 import { videoPool, pickVideoOffers, renderVideoOffers, chosenVideo, type VideoPool, type VideoOffer } from "../../product-video.service";
 import { heldCatalogue, loadWooCatalogue, wooCategoryNames, namesStoreWord, wooShippingRates, shippingRatesText, wooCategoryOverview, wooInStockSiblings } from "../../connectors/woocommerce.adapter";
@@ -2588,9 +2588,13 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     (trace as any).toolHandoff = toolHo.slice(0, 200);
   }
   // A damaged or broken item, or harm: the answer stands, the stop-use line goes with it, and a person takes over.
-  if (out && !skipModel && damagedCase(incoming, inboundAll)) {
+  // The stop-use line only where using it is a risk (2026-12-15, Support's audit: "בינתיים מומלץ להפסיק להשתמש בזה" on a rug
+  // that arrived cut, a cracked tray, a missing piece): harm, or a problem with the item in use. A damaged delivery is
+  // still a person's, with no advice about using it.
+  if (out && !skipModel && damagedCase(incoming, inboundAll, recentBotLines.slice(-2))) {
     const stop = STOP_USE_LINE[locale];
-    out = { ...out, reply: hasStopUse(out.reply) ? out.reply : `${out.reply.trim()} ${stop}`.trim(), handoff: out.handoff ?? "a damaged or broken item" };
+    const risk = useRisk([...inboundAll.slice(-3), incoming]);
+    out = { ...out, reply: hasStopUse(out.reply) || !risk ? out.reply : `${out.reply.trim()} ${stop}`.trim(), handoff: out.handoff ?? "a damaged or broken item" };
     (trace as any).damaged = true;
   }
   // The backstop: a held reply that still shows becomes the discovery question.

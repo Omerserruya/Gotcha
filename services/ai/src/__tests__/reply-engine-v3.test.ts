@@ -356,8 +356,14 @@ describe("P6: the edge cases in code, before the model", () => {
     const r = await runV3Turn(say("לצוות - שימו לב שהשליח השאיר את החבילה אצל השכנה. תודה."), deps([]));
     expect(r.reply).toBe(`תודה על העדכון. ${HAND}`);
   });
-  it("a damaged item: the answer, the stop-use line, a person", async () => {
+  it("a damaged delivery: the answer and a person, no stop-use line (2026-12-15, Support's audit: a cracked tray, a cut rug)", async () => {
     const r = await runV3Turn(say("המשטח הגיע שבור"), deps([respond({ reply: "מצטערים לשמוע. יש אחריות לשנה על המוצר." })]));
+    expect(r.reply).toBe(`מצטערים לשמוע. יש אחריות לשנה על המוצר. ${HAND}`);
+    expect(r.handoff).not.toBeNull();
+    expect((r.trace as any).damaged).toBe(true);
+  });
+  it("★ harm or a risk in use: the answer, the stop-use line, a person", async () => {
+    const r = await runV3Turn(say("המכשיר התחמם מאוד ויצא ממנו עשן"), deps([respond({ reply: "מצטערים לשמוע. יש אחריות לשנה על המוצר." })]));
     expect(r.reply).toBe(`מצטערים לשמוע. יש אחריות לשנה על המוצר. בינתיים מומלץ להפסיק להשתמש בזה. ${HAND}`);
   });
 });
@@ -4617,7 +4623,7 @@ describe("★ hand-over mode \"none\" (2026-12-09, Omer: the owner turned off \"
   it("★ a gate's hand-over (damaged item): the answer and the stop-use line stay, the person goes", async () => {
     const r = await runV3Turn(say("המשטח הגיע שבור"), off([respond({ reply: "מצטערים לשמוע. יש אחריות לשנה על המוצר." })]));
     expect(r.handoff).toBeNull();
-    expect(r.reply).toBe(`מצטערים לשמוע. יש אחריות לשנה על המוצר. בינתיים מומלץ להפסיק להשתמש בזה.\n${NONE}`);    expect(r.ownerAlert).toBe("damaged_item");
+    expect(r.reply).toBe(`מצטערים לשמוע. יש אחריות לשנה על המוצר.\n${NONE}`);    expect(r.ownerAlert).toBe("damaged_item");
   });
   it("noPersonAlertOf: a person or a call, a damaged item; any other suppressed hand-over is not alerted", async () => {
     const { noPersonAlertOf } = await import("../services/reply-engine/v3/engine");
