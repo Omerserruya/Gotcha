@@ -498,15 +498,27 @@
     color: var(--text-muted);
   }
 
+  /*
+   * ★ Supervisor, 15.12: the clamp sat on the box with the padding, so the
+   * fourth line showed in the bottom padding, half cut under the ellipsis.
+   * The padding stays on the bubble; the text inside clamps, and its box is
+   * exactly three lines tall, so nothing of a fourth can show.
+   */
   .bubble {
-    display: -webkit-box;
+    display: block;
     padding: 7px 10px;
-    overflow: clip;
     min-inline-size: 0;
     border-radius: 9px;
     background-color: var(--signal-done-surface);
     font-size: 11.5px;
+    line-height: 1.5;
     color: var(--text-primary);
+  }
+
+  .bubbleText {
+    display: -webkit-box;
+    max-block-size: calc(3 * 1.5em);
+    overflow: hidden;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 3;
   }
