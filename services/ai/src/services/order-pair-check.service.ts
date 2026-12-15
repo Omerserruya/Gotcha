@@ -61,7 +61,7 @@ export function pairIn(text: string, orderRefIn: (t: string) => string | null): 
 /** An order word, then its number: "הזמנה 5001", "order no. 5001". */
 const CUED_REF = /(?:הזמנה|order)[^\d\n]{0,16}?(?<![\d₪$])(\d{3,12})(?![\d.,%₪$])(?!\s*(?:ש"ח|ש״ח|₪|שקל|nis|ils))/iu;
 /** A number standing alone, never a price, a date or a part of one. */
-const LONE_NUMBER = /(?<![\d.,:/\-+₪$])\d{3,12}(?![\d.,:/\-%₪$])/g;
+const LONE_NUMBER = /(?<![\d.,:/\-+₪$])\d{3,12}(?![\d.,:/\-%₪$])(?!\s*(?:ש"ח|ש״ח|₪|שקל|nis|ils))/giu;
 
 /**
  * A short order number (Woo's are often 4 digits) that orderRefIn reads only with a "#". The pair is read only on
