@@ -101,4 +101,18 @@ describe('★★ A1: the comment trigger’s posts', () => {
     expect(screen.queryByTestId('post-picker')).toBeNull();
     expect(screen.getByTestId('inspector-post-ids')).toHaveValue('p1');
   });
+
+  it('★ the keywords come before the posts (Omer, 15.12), with the typed ids and with the picker', () => {
+    show([{ id: 'ig1', channel: 'INSTAGRAM', name: '@shop' }]);
+    expect(isBefore(screen.getByTestId('inspector-keywords'), screen.getByTestId('post-picker'))).toBe(true);
+  });
+
+  it('★ and when the ids are typed, the keywords still come first', () => {
+    show(null);
+    expect(isBefore(screen.getByTestId('inspector-keywords'), screen.getByTestId('inspector-post-ids'))).toBe(true);
+  });
 });
+
+/** a comes before b in the document. */
+const isBefore = (a: Element, b: Element) =>
+  Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);

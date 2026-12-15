@@ -1568,6 +1568,14 @@ function TriggerFields({
       return (
         <>
           {channelPicker}
+          {/* The words first, then the posts (Omer, 15.12): the posts no longer stand between him and the keywords. */}
+          {listField(
+            'keywords',
+            t('inspector.keywords'),
+            t('inspector.keywordsHint'),
+            'inspector-keywords',
+          )}
+          {matchField}
           {commentAccounts.length > 0 ? (
             <PostPicker
               accounts={commentAccounts}
@@ -1582,13 +1590,6 @@ function TriggerFields({
               'inspector-post-ids',
             )
           )}
-          {listField(
-            'keywords',
-            t('inspector.keywords'),
-            t('inspector.keywordsHint'),
-            'inspector-keywords',
-          )}
-          {matchField}
         </>
       );
     }

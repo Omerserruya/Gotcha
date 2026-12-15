@@ -499,7 +499,7 @@
       "none": "You haven’t connected any channels yet."
     },
     "keywords": "Keywords",
-    "keywordsHint": "catalogue, menu - separated by commas",
+    "keywordsHint": "For example: catalog, menu. Separate them with commas.",
     "match": "Match",
     "matches": {
       "contains": "Contains the word",
