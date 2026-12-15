@@ -2542,7 +2542,7 @@ describe("★ NE'A web chat 29.11 (c1390ca9...): a link only from the data, read
     expect(statesUndeclared(why, `הנה הקישור: ${REAL}`)).toBe(false);
     expect(statesUndeclared(why, "בשמחה!")).toBe(false);
   });
-  it("★ the prod turn: the composed link is asked again, the data's link goes out readable on web chat, with its card", async () => {
+  it("★ the prod turn: the composed link is replaced by the data's link in code (2026-12-15, P0; once a re-ask), readable on web chat, with its card", async () => {
     H.conv = { channel: "WEBCHAT" };
     H.state = { ...H.state, facts: { "_v3.focus": BLUSH.name }, offeredItems: [{ ref: "5101", title: BLUSH.name }] };
     const staged: any[] = [];
@@ -2550,8 +2550,8 @@ describe("★ NE'A web chat 29.11 (c1390ca9...): a link only from the data, read
     const d = deps([respond({ reply: `בשמחה! הנה הקישור לסומק: ${FAKE}` }), respond({ reply: `בשמחה! הנה הקישור לסומק: ${REAL}` })], { productTurn: vi.fn(async () => turn), storeHosts: vi.fn(async () => HOSTS) });
     d.adapter = vi.fn(async (o: any) => (o.toolFunctionName === "woocommerce.get_product" ? { ok: true, result: BLUSH } : { ok: true, result: [] }));
     const r = await runV3Turn(say("אפשר קישור"), d);
-    expect(d.generate).toHaveBeenCalledTimes(2);
-    expect(JSON.stringify((d.generate.mock.calls[1] as any)[0].messages)).toMatch(/never composed/);
+    expect(d.generate).toHaveBeenCalledTimes(1);
+    expect((r.trace as any).linkReplaced).toBe(1);
     expect(r.reply).toBe(`בשמחה! הנה הקישור לסומק: ${REAL}`);
     expect(r.reply).not.toMatch(/%D7/i);
     expect((turn.sendShopifyProducts.mock.calls[0] as any)?.[0].products).toEqual([{ productId: "5101" }]);
