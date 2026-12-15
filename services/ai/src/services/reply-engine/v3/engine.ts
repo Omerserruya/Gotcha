@@ -58,7 +58,7 @@ import { prefetch, itemsOf, withVariations, variableProductId, compactProduct, F
 import { buildV3Prefix, buildV3MicroPrefix, prefixHash, renderTurnContext, renderOwnerFirst, ownerFirstOn, v3RespondTool, cardIdsOn, V3_PROMPT_VERSION } from "./prompt";
 import { turnImages, isImageRow, MAX_TURN_IMAGES, type TurnMediaRow, type TurnImages } from "./images";
 import type { MatchedProduct } from "./visual-note";
-import { pictureToMatch, matchTurnPicture, waitForMatch, visualNote, visualMatchOn, matchClock, PHOTO_FOLLOW_UP_ROWS, LATE_PICTURE_NOTE, NOT_FOUND_PICTURE_NOTE, LOOK_CARDS_MAX, type VisualDeps } from "./visual-note";
+import { pictureToMatch, matchTurnPicture, waitForMatch, visualNote, visualMatchOn, matchClock, visualMatchWaitMs, visualVideoWaitMs, PHOTO_FOLLOW_UP_ROWS, LATE_PICTURE_NOTE, NOT_FOUND_PICTURE_NOTE, LOOK_CARDS_MAX, type VisualDeps } from "./visual-note";
 import { continueOnWhatsapp, continueAvailability, readWhatsappContinue, websiteChatConfig, type ContinueResult } from "../../whatsapp-continue.service";
 import { orderVerifyGate, type OrderGate, type OrderGateDeps } from "./order-verify-gate";
 import { ORDER_VERIFY_LINES, readOrderVerification, startOrderVerification, confirmOrderCode, latestOrderChallengeFor, orderGranted } from "../../order-verification.service";
@@ -67,7 +67,7 @@ import { ORDER_VERIFY_LINES, readOrderVerification, startOrderVerification, conf
 // Calls, not references: a test that mocks @chatcenter/shared without these exports still loads the engine.
 const liveOrderGateDeps: OrderGateDeps = { latest: (...a) => latestOrderChallengeFor(...a), confirm: (...a) => confirmOrderCode(...a), start: (a) => startOrderVerification(a), granted: (...a) => orderGranted(...a) };
 import { STORE_CODE_FACT, voiceForPrompt } from "../prompt";
-import { verifyTurn, styleReasons, checkClaim, DONE_ACTION, statesUndeclared, type V3Claim, type V3Source } from "./verify";
+import { verifyTurn, styleReasons, checkClaim, DONE_ACTION, statesUndeclared, linksNotInSources, withRealLinks, dropComposedLinks, type V3Claim, type V3Source } from "./verify";
 import { BANNED_HE, fixInCode, withoutHedges } from "../../reply-style-check.service";
 import { renderCard, nextCard, HANDOFF, type CardUpdate } from "./card";
 import { beforeModel, damagedCase, CALL_ME, asksCollectedAgain, alreadyPending, STOP_USE_LINE, type EdgeDecision } from "./edges";
@@ -1228,7 +1228,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const matchStarted = Date.now();
   const matchP = matchPic ? matchTurnPicture(input.tenantId, matchPic, ownTurnRows.map((m) => String(m?.body ?? "")).filter(Boolean).join("\n") || null, d.visual) : null;
   // The wait runs from her message, not from the match's start; a replay waits from now (its messages are old).
-  const matchFrom = input.replay ? matchStarted : matchClock(history as any[], ownTurnRows, matchStarted);
+  // A video waits longer than a photo (visualVideoWaitMs: its frames, speech and description take longer).
+  const matchWaitMs = matchPic?.kind === "video" ? visualVideoWaitMs() : visualMatchWaitMs();
+  const matchFrom = input.replay ? matchStarted : matchClock(history as any[], ownTurnRows, matchStarted, matchWaitMs);
 
   // The customer's voice notes of this turn as text (item 3, 2026-11-30): stored transcripts as they are, the rest
   // transcribed now (VOICE_TRANSCRIBE_VENDOR; off by default). A replay reads stored ones and writes none.
@@ -1730,7 +1732,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // Instagram context (B1.4): its note when its picture is attached; otherwise, as before, the shared-media note.
   const igKind = igTurnRows.length ? attachedIgContext(igTurnRows, gotImages.attached) : null;
   const igNote = igKind ? IG_CONTEXT_NOTES[igKind] : igTurnRows.length && SHARED_MEDIA.test(String(incoming ?? "")) ? SHARED_MEDIA_NOTE : null;
-  const matched = matchP && !skipModel ? await waitForMatch(matchP, matchFrom) : null;
+  const matched = matchP && !skipModel ? await waitForMatch(matchP, matchFrom, matchWaitMs) : null;
+  // A video: the model's own budget starts once its match is known (the wait can take most of it).
+  if (matchP && !skipModel && matchPic?.kind === "video") deadline = Math.max(deadline, d.now() + budget.ms);
   // A late match: a fixed note so the reply neither claims nor denies the item (visual-note LATE_PICTURE_NOTE).
   const pictureNote = matchP && !skipModel && !matched ? LATE_PICTURE_NOTE : visualNote(matched);
   // The product in her picture, read by its id (2026-12-14, test org ec0e14cc: "יש לכם את זה?" with a high match on a
@@ -2154,6 +2158,12 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
           (trace as any).addressFixed = ((trace as any).addressFixed ?? 0) + 1;
         }
       }
+      // A composed link with a product of this turn behind it: that product's own link, in code (verify.ts withRealLinks).
+      const composed = linksNotInSources(o.reply, sources, heldLinks);
+      if (composed.length) {
+        const fixedLinks = withRealLinks(o.reply, composed, [...pf.shown, ...productsFromRecords(records)]);
+        if (fixedLinks.replaced) { o.reply = fixedLinks.text; (trace as any).linkReplaced = ((trace as any).linkReplaced ?? 0) + fixedLinks.replaced; }
+      }
       const r = verifyTurn({ reply: o.reply, claims, sources, handoff: !!o.handoff, customerSaid: [...inboundAll.slice(-6), incoming].join("\n"), customerImage, knownLinks: heldLinks });
       const st = [...styleOf(o.reply), ...asksCollectedAgain(o.reply, (state.facts ?? {}) as any)];
       // A real example reply is the business's style, never this customer's answer (voice-examples.ts, 2026-11-24).
@@ -2285,6 +2295,22 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       }
       return null;
     };
+    // A composed link is never a hand-over by itself (2026-12-15, P0): its sentence goes, and a draft whose only binding
+    // failures were such links is sent with what is left; a reply that was only the link still hands over.
+    const linkOnlyDraft = (cands: Array<{ o: any; v: { ok: boolean; failed: any[] } } | null>) => {
+      for (const x of cands) {
+        if (!x?.o || !x.v) continue;
+        const binding = x.v.failed.filter((f: any) => bindingFailure(f));
+        if (!binding.length || !binding.every((f: any) => /^the reply states a link no source of this turn gives/.test(String(f.reason ?? "")))) continue;
+        const left = dropComposedLinks(String(x.o.reply ?? ""), linksNotInSources(String(x.o.reply ?? ""), sources, heldLinks));
+        if (!left) continue;
+        const rest = check({ ...x.o, reply: left });
+        if (!rest.ok && !sendableDespite(rest)) continue;
+        (trace as any).linkDropped = true;
+        return { ...x.o, reply: left, claims: (x.o.claims ?? []).filter((c: any) => left.includes(String(c?.value ?? "").slice(0, 25))) };
+      }
+      return null;
+    };
     // The voice-length reason alone: soft (style), the reply goes out after the one re-ask whatever its length.
     // Also soft: a question for a detail the card holds (asksForGiven; 2026-12-04). One re-ask names it; a draft that
     // still asks goes out as it is, never a hand-over for it.
@@ -2306,7 +2332,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     if (styleOnly) (trace as any).styleOnlyReask = true;
     if (!v.ok && !styleOnly && d.now() >= deadline + 3000) {
       // No time to ask again: never the failing draft (2026-11-23, prod replay: two invented facts SENT this way).
-      out = salvage(out, v) ?? bestNonBindingDraft([{ o: firstOut, v: firstV }]);
+      out = salvage(out, v) ?? bestNonBindingDraft([{ o: firstOut, v: firstV }]) ?? linkOnlyDraft([{ o: firstOut, v: firstV }]);
       if (!out) handoffWhy = `the claims did not check out: ${trace.claims.reasons.join("; ").slice(0, 200)}`;
     } else if (!v.ok) {
       trace.reasked = true;
@@ -2393,6 +2419,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         }
       }
       if (!out) out = bestNonBindingDraft([lastSecond && lastV ? { o: lastSecond, v: lastV } : null, { o: firstOut, v: firstV }]);
+      if (!out) out = linkOnlyDraft([lastSecond && lastV ? { o: lastSecond, v: lastV } : null, { o: firstOut, v: firstV }]);
       if (!out) handoffWhy = `the claims did not check out: ${trace.claims.reasons.join("; ").slice(0, 200)}`;
     }
   }

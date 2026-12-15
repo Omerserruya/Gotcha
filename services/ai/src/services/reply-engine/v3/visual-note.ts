@@ -25,6 +25,16 @@ export function visualMatchWaitMs(env: NodeJS.ProcessEnv = process.env): number 
   // the match is slower than the reply. Only a turn with a picture waits for it.
   return Number.isFinite(n) && n >= 0 ? n : 15000;
 }
+/**
+ * A video's wait (2026-12-15, P0, Omer's story reply on dev: frames, speech and a description took 17 s, the 15 s photo
+ * wait passed, and the reply had no product): 22 s from her message. Only a turn whose picture is a video waits this
+ * long. The worker's wall clock for the whole turn (ENGINE_V3_TURN_TIMEOUT_MS, 25 s by default) must leave the reply
+ * its time after it: set it to 40 s where videos are matched.
+ */
+export function visualVideoWaitMs(env: NodeJS.ProcessEnv = process.env): number {
+  const n = Number(env.VISUAL_MATCH_VIDEO_WAIT_MS);
+  return Number.isFinite(n) && n >= 0 ? n : Math.max(22000, visualMatchWaitMs(env));
+}
 /** A look's items carded with the reply, at most (Backend-Team 12-14: medium stays at 3). */
 export const LOOK_CARDS_MAX = 4;
 /** A photo in her last few messages still counts for a question a turn later ("and how much is it?"). */
@@ -148,6 +158,7 @@ const clean = (s: string) => String(s).replace(/[\r\n#]+/g, " ").replace(/\s+/g,
 export const LATE_PICTURE_NOTE = [
   "## The customer's picture (the store's photo check did not finish in time)",
   "Do not say whether this item is or is not sold here, and do not offer other products as if it were missing. Say what you see in the picture in a few words and ask the customer for the product's name or a link to it.",
+  "Never write a link for it: no product of the store was found for this picture yet, and a link is only ever copied from a product's own data.",
 ].join("\n");
 
 export function visualNote(o: VisualOutcome | null): string | null {
