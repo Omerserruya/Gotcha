@@ -29,9 +29,19 @@ export interface ConversationAction {
     dueAt?: string;
     scheduledAt?: string;
     statusTo?: string;
+    /** team_question: the question the AI asked the team. */
+    question?: string;
+    /** handover: who drives now ("human" | "ai_agent" | "flow"), and the person's name when a person took it. */
+    handoverTo?: string;
+    toName?: string | null;
+    /** tag_added: the tag's name, and who added it (null when the AI did). */
+    tag?: string;
+    byName?: string | null;
   };
   reason?: string;
   approvalId?: string;
+  /** A decided tool request: the name of the person who approved or denied it (2026-12-15, Frontend contract). */
+  decidedByName?: string | null;
   at: string;
 }
 
@@ -47,7 +57,7 @@ const AFTER_MODES = new Set(["post-chat", "post-call"]);
 /** Live label → kind. Lookups are kind "lookup" so the card can fold them. */
 const KIND_BY_LABEL: Record<string, string> = {
   saving_customer: "crm_update",
-  tagging_customer: "crm_update",
+  tagging_customer: "tag_added",
   adding_note: "note",
   creating_task: "task",
   scheduling_followup: "followup_scheduled",
@@ -172,6 +182,53 @@ export function projectAction(
     ...(approvalId ? { approvalId } : {}),
     at,
   };
+}
+
+// ─── Lines from other records (2026-12-15, Frontend contract): all live and done ──────────────
+
+const TEXT_MAX = 300;
+const clip = (t: unknown) => { const s = String(t ?? "").trim(); return s.length > TEXT_MAX ? `${s.slice(0, TEXT_MAX - 1).trimEnd()}…` : s; };
+
+/** The AI asked the team a question (the systemEvent=team_question message). */
+export function teamQuestionAction(m: { id: string; createdAt: Date | string; metadata?: any }): ConversationAction | null {
+  const q = clip(m.metadata?.teamQuestion);
+  if (!q) return null;
+  return { id: `tq_${m.id}`, phase: "live", kind: "team_question", status: "done", integration: "internal", labelKey: "team_question", tool: "team_question", detail: { question: q }, at: ISO(m.createdAt) ?? new Date(0).toISOString() };
+}
+
+const HANDLERS = new Set(["human", "ai_agent", "flow"]);
+/** A change of who drives the conversation (conversation_handovers). */
+export function handoverAction(h: { id: string; toHandler: string; actorUserId?: string | null; at: Date | string }, nameOf: (userId: string) => string | null): ConversationAction | null {
+  if (!HANDLERS.has(String(h.toHandler))) return null;
+  const detail: ConversationAction["detail"] = { handoverTo: h.toHandler };
+  if (h.toHandler === "human") detail.toName = h.actorUserId ? nameOf(h.actorUserId) : null;
+  return { id: `ho_${h.id}`, phase: "live", kind: "handover", status: "done", integration: "internal", labelKey: "handing_to_team", tool: "handover", detail, at: ISO(h.at) ?? new Date(0).toISOString() };
+}
+
+/** A tag put on the conversation or on its customer (conversation_tags, contact_tags). addedBy "ai" (or none) is the AI. */
+export function tagAction(t: { key: string; tagName: string; addedBy?: string | null; addedAt: Date | string }, nameOf: (userId: string) => string | null): ConversationAction {
+  const byAi = !t.addedBy || t.addedBy === "ai";
+  return { id: `tag_${t.key}`, phase: "live", kind: "tag_added", status: "done", integration: "internal", labelKey: "tagging_customer", tool: "tag", detail: { tag: clip(t.tagName), byName: byAi ? null : nameOf(String(t.addedBy)) }, at: ISO(t.addedAt) ?? new Date(0).toISOString() };
+}
+
+/** A product card that went out (its own OUTBOUND row, written after the reply by the outbox). */
+export function cardAction(m: { id: string; messageType: string; createdAt: Date | string }): ConversationAction {
+  return { id: `card_${m.id}`, phase: "live", kind: "card_sent", status: "done", integration: "internal", labelKey: "sending_card", tool: String(m.messageType), detail: {}, at: ISO(m.createdAt) ?? new Date(0).toISOString() };
+}
+
+export const HANDOVER_DEDUPE_MS = 60_000;
+/**
+ * One hand-over, one line (Supervisor 2026-12-15): the AI's own handing_to_team tool call and the hand-over table's
+ * row are the same event. When a table row is within 60 s of the tool line, the table row stays (it names the person).
+ */
+export function dedupeHandovers(actions: ConversationAction[]): ConversationAction[] {
+  const table = actions.filter((a) => a.kind === "handover" && a.tool === "handover").map((a) => new Date(a.at).getTime());
+  if (!table.length) return actions;
+  return actions.filter((a) => {
+    if (a.kind !== "handover" || a.tool === "handover" || a.phase !== "live") return true;
+    const t = new Date(a.at).getTime();
+    return !table.some((x) => Math.abs(x - t) <= HANDOVER_DEDUPE_MS);
+  });
 }
 
 /** The bare tool name, for matching an approval to its request ("integration.hubspot.create_deal" → "create_deal"). */
