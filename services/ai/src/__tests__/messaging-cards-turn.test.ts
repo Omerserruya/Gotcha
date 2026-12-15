@@ -63,11 +63,11 @@ describe("★ prepareMessagingCardsTurn", () => {
     expect((turn!.staged[0].metadata as any).commerce).toEqual({ kind: "woo_commerce" });
     expect((turn!.staged[0].metadata as any).channelCards[0]).toMatchObject({ subtitle: "₪120 · במלאי", button: "נטה נייבי 💙" });
   });
-  it("★ WhatsApp too (2026-12-14), at most 3 cards; Instagram keeps the carousel's size", async () => {
+  it("★ WhatsApp too (2026-12-14), at most 2 cards (Omer 12-15); Instagram keeps the carousel's size", async () => {
     H.conv = { channel: "WHATSAPP", channelAccountId: "ca4" };
     const wa = await prepareMessagingCardsTurn({ tenantId: "t1", conversationId: "c1" });
     expect(wa?.channelAccountId).toBe("ca4");
-    expect(wa?.carouselSize).toBe(3);
+    expect(wa?.carouselSize).toBe(2);
     H.conv = { channel: "INSTAGRAM", channelAccountId: "ca1" };
     expect((await prepareMessagingCardsTurn({ tenantId: "t1", conversationId: "c1" }))?.carouselSize).toBe(MAX_CAROUSEL_ITEMS);
   });

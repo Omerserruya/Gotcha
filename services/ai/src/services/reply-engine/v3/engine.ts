@@ -994,6 +994,12 @@ export function speaksAsI(bodies: string[]): boolean {
   const t = bodies.join("\n");
   return /(?<![\u0590-\u05FF])(?:אני|[וש]?(?:בדקתי|מצאתי|הצלחתי|ראיתי|אבדוק|אחפש))(?![\u0590-\u05FF])/u.test(t) && !/(?<![\u0590-\u05FF])(?:אנחנו|בודקים|נבדוק|מצאנו)(?![\u0590-\u05FF])/u.test(t);
 }
+/** The text holds the product's whole title (one family's titles share most words: a loose match names them all). */
+const normTitle = (t: string) => String(t ?? "").replace(/[׳'`"״]/g, "").replace(/\s+/g, " ").trim();
+export function fullTitleIn(text: string, title: string): boolean {
+  const t = normTitle(title);
+  return t.length >= 3 && normTitle(text).includes(t);
+}
 /** The reply without the links of the products its cards show (each card carries its own); a colon left before a cut
  * link goes too. Links of anything else stay. */
 export function withoutCardLinks(reply: string, cards: Array<{ messageType?: string; metadata?: unknown }>): { text: string; dropped: number } {
@@ -1517,14 +1523,17 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   mark("cues");
 
   // ── Prefetch ──
-  const focus = String((state.facts as any)?.["_v3.focus"] ?? "");
+  // A picture of her own in this turn (a photo, a story or a post she shared) is what the turn is about (2026-12-15,
+  // P0 4f6fac07: the shared post's "and the link to this shirt?" was answered with the earlier shirt in play and its
+  // link): the product in play from earlier turns is not the focus.
+  const focus = ownPic ? "" : String((state.facts as any)?.["_v3.focus"] ?? "");
   // Its id from the products the card says were shown.
   // No focus set: the last product shown is the one in play (2026-11-23, replay: "איך נראה כל צבע" after the lipsticks
   // were discussed had no product to read; v2 read it from its state).
-  const lastShown: any = replyFocus ?? ((state.offeredItems ?? []) as any[]).at(-1) ?? null;
+  const lastShown: any = ownPic ? null : replyFocus ?? ((state.offeredItems ?? []) as any[]).at(-1) ?? null;
   // A focus title no longer among the shown products falls back to the last shown, never to none.
-  const focusRef = replyFocus ? String(replyFocus.ref) : (focus ? String(((state.offeredItems ?? []) as any[]).filter((o) => String(o?.title ?? "") === focus).at(-1)?.ref ?? "") : "") || String(lastShown?.ref ?? "");
-  const focusTitle = replyFocus ? String(replyFocus.title) : focus || String(lastShown?.title ?? "");
+  const focusRef = ownPic ? "" : replyFocus ? String(replyFocus.ref) : (focus ? String(((state.offeredItems ?? []) as any[]).filter((o) => String(o?.title ?? "") === focus).at(-1)?.ref ?? "") : "") || String(lastShown?.ref ?? "");
+  const focusTitle = ownPic ? "" : replyFocus ? String(replyFocus.title) : focus || String(lastShown?.title ?? "");
   // The products the last reply showed: the shown items with the latest time.
   const offeredNow = ((state.offeredItems ?? []) as any[]);
   const lastAt = offeredNow.length ? String(offeredNow.at(-1)?.at ?? "") : "";
@@ -3343,6 +3352,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // gates after verify; the rest are the card pick, its parts, and the state write beside the cards.
   stageMs.post_gates_ms = d.now() - t0 - (stageMs.verify ?? 0);
   const tCards = d.now();
+  // Named in the reply but past the channel's card limit (WhatsApp: MAX_WHATSAPP_CARDS): their own link goes in the text.
+  let uncardedNamed: ShownProduct[] = [];
   const cardChoice = await (async (): Promise<{ pt: any; refs: CardRef[]; inPlay: ShownProduct[] } | { why: string }> => {
     if (handoff || !reply || skipModel || router !== "main" || discovery.hold || discovery.noCards || (trace as any).damaged) return { why: "not_an_answer" };
     // A new picture in this turn whose match is not in (2026-12-15, P0 0b9623da: the striped shirt's "we're checking"
@@ -3383,13 +3394,19 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       const pool = mediumPicks.map((p) => ({ ref: String(p.productId), title: p.title }));
       // A full title in the text names it (one family's titles share most words, so a loose match names them all);
       // no full title at all: the loose match (cards.ts namedInReply).
-      const norm = (t: string) => String(t ?? "").replace(/[׳'`"״]/g, "").replace(/\s+/g, " ").trim();
-      const text = norm(reply);
-      const exact = pool.filter((p) => norm(p.title).length >= 3 && text.includes(norm(p.title)));
+      const exact = pool.filter((p) => fullTitleIn(String(reply ?? ""), p.title));
       const named = new Set((exact.length ? exact : namedInReply(reply, pool)).map((p) => String(p.ref)));
       const shown = named.size ? mediumPicks.filter((p) => named.has(String(p.productId))) : mediumPicks;
       if (pick.refs.some((r) => !r.productId || !shown.some((p) => String(p.productId) === r.productId))) (trace as any).mediumCardsKept = shown.map((p) => String(p.productId));
       pick.refs = shown.map((p) => ({ productId: String(p.productId) }));
+    } else if (matchedTop && !lookPicks.length && namedInReply(String(reply ?? ""), [{ ref: String(matchedTop.productId), title: String(matchedTop.title) }]).length) {
+      // A sure match the reply names (2026-12-15, Omer's retest db62c082: one shirt named, the carousel showed its
+      // whole family of four): its card, and only another product the text names by its full title.
+      const byRef = new Map<string, string>([...pf.shown, ...(catalogue ?? [])].map((p) => [String(p.ref), String(p.title)] as [string, string]));
+      const top = String(matchedTop.productId);
+      const others = pick.refs.filter((r) => r.productId && r.productId !== top && fullTitleIn(String(reply ?? ""), byRef.get(r.productId) ?? ""));
+      if (pick.refs.some((r) => r.productId !== top && !others.includes(r))) (trace as any).highCardsKept = [top, ...others.map((r) => String(r.productId))];
+      pick.refs = [{ productId: top }, ...others];
     } else if (mediumPicks.length) {
       const ids = new Set(mediumPicks.map((p) => String(p.productId)));
       pick.refs = [...mediumPicks.map((p) => ({ productId: String(p.productId) })), ...pick.refs.filter((r) => !r.productId || !ids.has(r.productId))].slice(0, Math.max(picturePicksMax, pick.refs.length));
@@ -3411,6 +3428,17 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const modelIds = Array.isArray(out?.products) ? (out!.products as unknown[]).map((x) => resolveProductRef(turnTools.envelope, x && typeof x === "object" ? (x as any).id : x)) : out?.products;
     const sh = idShadow(modelIds, [...pool.values(), ...earlierShown, ...(anchor ? [anchor] : [])], pick.refs.map((r) => r.productId ?? "").filter(Boolean), reply);
     if (sh) (trace as any).cardIds = sh;
+    // The channel's card limit (2026-12-15, Omer: WhatsApp sends at most 2): the turn builds only that many, so the
+    // rest are not carded here either, and a product the text names beyond it gets its link in the text (never "the
+    // link is on the card" for a card that never went out).
+    const cap = Number((pt as any)?.carouselSize ?? (pt as any)?.channel?.config?.commerce?.carouselSize);
+    if (Number.isFinite(cap) && cap > 0 && pick.refs.length > cap) {
+      const over = pick.refs.slice(cap);
+      pick.refs = pick.refs.slice(0, cap);
+      uncardedNamed = over.map((r) => (r.productId ? pool.get(r.productId) : undefined))
+        .filter((p): p is ShownProduct => !!p?.title && !!p.url && namedInReply(String(reply ?? ""), [p]).length > 0);
+      (trace as any).cardsOverLimit = { cap, over: over.map((r) => r.productId ?? `slug:${r.handle}`) };
+    }
     return { pt, refs: pick.refs, inPlay };
   })().catch(() => ({ why: "error" }));
   stageMs.post_cards_ms = d.now() - tCards;
@@ -3459,6 +3487,10 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   if (structuredMessages.length && reply && !handoff) {
     const cut = withoutCardLinks(reply, structuredMessages);
     if (cut.dropped) { reply = cut.text; (trace as any).cardLinkCut = cut.dropped; }
+  }
+  if (uncardedNamed.length && reply && !handoff) {
+    const missing = uncardedNamed.filter((p) => !reply!.includes(String(p.url)));
+    if (missing.length) { reply = `${reply.trim()}\n${missing.map((p) => `${p.title}: ${p.url}`).join("\n")}`; (trace as any).uncardedLinks = missing.map((p) => p.ref); }
   }
   // The voice fixes (withoutYesOpening, pluralPastYou, ourVoicePlural), Hebrew only and never on a hand-over line.
   if (reply && !handoff && locale === "he") {

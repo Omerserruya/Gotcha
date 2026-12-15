@@ -1132,6 +1132,21 @@ describe("★ the replay of b5c26559 (2026-11-24): the re-ask of what she gave, 
     d.knowledge = vi.fn(async () => "### Source 1: קטלוג\nתמי 4: סמובי אלכסה. מידות 35×28 ס״מ.");
     return { d, turn };
   };
+  it("★ WhatsApp sends at most 2 cards (Omer 12-15): three named, two carded, the third's own link in the text", async () => {
+    const CATU = CAT.map((p) => ({ ...p, url: `https://smoovee-ltd.com/product/${p.ref}/` }));
+    const staged: any[] = [];
+    const turn = { provider: "woocommerce", storeUrl: "https://smoovee-ltd.com", carouselSize: 2, staged, sendShopifyProducts: vi.fn(async ({ products }: any) => { staged.push({ messageType: "woo_product", body: "x", metadata: { commerce: { products } } }); return { ok: true }; }) };
+    H.conv = { channel: "WHATSAPP" };
+    const said = "יש שלוש אפשרויות: סמובי אלכסה - משטח הזזה 35*28 ס\"מ, סמובי אדם - משטח הזזה 50*30 ס\"מ וסמובי אריאל - משטח הזזה 45*30 ס\"מ.";
+    const d = deps([respond({ reply: said, claims: [] })], { productTurn: vi.fn(async () => turn), storeHosts: vi.fn(async () => new Set(["smoovee-ltd.com"])), catalogue: vi.fn(() => CATU) });
+    d.adapter = vi.fn(async () => ({ ok: true, result: [] }));
+    d.knowledge = vi.fn(async () => "### Source 1: קטלוג\n" + CAT.map((p) => p.title).join("\n"));
+    const r = await runV3Turn(say("איזה משטחים יש לכם?"), d);
+    expect((turn.sendShopifyProducts.mock.calls[0] as any)[0].products).toHaveLength(2);
+    expect((r.trace as any).cardsOverLimit).toMatchObject({ cap: 2 });
+    expect(r.reply).toContain("https://smoovee-ltd.com/product/803/");
+    expect(r.reply).not.toContain("https://smoovee-ltd.com/product/801/");
+  });
   it("★ the search did not return it and the process holds no catalogue: one bounded read, and the card", async () => {
     const readCatalogue = vi.fn(async () => CAT);
     const { d, turn } = widget(readCatalogue);
@@ -3240,6 +3255,22 @@ describe("★ which store product is in her picture: a fixed note, only when the
     expect(r.reply).toBe("לאיזה מהם התכוונתם?\n• שמלת לילך שחורה\n• שמלת ארינה שחורה");
     expect((r.trace as any).mediumNamesAdded).toEqual(["2793", "2557"]);
     expect((sendShopifyProducts.mock.calls[0] as any)[0].products).toEqual([{ productId: "2793" }, { productId: "2557" }]);
+  });
+  it("★ a sure match the reply names: its card only, not its whole family (Omer's retest db62c082: 1 named, 4 carded)", async () => {
+    const FAM = [["1047", "חולצת ואלרי פסים בז'/אפור"], ["1112", "חולצת ואלרי פסים שמנת/שחור"], ["1084", "חולצת ואלרי פסים חאקי/שמנת"], ["1023", "חולצת ואלרי פסים חום/כחול"]].map(([ref, title]) => ({ ref, title, url: null, handle: null }));
+    const said = "כן, זו חולצת ואלרי פסים בז׳/אפור. הקישור אליה מופיע בכרטיס.";
+    const d = photoTurn({ match: vi.fn(async () => result("high", [["1047", "חולצת ואלרי פסים בז'/אפור"]])) }, said);
+    const sendShopifyProducts = vi.fn(async () => ({ ok: true }));
+    (d as any).productTurn = vi.fn(async () => ({ sendShopifyProducts }));
+    (d as any).catalogue = vi.fn(() => FAM);
+    await runV3Turn({ ...IN, incomingMessage: "יש קישור לחולצה?" }, d);
+    expect(cardsOf(sendShopifyProducts)).toEqual(["1047"]);
+  });
+  it("★ a picture of her own in the turn: the product in play from earlier turns is not the focus (P0 4f6fac07)", async () => {
+    H.state = { ...H.state, facts: { "_v3.focus": "ג'קט בומבר דאלי חום כהה" }, offeredItems: [{ ref: "2849", title: "ג'קט בומבר דאלי חום כהה", at: new Date().toISOString() }] };
+    const d = photoTurn({ match: vi.fn(async () => result("high", [["1047", "חולצת ואלרי פסים בז'/אפור"]])) }, "זו חולצת ואלרי פסים בז׳/אפור.");
+    const r = await runV3Turn({ ...IN, incomingMessage: "ויש קישור לחולצה הזו?" }, d);
+    expect((r.trace as any).inPlay).toBeNull();
   });
   it("★ look-alikes: the cards are exactly the options the text names (Supervisor 12-15, dev …9b8: 2 named, 4 carded)", async () => {
     const said = "החולצה נראית כמו אחת מאלה: חולצת ואלרי פסים בז׳/אפור או חולצת ואלרי פסים שמנת/שחור. איזו מהן?";
