@@ -630,10 +630,58 @@
     gap: 12px;
   }
 
+  /* ★ The step's name is a title, edited in place (Omer, 15.12). */
+  .titleRow {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 4px;
+    align-items: center;
+    min-block-size: 30px;
+  }
+
   .inspectorTitle {
+    flex: 0 1 auto;
+    min-inline-size: 0;
     margin: 0;
     font-size: 14px;
     font-weight: 600;
+  }
+
+  .titleButton {
+    display: block;
+    max-inline-size: 100%;
+    padding: 3px 4px;
+    border: 0;
+    border-radius: 6px;
+    background: none;
+    font: inherit;
+    color: inherit;
+    text-align: start;
+    overflow-wrap: break-word;
+    cursor: text;
+  }
+
+  .titleButton:hover {
+    background-color: var(--panel-field);
+  }
+
+  .titleInput {
+    flex: 1;
+    min-inline-size: 0;
+    padding: 3px 4px;
+    border: var(--border-width-thin) solid var(--action-base);
+    border-radius: 6px;
+    background-color: var(--panel-base);
+    font: inherit;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  .titleType {
+    flex-basis: 100%;
+    font-size: 11.5px;
+    color: var(--text-subtle);
   }
 
   .field {

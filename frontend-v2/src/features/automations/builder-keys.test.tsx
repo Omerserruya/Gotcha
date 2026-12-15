@@ -183,6 +183,7 @@ describe('★★ 09d keys', () => {
   it('★ nothing fires while typing in a field', () => {
     show();
     fireEvent.click(card('w'));
+    fireEvent.click(screen.getByTestId('inspector-title'));
     const field = screen.getByTestId('inspector-label');
     key('Delete', false, field);
     key('a', true, field);
@@ -229,5 +230,68 @@ describe('★★ 09d right-click', () => {
       fireEvent.click(within(menu).getByTestId('menu-add-here'));
     });
     expect(actions.readCatalog).toHaveBeenCalledWith({ automationId: 'a1', after: 'm' });
+  });
+});
+
+describe('★ the step’s name is a title, edited in place (Omer, 15.12)', () => {
+  const title = () => screen.getByTestId('inspector-title');
+
+  it('★ no boxed field: the type’s name as the title, and no type line under it', () => {
+    show();
+    fireEvent.click(card('m'));
+    expect(title()).toHaveTextContent('Message');
+    expect(screen.queryByTestId('inspector-label')).toBeNull();
+    expect(screen.queryByTestId('inspector-type-name')).toBeNull();
+    expect(screen.getByTestId('inspector-rename')).toHaveAccessibleName('Rename');
+  });
+
+  it('★ a click edits it; Enter saves - the title, the type under it, and the card on the canvas', () => {
+    show();
+    fireEvent.click(card('m'));
+    fireEvent.click(title());
+    const field = screen.getByTestId('inspector-label');
+    expect(field).toHaveFocus();
+    fireEvent.change(field, { target: { value: '  Welcome  ' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(screen.queryByTestId('inspector-label')).toBeNull();
+    expect(title()).toHaveTextContent('Welcome');
+    expect(screen.getByTestId('inspector-type-name')).toHaveTextContent('Message');
+    expect(card('m')).toHaveTextContent('Welcome');
+  });
+
+  it('★ the pencil edits it too; leaving the field saves', () => {
+    show();
+    fireEvent.click(card('m'));
+    fireEvent.click(screen.getByTestId('inspector-rename'));
+    const field = screen.getByTestId('inspector-label');
+    fireEvent.change(field, { target: { value: 'Thanks' } });
+    fireEvent.blur(field);
+    expect(title()).toHaveTextContent('Thanks');
+  });
+
+  it('★ Esc puts it back, and the step stays open', () => {
+    show();
+    fireEvent.click(card('m'));
+    fireEvent.click(title());
+    const field = screen.getByTestId('inspector-label');
+    fireEvent.change(field, { target: { value: 'Not this' } });
+    fireEvent.keyDown(field, { key: 'Escape' });
+    expect(title()).toHaveTextContent('Message');
+    expect(screen.getByTestId('inspector')).toBeInTheDocument();
+    expect(card('m')).not.toHaveTextContent('Not this');
+  });
+
+  it('★ cleared, the step is called by its type again', () => {
+    show();
+    fireEvent.click(card('m'));
+    fireEvent.click(title());
+    fireEvent.change(screen.getByTestId('inspector-label'), { target: { value: 'Welcome' } });
+    fireEvent.keyDown(screen.getByTestId('inspector-label'), { key: 'Enter' });
+    fireEvent.click(title());
+    expect(screen.getByTestId('inspector-label')).toHaveValue('Welcome');
+    fireEvent.change(screen.getByTestId('inspector-label'), { target: { value: '   ' } });
+    fireEvent.keyDown(screen.getByTestId('inspector-label'), { key: 'Enter' });
+    expect(title()).toHaveTextContent('Message');
+    expect(screen.queryByTestId('inspector-type-name')).toBeNull();
   });
 });

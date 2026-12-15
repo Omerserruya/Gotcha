@@ -432,7 +432,6 @@
       "branches_lost": "That kind of step doesn't have the branches leaving this one. Remove the steps on them first.",
       "trigger": "The trigger can't become a step."
     },
-    "label": "Name on the canvas",
     "notHere": "This step's settings can't be edited here yet.",
     "statsUnread": "Couldn't read how often it ran",
     "stats": "Reached {reached, plural, =1 {once} other {# times}} in 7 days",
@@ -685,7 +684,8 @@
       }
     },
     "replyIn": "Where to reply",
-    "replyFallback": "If the AI writes nothing, send this"
+    "replyFallback": "If the AI writes nothing, send this",
+    "rename": "Rename"
   },
   "runLog": {
     "reading": "Reading…",

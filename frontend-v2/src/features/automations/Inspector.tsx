@@ -1,6 +1,6 @@
 'use client';
 
-import { Trash2, X } from 'lucide-react';
+import { Pencil, Trash2, X } from 'lucide-react';
 import { useLocale, useTranslations } from 'next-intl';
 import { useRef, useState, useSyncExternalStore, useTransition, type ReactNode } from 'react';
 
@@ -218,17 +218,12 @@ export function Inspector({
 
   return (
     <div className={styles.inspector} data-testid="inspector">
-      <h2 className={styles.inspectorTitle}>{name}</h2>
-      <Field label={t('inspector.label')}>
-        <input
-          value={str(d.label)}
-          maxLength={60}
-          placeholder={name}
-          onChange={(e) => set({ label: e.target.value })}
-          dir="auto"
-          data-testid="inspector-label"
-        />
-      </Field>
+      <StepTitle
+        key={node.id}
+        label={str(d.label)}
+        typeName={name}
+        onSave={(label) => set({ label })}
+      />
 
       {/*
         ★★ AU8 (Omer, 2026-10-14): change what this step is - a message to a
@@ -438,6 +433,92 @@ function CartVia({
         </Field>
       ) : null}
     </>
+  );
+}
+
+/**
+ * ★ The step's name as its title (Omer, 15.12: the boxed field read as one
+ * that must be filled). Its name, or its type's when it has none; under it,
+ * the type, when the name is its own. A click on it or on the pencil edits it
+ * in place: Enter or leaving the field saves, Esc puts it back. Cleared, the
+ * step is called by its type again.
+ */
+function StepTitle({
+  label,
+  typeName,
+  onSave,
+}: {
+  readonly label: string;
+  readonly typeName: string;
+  readonly onSave: (label: string) => void;
+}) {
+  const t = useTranslations('automations');
+  const [draft, setDraft] = useState<string | null>(null);
+  const shown = label.trim() || typeName;
+  if (draft !== null) {
+    const save = () => {
+      const next = draft.trim();
+      setDraft(null);
+      if (next !== label.trim()) onSave(next === typeName ? '' : next);
+    };
+    return (
+      <div className={styles.titleRow}>
+        <input
+          className={styles.titleInput}
+          value={draft}
+          maxLength={60}
+          placeholder={typeName}
+          aria-label={t('inspector.rename')}
+          // eslint-disable-next-line jsx-a11y/no-autofocus -- opened by the owner's own click, to type in
+          autoFocus
+          onFocus={(e) => e.currentTarget.select()}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={save}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              save();
+            } else if (e.key === 'Escape') {
+              // Esc here puts the name back; it must not also close the step's sheet.
+              e.preventDefault();
+              e.stopPropagation();
+              setDraft(null);
+            }
+          }}
+          dir="auto"
+          data-testid="inspector-label"
+        />
+      </div>
+    );
+  }
+  return (
+    <div className={styles.titleRow}>
+      <h2 className={styles.inspectorTitle}>
+        <button
+          type="button"
+          className={styles.titleButton}
+          onClick={() => setDraft(label.trim() || '')}
+          data-testid="inspector-title"
+        >
+          <bdi dir="auto">{shown}</bdi>
+        </button>
+      </h2>
+      <button
+        type="button"
+        className={styles.iconButton}
+        onClick={() => setDraft(label.trim() || '')}
+        aria-label={t('inspector.rename')}
+        title={t('inspector.rename')}
+        data-testid="inspector-rename"
+      >
+        <Pencil size={13} aria-hidden="true" />
+      </button>
+      {label.trim() ? (
+        <span className={styles.titleType} data-testid="inspector-type-name">
+          {typeName}
+        </span>
+      ) : null}
+    </div>
   );
 }
 
