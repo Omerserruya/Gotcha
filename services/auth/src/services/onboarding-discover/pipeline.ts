@@ -326,15 +326,15 @@ const WP_RANK_KIND: Record<number, PageKind> = { 0: "returns", 1: "shipping", 2:
 
 /**
  * The end of a run (2026-12-15, blocked-site honesty). What a customer asks first and the scan did not find is
- * a gap: policies, contact, hours. With a gap the run ends PARTIAL, not COMPLETE, and `gaps` says which and why
- * (the home page refused us, or nothing was found), so the owner is asked for exactly that.
+ * a gap: policies, contact. With a gap the run ends PARTIAL, not COMPLETE, and `gaps` says which and why
+ * (the home page refused us, or nothing was found), so the owner is asked for exactly that. Hours are not a gap
+ * (many online stores publish none): `found.hours` says whether they were found.
  */
 export function gapsOf(found: JobFound): JobGap[] {
   const reason: JobGap["reason"] = found.blocked ? "site_blocked" : "not_found";
   const gaps: JobGap[] = [];
   if (!found.policies?.length) gaps.push({ field: "policies", reason });
   if (!found.contact) gaps.push({ field: "contact", reason });
-  if (!found.hours) gaps.push({ field: "hours", reason });
   return gaps;
 }
 

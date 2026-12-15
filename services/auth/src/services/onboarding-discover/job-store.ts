@@ -13,12 +13,12 @@ import crypto from "crypto";
 import { prisma } from "@chatcenter/shared";
 
 /**
- * PARTIAL (2026-12-15): the run finished but a gap remains (policies, contact or hours not found, often a site that
+ * PARTIAL (2026-12-15): the run finished but a gap remains (policies or contact not found, often a site that
  * refuses automatic reading); `gaps` says which. Terminal, like COMPLETE; a retry may run it again.
  */
 export type JobStatus = "QUEUED" | "RUNNING" | "COMPLETE" | "PARTIAL" | "FAILED";
 
-export interface JobGap { field: "policies" | "contact" | "hours"; reason: "site_blocked" | "not_found" }
+export interface JobGap { field: "policies" | "contact"; reason: "site_blocked" | "not_found" }
 /** STALLED is derived at read time, never stored: RUNNING with an old heartbeat. */
 export type JobView = Omit<DiscoverJob, "status"> & { status: JobStatus | "STALLED" };
 

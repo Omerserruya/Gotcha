@@ -95,7 +95,7 @@ describe("the run", () => {
       fetch: fetcher(SITE), fetchPage: pages(PAGES) as any, concurrency: 1,
       learn: async (ctx) => {
         learnSeen.push(ctx.pages.map((p) => p.url));
-        await ctx.emit("extract", "found", "policy.found", { kind: "returns" }, { found: { policies: ["returns"], hours: true } });
+        await ctx.emit("extract", "found", "policy.found", { kind: "returns" }, { found: { policies: ["returns"] } });
       },
     });
     const out = (await readJob("T"))!;
@@ -187,9 +187,9 @@ describe("a site that refuses an identified crawler", () => {
     const out = (await readJob("T"))!;
     expect(out.status).toBe("PARTIAL");
     expect(out.gaps).toEqual([
-      { field: "policies", reason: "site_blocked" }, { field: "contact", reason: "site_blocked" }, { field: "hours", reason: "site_blocked" },
+      { field: "policies", reason: "site_blocked" }, { field: "contact", reason: "site_blocked" },
     ]);
-    expect(out.events[out.events.length - 1]).toMatchObject({ key: "job.partial", kind: "warn", params: { gaps: "policies,contact,hours" } });
+    expect(out.events[out.events.length - 1]).toMatchObject({ key: "job.partial", kind: "warn", params: { gaps: "policies,contact" } });
     expect(out.events.find((e) => e.key === "site.blocked")).toMatchObject({ kind: "warn", params: { scope: "home", reason: "forbidden" } });
     expect(out.found).toMatchObject({ blocked: true, platform: "shopify", productCount: 1 });
     expect(out.counts).toMatchObject({ pagesRead: 0, pagesBlocked: 4 });
@@ -233,9 +233,10 @@ describe("★ a WordPress store behind a bot challenge is read through its REST 
     expect(html.asked).toEqual([O]);
     expect(out.counts).toMatchObject({ pagesRead: 3, pagesBlocked: 1 });
     expect(out.events.some((e) => e.key === "sitemap.reading")).toBe(false);
-    // Hours were not found: one gap; the home page refused us, so the reason is the block.
-    expect(out.status).toBe("PARTIAL");
-    expect(out.gaps).toEqual([{ field: "hours", reason: "site_blocked" }]);
+    // Policies and contact found: COMPLETE, though the home page refused us. Hours are no gap.
+    expect(out.status).toBe("COMPLETE");
+    expect(out.gaps).toEqual([]);
+    expect(out.found.hours).toBe(false);
   });
 });
 
