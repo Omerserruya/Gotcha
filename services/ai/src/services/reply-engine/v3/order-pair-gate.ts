@@ -80,9 +80,8 @@ export function pairNote(g: PairGate): string | null {
       // The order as the check read it, every personal field already out (live test 2026-12-15: told only to "read it
       // with the tools", the model handed over for a missing fact instead).
       if (g.order) return `## The customer gave order ${g.ref} with the phone number or email used on it, and they match\n` +
-        "This is that order as the store holds it now, with its personal details removed. Answer what they asked about it from this: its status, payment, shipping and tracking, and its items. " +
-        "Do not look it up again. Never write an address, a name, a phone or an email for it unless the customer wrote it in this chat. Do not say anything about the check itself.\n" +
-        g.order;
+        "The order is the source PO1 (as the store holds it now, with its personal details removed). Answer what they asked about it from PO1 and cite PO1: its status, payment, shipping and tracking, and its items; say plainly what it does not show. " +
+        "Do not look it up again. Never write an address, a name, a phone or an email for it unless the customer wrote it in this chat. Do not say anything about the check itself.";
       return `## The customer gave order ${g.ref} with the phone number or email used on it, and they match\n` +
         "Read that order with the store's order tools and answer what they asked about it: its status, payment, shipping and tracking, and its items. " +
         "Never write its address, the name, phone or email on it, or any other personal detail of it, unless the customer wrote it in this chat. " +

@@ -1231,6 +1231,19 @@ export const teamAskOn = (env: NodeJS.ProcessEnv = process.env) => String(env.EN
 /** The turn's note on an account with no person (mode "none"). */
 export const NO_PERSON_NOTE = "## No person on this chat (the business's setting)\nNobody from the team answers this chat. Never offer, promise or mention a person, a representative, a call or the team, and never set handoff. Answer from what you have; when you cannot, say so plainly in one sentence.";
 
+/**
+ * The order the pair check read, as a source the model cites (live test 2026-12-15: in a note only, its facts named no
+ * source and the claim check handed the turn over). Personal details are already out (orderForModel). Adds to pf.
+ */
+export const PAIR_ORDER_SOURCE = "PO1";
+export function withPairOrder(pf: { blocks: any[]; sources: Map<string, V3Source> }, g: PairGate): any[] {
+  const order = g.kind === "matched" ? (g as any).order : null;
+  if (!order || pf.sources.has(PAIR_ORDER_SOURCE)) return pf.blocks;
+  pf.blocks.push({ id: PAIR_ORDER_SOURCE, title: `The customer's order ${(g as any).ref}, checked with the phone or email used on it (personal details removed)`, text: String(order) });
+  pf.sources.set(PAIR_ORDER_SOURCE, { id: PAIR_ORDER_SOURCE, kind: "order", text: String(order) });
+  return pf.blocks;
+}
+
 export async function runV3Turn(input: V3TurnInput, depsIn: Partial<V3Deps> = {}): Promise<V3TurnResult> {
   // Its own replay lane: a side-by-side replay never lets v2 and v3 share a card.
   const lane = (input.replay ? "replay_v3" : "live") as StateLane;
@@ -1824,7 +1837,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // are read, below, so SHARED_MEDIA_NOTE ("you cannot see it") is kept out of the context until then.
   const igTurnRows: any[] = ((picked as any[]).length ? (picked as any[]) : (history as any[]).filter((m) => m.direction === "INBOUND").slice(-1)).filter((m) => m?.metadata?.igContext?.kind);
   const context0 = renderTurnContext({
-    card: renderCard(state, approvals as any[]), memory: String(memory ?? ""), blocks: pf.blocks,
+    card: renderCard(state, approvals as any[]), memory: String(memory ?? ""), blocks: withPairOrder(pf, pairGate),
     ownerFirst: !ownerFirstOn() ? null : renderOwnerFirst({ rules: contentRules(ownerRules).filter((r) => r.source === "rule").map((r) => r.text), never: ownerRules.never }),
     now: new Date(input.replay?.asOf ?? d.now()).toISOString().slice(0, 16),
     budgetNote: [couponNote, shippingNote, deliveryNote ?? undefined, voiceHeard ? VOICE_TRANSCRIPT_NOTE : voiceUnheard ? VOICE_UNHEARD_NOTE : undefined, spellingNote, ownerList ? questionListNote(ownerList) : undefined, SHARED_MEDIA.test(String(incoming ?? "")) && !igTurnRows.length ? SHARED_MEDIA_NOTE : undefined, waOffer ? continueOnWhatsappNote(waSetting) : undefined, unclearAsk ? unclearAskNote(locale) : undefined, sameChannelRuleNote(hereRules, conversation.channel), handoverOff ? NO_PERSON_NOTE : undefined, discovery.hold ? "## Discovery first (the business's setting)\nThe customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO product yet: no product name, no price, nothing \"below\"." : undefined].filter(Boolean).join("\n\n") || undefined,
@@ -2332,7 +2345,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         if (fixedLinks.replaced) { o.reply = fixedLinks.text; (trace as any).linkReplaced = ((trace as any).linkReplaced ?? 0) + fixedLinks.replaced; }
       }
       const r = verifyTurn({ reply: o.reply, claims, sources, handoff: !!o.handoff, customerSaid: [...inboundAll.slice(-6), incoming].join("\n"), customerImage, knownLinks: heldLinks });
-      const st = [...styleOf(o.reply), ...asksCollectedAgain(o.reply, (state.facts ?? {}) as any)];
+      // Not on a pair ask (live test 2026-12-15): "the card already holds order_number" made the model drop the number
+      // and ask only for "the phone", naming the field that did not match.
+      const st = [...styleOf(o.reply), ...(pairAskAgain ? [] : asksCollectedAgain(o.reply, (state.facts ?? {}) as any))];
       // A real example reply is the business's style, never this customer's answer (voice-examples.ts, 2026-11-24).
       const copied = copiedExample(o.reply, voiceExamples);
       // No length re-ask (2026-12-15, Support's all-tenant audit: "far longer than this business writes" fired on about half

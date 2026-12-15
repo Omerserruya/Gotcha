@@ -136,7 +136,8 @@ describe("★ the gate before the model", () => {
     for (const kept of ["processing", "180.00", "Courier", "Hoodie", "Credit card"]) expect(g.order).toContain(kept);
     const note = pairNote(g)!;
     expect(note).toContain("Do not look it up again");
-    expect(note).toContain("Hoodie");
+    expect(note).toContain("PO1");
+    expect(note).not.toContain("0529999999");
     expect(orderForModel({ big: "x".repeat(9000) }).length).toBeLessThan(4100);
   });
   it("the order tools the model loses during the pair; product tools stay", () => {
