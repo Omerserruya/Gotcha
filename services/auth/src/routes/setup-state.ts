@@ -98,7 +98,8 @@ router.get("/setup/state", async (req: Request, res: Response) => {
         ),
         test_conversation: testConv?.createdAt ?? null,
         invite_team: teammate.length > 1 ? (teammate[1]?.createdAt ?? null) : null,
-        complete_business_details: (await isAdmin(req)) ? await businessDetailsDone(tenantId) : undefined,
+        // An optional step: a failed read leaves it out, never the whole setup state.
+        complete_business_details: (await isAdmin(req)) ? await businessDetailsDone(tenantId).catch(() => undefined) : undefined,
       },
       isLive: tenant?.status === "ACTIVE",
       trial: await readTrial(tenantId),

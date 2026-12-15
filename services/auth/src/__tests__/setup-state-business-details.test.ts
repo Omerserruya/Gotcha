@@ -22,7 +22,7 @@ vi.mock("@chatcenter/shared", async () => {
       channelAccount: none, tenantIntegration: none, knowledgeDocument: none, aIAgent: none, conversation: none,
       user: none, billableEntityTenant: none, subscription: none, tenantToolPermission: none, tenantTool: none, businessPolicy: none,
       tenant: { findUnique: async () => ({ status: "PENDING_ONBOARDING", createdAt: new Date("2026-12-01") }) },
-      businessDiscovery: { findUnique: async (a: any) => { if (a.where.tenantId !== "T") throw new Error("tenant guard"); return DB.disc; } },
+      businessDiscovery: { findUnique: async (a: any) => { if (a.where.tenantId !== "T") throw new Error("tenant guard"); if (DB.disc === "throw") throw new Error("db down"); return DB.disc; } },
     },
   };
 });
@@ -62,6 +62,12 @@ describe("★ complete_business_details", () => {
     expect(await step()).toBeUndefined();
     DB.disc = null;
     expect(await step()).toBeUndefined();
+  });
+  it("a failed read leaves the step out and the rest of the setup state answers", async () => {
+    DB.disc = "throw";
+    const r = await request(app).get("/api/setup/state");
+    expect(r.status).toBe(200);
+    expect(r.body.data.steps.some((s: any) => s.id === "complete_business_details")).toBe(false);
   });
   it("admins only: an agent never sees it", async () => {
     DB.role = "AGENT";
