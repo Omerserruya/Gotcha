@@ -62,7 +62,7 @@ import { lateMatchOn } from "./late-match-flag";
 import { pictureToMatch, matchTurnPicture, waitForMatch, visualNote, visualMatchOn, matchClock, visualMatchWaitMs, visualVideoWaitMs, PHOTO_FOLLOW_UP_ROWS, LATE_PICTURE_NOTE, NOT_FOUND_PICTURE_NOTE, CHECKING_PICTURE_NOTE, CHECKED_NOTHING_NOTE, LOOK_CARDS_MAX, type VisualDeps } from "./visual-note";
 import { continueOnWhatsapp, continueAvailability, readWhatsappContinue, websiteChatConfig, type ContinueResult } from "../../whatsapp-continue.service";
 import { orderVerifyGate, type OrderGate, type OrderGateDeps } from "./order-verify-gate";
-import { orderPairGate, pairNote, pairFlow, openOrderNote, type PairGate, type PairGateDeps } from "./order-pair-gate";
+import { orderPairGate, pairNote, pairFlow, openOrderNote, PAIR_ORDER_TOOL, type PairGate, type PairGateDeps } from "./order-pair-gate";
 import { checkOrderPair, openOrderGrants } from "../../order-pair-check.service";
 import { IDENTITY_PROVING_CHANNELS, noIdentityReason } from "../../connectors/customer-access-guard";
 import { ORDER_VERIFY_LINES, readOrderVerification, startOrderVerification, confirmOrderCode, latestOrderChallengeFor, orderGranted } from "../../order-verification.service";
@@ -1800,8 +1800,13 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // The order's code was checked by the gate (2026-12-14, AMITTA c814e46b): the model's own submit_verification_code
   // then failed on the used code, and the reply said both "verified" and "the code was not verified" and never read
   // the order. On a verified-order turn the order tools are the way; the code tool is not offered.
+  // The pair (item 2, live test 2026-12-15): while it is being asked for, failed, locked or unreadable the model has no
+  // order tool (it called get_order on a mismatch, was refused, and asked for "the phone", naming the wrong field);
+  // on a match it has the order in its note already.
+  const pairNoOrderTools = pairFlow(pairGate) || (pairGate.kind === "matched" && !!(pairGate as any).order);
   const lookups0 = surface.tools.filter((t: any) => !["respond", "read_skill"].includes(t?.function?.name)
-    && !(verifiedOrder && t?.function?.name === "submit_verification_code"));
+    && !(verifiedOrder && t?.function?.name === "submit_verification_code")
+    && !(pairNoOrderTools && PAIR_ORDER_TOOL.test(String(t?.function?.name ?? ""))));
   const lookups = discovery.hold || (discovery.why === "no_product_ask" && discovery.noCards) || unclearAsk ? withoutHeldTools(lookups0) : lookups0;
   // Tools sorted by name: the tools array is part of the cached prefix, so its order must not move.
   // "Offer to continue on WhatsApp" (2026-11-27, item E): a website chat, the employee's setting on, and the

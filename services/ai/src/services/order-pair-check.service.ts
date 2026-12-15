@@ -114,6 +114,8 @@ export interface PairDeps {
 export async function checkOrderPair(a: {
   tenantId: string; conversationId: string; channelSenderId?: string | null; provider: OrderProvider; ref: string;
   phone?: string | null; email?: string | null; now?: Date;
+  /** The order as read, on a match (the gate hands it to the model, stripped of personal details). */
+  onMatched?: (order: Record<string, any>) => void;
 }, deps: PairDeps = livePairDeps): Promise<PairOutcome> {
   const now = a.now ?? new Date();
   const scope = orderGrantScope(a.provider, a.ref);
@@ -133,6 +135,7 @@ export async function checkOrderPair(a: {
     const matched = !!order && pairMatches(a.provider, order, a);
     await deps.record({ tenantId: a.tenantId, conversationId: a.conversationId, channelSenderId: a.channelSenderId ?? null, scope: matched ? scope : `pair:${scope}`, matched, now });
     const outcome: PairOutcome = matched ? "matched" : failed + 1 >= PAIR_MAX_FAILS ? "locked" : "mismatch";
+    if (matched && order) try { a.onMatched?.(order); } catch { /* the check stands */ }
     await deps.audit({ tenantId: a.tenantId, conversationId: a.conversationId, provider: a.provider, ref: a.ref, outcome: matched ? "matched" : "mismatch", given, attempt: failed + 1 });
     return outcome;
   } catch (err: any) {
