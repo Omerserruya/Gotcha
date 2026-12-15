@@ -1,4 +1,5 @@
 import { render, screen } from '@testing-library/react';
+import type { ReactNode } from 'react';
 import { createTranslator } from 'next-intl';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -14,6 +15,20 @@ const get = vi.hoisted(() => vi.fn());
 vi.mock('@/api/client/server-api', () => ({ serverApi: () => ({ get }) }));
 vi.mock('server-only', () => ({}));
 vi.mock('@/api/client/inbox-relevance', () => ({ inboxRelevanceOn: () => false }));
+vi.mock('@/i18n/navigation', () => ({
+  Link: ({
+    href,
+    children,
+    ...rest
+  }: {
+    href: { pathname: string; query?: Record<string, string> };
+    children: ReactNode;
+  }) => (
+    <a href={`${href.pathname}?${new URLSearchParams(href.query).toString()}`} {...rest}>
+      {children}
+    </a>
+  ),
+}));
 vi.mock('next-intl/server', () => ({
   getTranslations: async (namespace: 'common') =>
     createTranslator({ locale: 'en', messages: { common }, namespace }),
@@ -84,6 +99,20 @@ describe('★★ the alert', () => {
     expect(screen.getByTestId('home-quota-airtable')).toHaveTextContent(
       'Airtable has reached your plan’s usage limit, so it’s paused. You can upgrade the plan with Airtable.',
     );
+  });
+
+  it("★★ never a dead end: a heading, and a link to the system's own page", async () => {
+    render((await QuotaAlerts({ paused: [{ slug: 'airtable', name: 'Airtable' }] }))!);
+    expect(screen.getByText('Airtable is paused')).toBeInTheDocument();
+    const fix = screen.getByTestId('home-quota-fix-airtable');
+    expect(fix).toHaveTextContent('Fix it');
+    expect(fix.getAttribute('href')).toBe('/studio/capabilities?system=airtable');
+  });
+
+  it('★ someone who cannot fix it: nothing drawn', async () => {
+    expect(
+      await QuotaAlerts({ paused: [{ slug: 'airtable', name: 'Airtable' }], canFix: false }),
+    ).toBeNull();
   });
 
   it('none: nothing drawn', async () => {

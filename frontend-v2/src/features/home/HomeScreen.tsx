@@ -39,10 +39,13 @@ import { WorthKnowing } from './WorthKnowing';
 export async function HomeScreen({
   ask = '',
   setupCallUrl = null,
+  canFixSystems = true,
 }: {
   readonly ask?: string;
   /** `SETUP_CALL_URL`, read by the page; null when unset. */
   readonly setupCallUrl?: string | null;
+  /** integrations:connections:connect, read by the page; true when unknown. */
+  readonly canFixSystems?: boolean;
 } = {}) {
   const t = await getTranslations('home');
   const format = await getFormatter();
@@ -116,7 +119,7 @@ export async function HomeScreen({
           }
         />
 
-        <QuotaAlerts paused={quotaPaused} />
+        <QuotaAlerts paused={quotaPaused} canFix={canFixSystems} />
 
         <header className={styles.greeting}>
           <Text role="serifInline" tone="subtle" as="p">

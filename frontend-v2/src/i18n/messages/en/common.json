@@ -57,6 +57,8 @@
   },
   "integrationQuota": {
     "paused": "{name} has reached your plan’s usage limit, so it’s paused. You can upgrade the plan with {name}.",
-    "short": "Usage limit reached"
+    "short": "Usage limit reached",
+    "title": "{name} is paused",
+    "fix": "Fix it"
   }
 }

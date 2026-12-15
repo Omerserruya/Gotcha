@@ -117,28 +117,78 @@
     padding-inline: var(--space-40);
   }
 
+  /* A card, not a line (12-15): on prod the one-line version sat there for
+     days with nobody acting on it. Heading, sentence, and the way to fix it. */
   .quotaAlert {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--space-8);
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: start;
+    gap: var(--space-12);
     margin: 0;
-    padding: var(--space-10) var(--space-14);
+    padding: var(--space-14) var(--space-16);
     border: var(--border-width-thin) solid var(--intent-urgent-edge);
+    border-inline-start-width: 4px;
     border-radius: 10px;
     background-color: var(--intent-urgent-surface);
-    font-size: 13px;
-    line-height: 1.45;
     color: var(--intent-urgent-text);
   }
 
   .quotaIcon {
     flex: none;
-    margin-block-start: 2px;
+    margin-block-start: 1px;
+  }
+
+  .quotaBody {
+    min-inline-size: 0;
+  }
+
+  .quotaTitle {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1.4;
+  }
+
+  .quotaText {
+    margin: var(--space-4) 0 0;
+    font-size: 13px;
+    line-height: 1.45;
+  }
+
+  .quotaFix {
+    align-self: center;
+    padding: var(--space-8) var(--space-14);
+    border: var(--border-width-thin) solid currentcolor;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 600;
+    color: inherit;
+    text-decoration: none;
+    white-space: nowrap;
+  }
+
+  .quotaFix:hover {
+    background-color: color-mix(in srgb, currentcolor 8%, transparent);
+  }
+
+  .quotaFix:focus-visible {
+    outline: 2px solid currentcolor;
+    outline-offset: 2px;
   }
 
   @media (max-width: 640px) {
     .quotaAlerts {
       padding-inline: 16px;
+    }
+
+    /* Icon and text on the first row; Fix under the text, not under the icon. */
+    .quotaAlert {
+      grid-template-columns: auto minmax(0, 1fr);
+    }
+
+    .quotaFix {
+      grid-column: 2;
+      justify-self: start;
     }
   }
 
