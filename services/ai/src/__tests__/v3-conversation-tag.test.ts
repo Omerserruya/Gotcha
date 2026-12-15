@@ -30,8 +30,6 @@ vi.mock("../services/reply-engine/surface", async (orig) => ({ ...((await orig()
 vi.mock("../services/reply-engine/skills", async (orig) => ({ ...((await orig()) as any), loadEngineSkills: async () => [] }));
 vi.mock("../services/connectors/integration-framework", () => ({ executeAdapterTool: vi.fn(), registerAdapter: vi.fn() }));
 
-import { runV3Turn } from "../services/reply-engine/v3/engine";
-import { ORDER_VERIFY_LINES } from "../services/order-verification.service";
 
 import { runV3Turn } from "../services/reply-engine/v3/engine";
 import { tagNote, pickedTag } from "../services/reply-engine/v3/conversation-tag";
@@ -59,6 +57,7 @@ describe("the AI employee tags a conversation with one of the business's own tag
     const d = deps([respond({ reply: "שמחה לשמוע! מתי האירוע?", tag: "Interested" })]);
     const r = await runV3Turn(say("אני רוצה לסגור אירוע"), d);
     expect(r.reply).toBeTruthy();
+    console.log("DBG", JSON.stringify({ names: d.tags.names.mock.calls.length, trace: (r.trace as any).tag, outcome: (r.trace as any).outcome, router: (r.trace as any).router, lane: (r.trace as any).lane, edge: (r.trace as any).edgeAction }));
     expect(d.tags.add).toHaveBeenCalledWith("t1", "c1", "Interested");
     expect((r.trace as any).tag).toEqual({ asked: "Interested", outcome: "added" });
   });
@@ -92,14 +91,14 @@ describe("the AI employee tags a conversation with one of the business's own tag
     expect(d.tags.add).not.toHaveBeenCalled();
     expect((r.trace as any).tag).toBeUndefined();
     const sys = JSON.stringify(d.generate.mock.calls[0]);
-    expect(sys).toContain("Conversation tags this business uses");
-    expect(sys).toContain("Closed event");
+    expect(sys).toContain("## Conversation tags this business uses");
+    expect(sys).toContain("- Closed event");
   });
 
   it("a business with no tags: no block, and a tag the model names anyway is unknown", async () => {
     const d = deps([respond({ reply: "היי! במה אפשר לעזור?", tag: "Interested" })], []);
     const r = await runV3Turn(say("היי"), d);
-    expect(JSON.stringify(d.generate.mock.calls[0])).not.toContain("Conversation tags this business uses");
+    expect(JSON.stringify(d.generate.mock.calls[0])).not.toContain("## Conversation tags this business uses");
     expect(d.tags.add).not.toHaveBeenCalled();
     expect((r.trace as any).tag.outcome).toBe("unknown");
   });

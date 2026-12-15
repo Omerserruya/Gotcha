@@ -2176,7 +2176,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     messages.splice(messages.length - 1, 0, { role: "system", content: `## This chat cannot prove who the customer is\n${noIdentityNote.replace(/^no_customer_identity: /, "")}` });
     (trace as any).noIdentity = readOrderVerification(config.interactiveMessages).enabled ? "order_number_only" : "order_and_contact";
   }
-  let out: { reply: string; claims: V3Claim[]; handoff: string | null; card?: CardUpdate; quickReplies?: unknown; sendVideo?: unknown; skill?: unknown; answered?: unknown; products?: unknown } | null = null;
+  let out: { reply: string; claims: V3Claim[]; handoff: string | null; card?: CardUpdate; quickReplies?: unknown; sendVideo?: unknown; skill?: unknown; answered?: unknown; tag?: unknown; products?: unknown } | null = null;
   // The model's drafts as written, before any sentence was cut (newest-ask.ts: a cut never leaves a leftover as the answer).
   const modelDrafts: string[] = [];
   let handoffWhy: string | null = null;
@@ -2799,7 +2799,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
           // Nothing usable left and no person decides (2026-12-02, prod replay: "too little left" was 11 hand-overs):
           // ONE re-ask with the rule stated; the second draft is judged and claim-checked again. A hand-over only when
           // it still breaks the rule with nothing left, or there is no time to ask (lastResort, in the trace).
-          let second: { reply: string; claims: V3Claim[]; handoff: string | null; card?: any; quickReplies?: unknown; sendVideo?: unknown; answered?: unknown } | null = null;
+          let second: { reply: string; claims: V3Claim[]; handoff: string | null; card?: any; quickReplies?: unknown; sendVideo?: unknown; answered?: unknown; tag?: unknown } | null = null;
           if (d.now() < deadline + 3000) {
             messages.push({ role: "assistant", content: "", tool_calls: [{ id: respondId ?? "respond_1", type: "function", function: { name: "respond", arguments: JSON.stringify(out) } }] });
             messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: reaskNote(verdict.broken) });
