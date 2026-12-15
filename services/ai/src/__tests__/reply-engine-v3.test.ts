@@ -2542,7 +2542,7 @@ describe("★ NE'A web chat 29.11 (c1390ca9...): a link only from the data, read
     expect(statesUndeclared(why, `הנה הקישור: ${REAL}`)).toBe(false);
     expect(statesUndeclared(why, "בשמחה!")).toBe(false);
   });
-  it("★ the prod turn: the composed link is asked again, the data's link goes out readable on web chat, with its card", async () => {
+  it("★ the prod turn: the composed link is replaced by the data's link in code (2026-12-15, P0; once a re-ask), readable on web chat, with its card", async () => {
     H.conv = { channel: "WEBCHAT" };
     H.state = { ...H.state, facts: { "_v3.focus": BLUSH.name }, offeredItems: [{ ref: "5101", title: BLUSH.name }] };
     const staged: any[] = [];
@@ -2550,8 +2550,8 @@ describe("★ NE'A web chat 29.11 (c1390ca9...): a link only from the data, read
     const d = deps([respond({ reply: `בשמחה! הנה הקישור לסומק: ${FAKE}` }), respond({ reply: `בשמחה! הנה הקישור לסומק: ${REAL}` })], { productTurn: vi.fn(async () => turn), storeHosts: vi.fn(async () => HOSTS) });
     d.adapter = vi.fn(async (o: any) => (o.toolFunctionName === "woocommerce.get_product" ? { ok: true, result: BLUSH } : { ok: true, result: [] }));
     const r = await runV3Turn(say("אפשר קישור"), d);
-    expect(d.generate).toHaveBeenCalledTimes(2);
-    expect(JSON.stringify((d.generate.mock.calls[1] as any)[0].messages)).toMatch(/never composed/);
+    expect(d.generate).toHaveBeenCalledTimes(1);
+    expect((r.trace as any).linkReplaced).toBe(1);
     expect(r.reply).toBe(`בשמחה! הנה הקישור לסומק: ${REAL}`);
     expect(r.reply).not.toMatch(/%D7/i);
     expect((turn.sendShopifyProducts.mock.calls[0] as any)?.[0].products).toEqual([{ productId: "5101" }]);
@@ -4691,5 +4691,47 @@ describe("★ an owner_rule hand-over is the business's decision (2026-12-14, GO
     const r = await runV3Turn(say("האם המוצרים עמידים?"), d);
     expect(r.handoff).toBeNull();
     expect((r.trace as any).ownerRuleHandoffKept).toBeUndefined();
+  });
+});
+
+describe("★ P0 2026-12-15 (dev, Omer's video story reply): a composed link and a video's match wait", () => {
+  const FAKE = "https://demo-store.example/product/גקט-אלורי-בז";
+  afterEach(() => { delete process.env.VISUAL_MATCH_WAIT_MS; delete process.env.VISUAL_MATCH_VIDEO_WAIT_MS; delete process.env.MESSAGING_CARDS; });
+  it("★ a composed link twice: its sentence goes and the rest is sent, never a hand-over for the link", async () => {
+    const draft = `בסטורי רואים ג׳קט קצר בצבע בז׳ עם כיסים. הנה הקישור: ${FAKE}`;
+    const d = deps([respond({ reply: draft }), respond({ reply: draft }, "r2")], { knowledge: vi.fn(async () => "") });
+    const r = await runV3Turn(say("מה הקישור לגקט??"), d);
+    expect(r.handoff).toBeNull();
+    expect(String(r.reply)).not.toContain("demo-store.example");
+    expect(String(r.reply)).toContain("ג׳קט קצר בצבע בז׳");
+  });
+  it("★ the rest has a style fault too (salvage gives nothing): the link's sentence goes and the rest is sent", async () => {
+    const draft = `בסטורי רואים את הג׳קט הקצר בצבע בז׳. איזו אפשרות מתאימה לך? הנה הקישור: ${FAKE}`;
+    const d = deps([respond({ reply: draft }), respond({ reply: draft }, "r2")], { knowledge: vi.fn(async () => "") });
+    const r = await runV3Turn(say("מה הקישור לגקט??"), d);
+    expect(r.handoff).toBeNull();
+    expect(String(r.reply)).not.toContain("demo-store.example");
+    expect(String(r.reply)).toContain("הג׳קט הקצר");
+    expect((r.trace as any).linkDropped).toBe(true);
+  });
+  it("a reply that is only the composed link still hands over", async () => {
+    const draft = `הנה הקישור: ${FAKE}`;
+    const d = deps([respond({ reply: draft }), respond({ reply: draft }, "r2")], { knowledge: vi.fn(async () => "") });
+    const r = await runV3Turn(say("מה הקישור לגקט??"), d);
+    expect(r.handoff).not.toBeNull();
+    expect(String(r.reply)).not.toContain("demo-store.example");
+  });
+  it("★ a video story: the match that lands after the photo wait but inside the video wait is used", async () => {
+    process.env.MESSAGING_CARDS = "on";
+    process.env.VISUAL_MATCH_WAIT_MS = "150";
+    process.env.VISUAL_MATCH_VIDEO_WAIT_MS = "900";
+    H.stores = [];
+    const MP4 = "/api/uploads/a8302484-de95-4e9d-bb74-a604dfdf6055.mp4";
+    const video = vi.fn(() => new Promise((res) => setTimeout(() => res({ status: "ok", cached: false, described: null, transcript: null, match: { confidence: "medium", products: [{ productId: "2849", title: "ג'קט בומבר דאלי חום כהה" }, { productId: "2889", title: "ג'קט לונה חום כהה" }], reason: "" } }), 400)));
+    const d = deps([respond({ reply: "בסטורי יש ג׳קטים בגוון חום כהה." })], { knowledge: vi.fn(async () => ""), businessLanguage: async () => "he", images: vi.fn(async () => ({ parts: [], attached: [], failed: [] })) as any, visual: { video, confirmed: async () => [] } } as any);
+    H.history = [{ id: "s1", direction: "INBOUND", body: "היי מה הקישור לגקט??", messageType: "text", mediaUrl: null, metadata: { igContext: { kind: "story_reply", mediaId: "17938897911147462", mediaType: "video", mediaUrl: MP4 } }, createdAt: new Date() }];
+    const r = await runV3Turn({ ...IN, incomingMessage: "היי מה הקישור לגקט??" } as any, d);
+    expect(video).toHaveBeenCalledTimes(1);
+    expect((r.trace as any).visualMatch).toMatchObject({ confidence: "medium", products: ["2849", "2889"] });
   });
 });
