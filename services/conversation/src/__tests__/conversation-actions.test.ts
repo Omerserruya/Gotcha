@@ -90,8 +90,12 @@ describe("★ lines from other records (2026-12-15, Frontend contract)", () => {
     });
     expect(teamQuestionAction({ id: "m2", createdAt: "2026-12-15T10:00:00Z", metadata: {} })).toBeNull();
   });
-  it("handover: handoverTo, and toName only when a person took it", () => {
-    expect(handoverAction({ id: "h1", toHandler: "human", actorUserId: "u1", at: "2026-12-15T10:00:00Z" }, nameOf)?.detail).toEqual({ handoverTo: "human", toName: "Dana" });
+  it("★ handover: toName is the person who now drives (claimed or replied), never another actor", () => {
+    expect(handoverAction({ id: "h1", toHandler: "human", actorUserId: "u1", reason: "takeover", at: "2026-12-15T10:00:00Z" }, nameOf)?.detail).toEqual({ handoverTo: "human", toName: "Dana" });
+    expect(handoverAction({ id: "h1", toHandler: "human", actorUserId: "u1", reason: "human_replied", at: "2026-12-15T10:00:00Z" }, nameOf)?.detail).toEqual({ handoverTo: "human", toName: "Dana" });
+    // A manager stopping the AI, or an escalation: the actor is not the target, and the table names no target.
+    expect(handoverAction({ id: "h1", toHandler: "human", actorUserId: "u1", reason: "ai_stopped", at: "2026-12-15T10:00:00Z" }, nameOf)?.detail).toEqual({ handoverTo: "human", toName: null });
+    expect(handoverAction({ id: "h1", toHandler: "human", actorUserId: "u1", reason: "escalation", at: "2026-12-15T10:00:00Z" }, nameOf)?.detail).toEqual({ handoverTo: "human", toName: null });
     expect(handoverAction({ id: "h2", toHandler: "human", actorUserId: null, at: "2026-12-15T10:00:00Z" }, nameOf)?.detail).toEqual({ handoverTo: "human", toName: null });
     expect(handoverAction({ id: "h3", toHandler: "ai_agent", at: "2026-12-15T10:00:00Z" }, nameOf)?.detail).toEqual({ handoverTo: "ai_agent" });
     expect(handoverAction({ id: "h4", toHandler: "weird", at: "2026-12-15T10:00:00Z" }, nameOf)).toBeNull();
@@ -101,6 +105,16 @@ describe("★ lines from other records (2026-12-15, Frontend contract)", () => {
     expect(tagAction({ key: "c_t", tagName: "VIP", addedBy: "u1", addedAt: "2026-12-15T10:00:00Z" }, nameOf)).toMatchObject({ kind: "tag_added", status: "done", detail: { tag: "VIP", byName: "Dana" } });
     expect(tagAction({ key: "c_t", tagName: "VIP", addedBy: "ai", addedAt: "2026-12-15T10:00:00Z" }, nameOf).detail).toEqual({ tag: "VIP", byName: null });
     expect(kindForLabel("tagging_customer")).toBe("tag_added");
+  });
+  it("★ the AI's tag tool: one line, the tag from its own tag argument (it tags the store, not GOTCHA's tag tables)", () => {
+    const row = (tool: string, args: any) => ({ id: "r9", conversationId: "c1", tool, status: "completed", args, proposedBy: { mode: "chat" }, proposedAt: "2026-12-15T10:00:00Z" });
+    const opts = { includeLookups: false, fieldLabels: new Map(), approvalFor: () => undefined };
+    expect(projectAction(row("shopify.add_tag", { customer_id: "gid://x", tag: " VIP " }), opts)).toMatchObject({ kind: "tag_added", detail: { tag: "VIP" } });
+    expect(projectAction(row("shopify.add_tag", { customer_id: "gid://x" }), opts)?.detail).toEqual({});
+    // A tag taken off is not a tag added.
+    expect(projectAction(row("shopify.remove_tag", { customer_id: "gid://x", tag: "VIP" }), opts)).toMatchObject({ kind: "crm_update", detail: {} });
+    // Nothing else of a live row's args comes out.
+    expect(JSON.stringify(projectAction(row("shopify.add_tag", { customer_id: "gid://secret", tag: "VIP" }), opts))).not.toContain("secret");
   });
   it("card_sent: live, done, internal", () => {
     expect(cardAction({ id: "m9", messageType: "woo_product_carousel", createdAt: "2026-12-15T10:00:00Z" })).toMatchObject({ id: "card_m9", phase: "live", kind: "card_sent", status: "done", integration: "internal", tool: "woo_product_carousel" });

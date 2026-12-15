@@ -1137,7 +1137,7 @@ router.get("/:id/conversation-actions", async (req: Request, res: Response) => {
           })
         : Promise.resolve([]),
       wantLive
-        ? p.conversationHandover.findMany({ where: { tenantId, conversationId: { in: ids } }, orderBy: { at: "desc" }, take: CONVERSATION_ACTIONS_MAX_ROWS, select: { id: true, conversationId: true, toHandler: true, actorUserId: true, at: true } })
+        ? p.conversationHandover.findMany({ where: { tenantId, conversationId: { in: ids } }, orderBy: { at: "desc" }, take: CONVERSATION_ACTIONS_MAX_ROWS, select: { id: true, conversationId: true, toHandler: true, actorUserId: true, reason: true, at: true } })
         : Promise.resolve([]),
       wantLive
         ? p.conversationTag.findMany({ where: { tenantId, conversationId: { in: ids } }, take: CONVERSATION_ACTIONS_MAX_ROWS, select: { conversationId: true, tagId: true, addedBy: true, addedAt: true, tag: { select: { name: true } } } })

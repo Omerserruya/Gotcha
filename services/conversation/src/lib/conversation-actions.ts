@@ -110,6 +110,9 @@ const ISO = (d: unknown): string | undefined => {
 
 const REASON_CODE = /^[a-z][a-z0-9_]{0,40}$/;
 
+const TEXT_MAX = 300;
+const clip = (t: unknown) => { const s = String(t ?? "").trim(); return s.length > TEXT_MAX ? `${s.slice(0, TEXT_MAX - 1).trimEnd()}…` : s; };
+
 export interface RequestRow {
   id: string;
   conversationId: string;
@@ -164,8 +167,13 @@ export function projectAction(
     };
   }
 
-  const kind = kindForLabel(labelKey);
+  // A tag taken off is no tag added (remove_tag shares the tagging label).
+  const kind = labelKey === "tagging_customer" && /(^|[._])remove/.test(String(r.tool)) ? "crm_update" : kindForLabel(labelKey);
   if (kind === "lookup" && !opts.includeLookups) return null;
+  // The AI's tag tools tag the store or CRM customer, not GOTCHA's tag tables: the tag is the tool's own "tag" argument
+  // (a label, never customer data; nothing else of a live row's args is read).
+  const liveDetail: ConversationAction["detail"] = {};
+  if (kind === "tag_added" && typeof r.args?.tag === "string" && r.args.tag.trim()) liveDetail.tag = clip(r.args.tag);
   // A live row's error is the provider's text (it can quote the customer): only a fixed code goes out.
   const reason = status === "failed" ? "failed" : status === "denied" ? "denied" : status === "awaiting_approval" ? "requires_approval" : undefined;
   const approvalId = status === "awaiting_approval" ? opts.approvalFor(r.conversationId, r.tool) : undefined;
@@ -177,7 +185,7 @@ export function projectAction(
     integration: integrationOfTool(r.tool),
     labelKey,
     tool: r.tool,
-    detail: {},
+    detail: liveDetail,
     ...(reason ? { reason } : {}),
     ...(approvalId ? { approvalId } : {}),
     at,
@@ -186,8 +194,6 @@ export function projectAction(
 
 // ─── Lines from other records (2026-12-15, Frontend contract): all live and done ──────────────
 
-const TEXT_MAX = 300;
-const clip = (t: unknown) => { const s = String(t ?? "").trim(); return s.length > TEXT_MAX ? `${s.slice(0, TEXT_MAX - 1).trimEnd()}…` : s; };
 
 /** The AI asked the team a question (the systemEvent=team_question message). */
 export function teamQuestionAction(m: { id: string; createdAt: Date | string; metadata?: any }): ConversationAction | null {
@@ -197,11 +203,16 @@ export function teamQuestionAction(m: { id: string; createdAt: Date | string; me
 }
 
 const HANDLERS = new Set(["human", "ai_agent", "flow"]);
+/**
+ * The reasons whose actor is the person who now drives: they claimed it, or they replied. The table has no target
+ * column; on any other reason (an escalation, "AI stopped") the actor is not known to be the target: toName null.
+ */
+const ACTOR_IS_TARGET = new Set(["takeover", "human_replied"]);
 /** A change of who drives the conversation (conversation_handovers). */
-export function handoverAction(h: { id: string; toHandler: string; actorUserId?: string | null; at: Date | string }, nameOf: (userId: string) => string | null): ConversationAction | null {
+export function handoverAction(h: { id: string; toHandler: string; actorUserId?: string | null; reason?: string | null; at: Date | string }, nameOf: (userId: string) => string | null): ConversationAction | null {
   if (!HANDLERS.has(String(h.toHandler))) return null;
   const detail: ConversationAction["detail"] = { handoverTo: h.toHandler };
-  if (h.toHandler === "human") detail.toName = h.actorUserId ? nameOf(h.actorUserId) : null;
+  if (h.toHandler === "human") detail.toName = h.actorUserId && ACTOR_IS_TARGET.has(String(h.reason ?? "")) ? nameOf(h.actorUserId) : null;
   return { id: `ho_${h.id}`, phase: "live", kind: "handover", status: "done", integration: "internal", labelKey: "handing_to_team", tool: "handover", detail, at: ISO(h.at) ?? new Date(0).toISOString() };
 }
 
