@@ -1888,7 +1888,7 @@ describe("★ nightly 26.11", () => {
     H.history = [{ direction: "OUTBOUND", body: "אפשר לכתוב את השאלה?", senderName: "AI Bot", createdAt: at }, { direction: "INBOUND", body: "כן", createdAt: at }];
     const d = deps([respond({ reply: "אפשר לכתוב את השאלה כאן?" }), respond({ reply: "בטח, על מה רצית לשאול?" })], { knowledge: vi.fn(async () => "") });
     const r = await runV3Turn({ ...IN, incomingMessage: "כן" }, d);
-    expect(r.reply).toBe("בטח, על מה רצית לשאול?");
+    expect(r.reply).toBe("בטח, על מה רציתם לשאול?"); // an unknown address: the plural (Supervisor 12-15)
   });
 });
 
@@ -3237,7 +3237,7 @@ describe("★ which store product is in her picture: a fixed note, only when the
     const sendShopifyProducts = vi.fn(async () => ({ ok: true }));
     (d as any).productTurn = vi.fn(async () => ({ sendShopifyProducts }));
     const r = await runV3Turn({ ...IN, incomingMessage: "יש את זה?" }, d);
-    expect(r.reply).toBe("לאיזה מהם התכוונת?\n• שמלת לילך שחורה\n• שמלת ארינה שחורה");
+    expect(r.reply).toBe("לאיזה מהם התכוונתם?\n• שמלת לילך שחורה\n• שמלת ארינה שחורה");
     expect((r.trace as any).mediumNamesAdded).toEqual(["2793", "2557"]);
     expect((sendShopifyProducts.mock.calls[0] as any)[0].products).toEqual([{ productId: "2793" }, { productId: "2557" }]);
   });
@@ -4915,6 +4915,23 @@ describe("★ late-match 2026-12-15: a late match asks for one follow-up; the fo
     expect(r.reply).toContain("לונה");
     expect(r.lateMatch).toBeUndefined();
   });
+  it("★ voice (Supervisor 12-15): look-alikes open with no yes, a past singular you becomes plural, and our voice stays \"we\"", async () => {
+    process.env.ENGINE_V3_LATE_MATCH = "on";
+    const d = story(found(["ג'קט לונה חום כהה", "ג'קט בומבר דאלי חום כהה"]), ["כן, בתמונה זה נראה כמו ג'קט לונה חום כהה או ג'קט בומבר דאלי חום כהה. איזה מהם התכוונת?"]);
+    const r = await runV3Turn({ ...IN, incomingMessage: "יש את זה?", lateFollowUp: { pictureMessageId: "s1", sentBodies: ["בסטורי רואים ג׳קט חום. אנחנו בודקים את זה עכשיו."] } } as any, d);
+    expect(String(r.reply).startsWith("בתמונה זה נראה כמו")).toBe(true);
+    expect(r.reply).toContain("איזה מהם התכוונתם?");
+    expect((r.trace as any).voiceFixed).toBe(true);
+    expect(JSON.stringify((d.generate.mock.calls[0] as any)[0].messages)).toContain("Do not open with a yes");
+  });
+  it("★ voice: the none follow-up after a \"we\" reply says \"לא הצלחנו\"; after an \"I\" reply it keeps \"לא הצלחתי\"", async () => {
+    process.env.ENGINE_V3_LATE_MATCH = "on"; process.env.VISUAL_MATCH_WAIT_MS = "50"; process.env.VISUAL_MATCH_VIDEO_WAIT_MS = "50";
+    const line = "לא הצלחתי לזהות בוודאות מהתמונה. אפשר לשלוח את שם הפריט או קישור אליו?";
+    const we = await runV3Turn({ ...IN, incomingMessage: "יש את זה?", lateFollowUp: { pictureMessageId: "s1", sentBodies: ["בתמונה רואים מכונית אדומה. אנחנו בודקים את התמונה עכשיו."] } } as any, story(late(), [line]));
+    expect(we.reply).toContain("לא הצלחנו לזהות");
+    const i = await runV3Turn({ ...IN, incomingMessage: "יש את זה?", lateFollowUp: { pictureMessageId: "s1", sentBodies: ["בתמונה רואים מכונית אדומה. אני בודקת את זה עכשיו."] } } as any, story(late(), [line]));
+    expect(i.reply).toContain("לא הצלחתי לזהות");
+  });
   it("★ the follow-up, no result yet or a none: ONE line that asks for the name or a link (the check is closed), no product, no link", async () => {
     process.env.ENGINE_V3_LATE_MATCH = "on"; process.env.VISUAL_MATCH_WAIT_MS = "50"; process.env.VISUAL_MATCH_VIDEO_WAIT_MS = "50";
     const none = vi.fn(async () => ({ status: "ok", cached: true, described: null, transcript: null, match: { confidence: "none", products: [], reason: "None of the candidates is the same jacket." } }));
@@ -4958,5 +4975,20 @@ describe("★ late-match 2026-12-15: a late match asks for one follow-up; the fo
     expect(ctx).toContain("the store's photo check did not finish in time");
     expect(ctx).not.toContain("still running");
     expect(r.lateMatch).toBeUndefined();
+  });
+});
+describe("voice fixes (Supervisor 12-15)", () => {
+  it("withoutYesOpening, pluralPastYou, ourVoicePlural, speaksAsI", async () => {
+    const e = await import("../services/reply-engine/v3/engine");
+    expect(e.withoutYesOpening("כן, זה נראה כמו X או Y.")).toBe("זה נראה כמו X או Y.");
+    expect(e.withoutYesOpening("כן זה נראה כמו X.")).toBe("זה נראה כמו X.");
+    expect(e.withoutYesOpening("כנראה שזה X.")).toBe("כנראה שזה X.");
+    expect(e.withoutYesOpening("Yes, it looks like X.")).toBe("it looks like X.");
+    expect(e.pluralPastYou("איזה מהם התכוונת? ומה חיפשת?")).toBe("איזה מהם התכוונתם? ומה חיפשתם?");
+    expect(e.pluralPastYou("התכוונתי לזה")).toBe("התכוונתי לזה");
+    expect(e.ourVoicePlural("לא הצלחתי לזהות, ובדקתי שוב.")).toBe("לא הצלחנו לזהות, ובדקנו שוב.");
+    expect(e.speaksAsI(["אני בודקת את זה עכשיו."])).toBe(true);
+    expect(e.speaksAsI(["אנחנו בודקים את זה עכשיו."])).toBe(false);
+    expect(e.speaksAsI(["בתמונה רואים ז׳קט."])).toBe(false);
   });
 });

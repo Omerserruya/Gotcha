@@ -176,6 +176,7 @@ export const CHECKED_NOTHING_NOTE = [
   "## The store's photo check has finished without a sure match",
   "You told the customer you were checking the item in her picture. Write ONE short follow-up: you could not identify it for sure from the picture, and ask for the item's name or a link to it.",
   "Do not say whether it is or is not sold here, name no store product, write no link, do not greet again, and never set handoff.",
+  "Speak as \"we\", the same voice as the first reply (\"לא הצלחנו לזהות\"), and to the customer in the plural unless the context says her address.",
 ].join("\n");
 
 export function visualNote(o: VisualOutcome | null): string | null {
@@ -234,6 +235,7 @@ function productNote(o: VisualOutcome | null): string | null {
     `The picture shows one of these store products, which look alike: ${o.products.map((p) => `"${clean(p.title)}" (product id ${clean(p.productId)})`).join("; ")}.`,
     "Offer all of them to the customer as options, each by its name (their cards are shown with the reply), and let the customer say which one it is: say naturally that it looks like one of these, and name every one. Do not single one out as the item in the picture, not even when the customer asks for \"the link\" or \"the price\" of it: answer for each option, or ask which one. Never say an option is in stock until the customer has chosen it, and never say the item is not sold here.",
     CARD_LINK_LINE,
+    "Do not open with a yes (\"כן\"): it is not yet known which one is hers.",
     // c5 live 12-14: "יש כמה אפשרויות דומות בקטלוג".
     "Say nothing about the catalogue, a search or a match result: just name the options.",
   ].join("\n");
