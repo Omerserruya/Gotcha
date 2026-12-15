@@ -4915,13 +4915,48 @@ describe("★ late-match 2026-12-15: a late match asks for one follow-up; the fo
     expect(r.reply).toContain("לונה");
     expect(r.lateMatch).toBeUndefined();
   });
-  it("the follow-up with nothing new: no match yet, or a product already named: LateMatchNothing, no model call", async () => {
+  it("★ the follow-up, no result yet or a none: ONE line that asks for the name or a link (the check is closed), no product, no link", async () => {
     process.env.ENGINE_V3_LATE_MATCH = "on"; process.env.VISUAL_MATCH_WAIT_MS = "50"; process.env.VISUAL_MATCH_VIDEO_WAIT_MS = "50";
+    const none = vi.fn(async () => ({ status: "ok", cached: true, described: null, transcript: null, match: { confidence: "none", products: [], reason: "None of the candidates is the same jacket." } }));
+    for (const video of [late(), none]) {
+      const d = story(video, ["לא הצלחתי לזהות בוודאות את הפריט מהתמונה. איך קוראים לו, או שיש לך קישור אליו?"]);
+      const r = await runV3Turn({ ...IN, incomingMessage: "יש את זה?", lateFollowUp: { pictureMessageId: "s1", sentBodies: ["בסטורי רואים ג׳קט חום, אני בודקת את זה עכשיו."] } } as any, d);
+      const ctx = JSON.stringify((d.generate.mock.calls[0] as any)[0].messages);
+      expect(ctx).toContain("finished without a sure match");
+      expect(ctx).not.toContain("The store's photo check has now finished");
+      expect(r.reply).toContain("קישור");
+      expect(r.handoff).toBeNull();
+      expect(r.lateMatch).toBeUndefined();
+    }
+  });
+  it("the follow-up, a product already named since: LateMatchNothing, no model call", async () => {
+    process.env.ENGINE_V3_LATE_MATCH = "on";
     const { LateMatchNothing } = await import("../services/reply-engine/v3/engine");
-    const d1 = story(late(), ["x"]);
-    await expect(runV3Turn({ ...IN, incomingMessage: "יש את זה?", lateFollowUp: { pictureMessageId: "s1", sentBodies: [] } } as any, d1)).rejects.toBeInstanceOf(LateMatchNothing);
-    expect(d1.generate).not.toHaveBeenCalled();
     const d2 = story(found(["ג'קט לונה חום כהה"]), ["x"]);
-    await expect(runV3Turn({ ...IN, incomingMessage: "יש את זה?", lateFollowUp: { pictureMessageId: "s1", sentBodies: ["זה ג'קט לונה חום כהה"] } } as any, d2)).rejects.toMatchObject({ why: "already_named" });
+    await expect(runV3Turn({ ...IN, incomingMessage: "יש את זה?", lateFollowUp: { pictureMessageId: "s1", sentBodies: ["זה ג'קט לונה חום כהה"] } } as any, d2)).rejects.toBeInstanceOf(LateMatchNothing);
+    expect(d2.generate).not.toHaveBeenCalled();
+  });
+  it("★ switch on and the match still running: the first reply says it is checking now, never asks for the name; its promise is not re-asked", async () => {
+    process.env.ENGINE_V3_LATE_MATCH = "t1"; process.env.VISUAL_MATCH_WAIT_MS = "50"; process.env.VISUAL_MATCH_VIDEO_WAIT_MS = "50";
+    const d = story(late(), ["בסטורי רואים ג׳קט חום קצר עם רוכסן. אנחנו בודקים את זה עכשיו."]);
+    const r = await runV3Turn({ ...IN, incomingMessage: "יש את זה?" } as any, d);
+    const ctx = JSON.stringify((d.generate.mock.calls[0] as any)[0].messages);
+    expect(ctx).toContain("the store's photo check is still running");
+    expect(ctx).toContain("Do not ask for the item's name or a link");
+    expect(ctx).not.toContain("ask the customer for the product's name or a link");
+    expect(d.generate).toHaveBeenCalledTimes(1);
+    expect(r.handoff).toBeNull();
+    expect(r.reply).toContain("בודקים את זה עכשיו");
+    expect(ctx).toContain("Do not promise to come back");
+    expect(r.lateMatch).toEqual({ pictureMessageId: "s1", cacheKey: "ig:m77" });
+  });
+  it("switch off: exactly today's late note (asks for the name or a link), and no lateMatch", async () => {
+    process.env.VISUAL_MATCH_WAIT_MS = "50"; process.env.VISUAL_MATCH_VIDEO_WAIT_MS = "50";
+    const d = story(late(), ["בסטורי רואים ג׳קט חום. איך קוראים לפריט, או שיש לך קישור?"]);
+    const r = await runV3Turn({ ...IN, incomingMessage: "יש את זה?" } as any, d);
+    const ctx = JSON.stringify((d.generate.mock.calls[0] as any)[0].messages);
+    expect(ctx).toContain("the store's photo check did not finish in time");
+    expect(ctx).not.toContain("still running");
+    expect(r.lateMatch).toBeUndefined();
   });
 });
