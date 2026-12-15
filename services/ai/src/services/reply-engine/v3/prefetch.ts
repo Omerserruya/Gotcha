@@ -74,6 +74,9 @@ export function readableLink(raw: string): string {
   return d.slice(0, 2000);
 }
 function compact(v: any, depth = 0, key = ""): any {
+  // An attribute's options, whole and as one line (2026-12-15, demo2: the ME bracelet's "צבע" options sat one level
+  // past the depth limit and the model never saw its gold).
+  if (key === "options" && Array.isArray(v) && v.every((x) => typeof x === "string" || typeof x === "number")) return v.slice(0, 16).map(String).join(", ");
   if (v == null || depth > 3) return undefined;
   if (typeof v === "string" && LINK_KEYS.has(key)) return readableLink(v);
   if (typeof v === "string") return strip(v).slice(0, LONG_TEXT.has(key) ? 1500 : 400);

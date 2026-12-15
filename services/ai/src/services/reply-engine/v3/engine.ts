@@ -14,7 +14,7 @@
 import { resolveProductRef } from "../../product-search.service";
 import { readableLinks } from "./links";
 import { copiedExample, examplesFromVoice, voiceWithoutExamples, voiceWithoutLength, voiceAddressForm, voiceEmojiShare, ownerAsksEmoji, OWNER_EMOJI_SHARE, withinEmojiShare, voiceGreetingWords, withBusinessGreeting, voiceGreetingShare, opensUnlikeVoice } from "../../historical-intelligence/voice-examples";
-import { rangeDeniedButKnown, asksForPerson } from "../gates";
+import { rangeDeniedButKnown, asksForPerson, safetyCase } from "../gates";
 import * as shared from "@chatcenter/shared";
 import { recordUnansweredQuestion, savedHandoverMode, NO_PERSON_LINE, type NoPersonAlert } from "@chatcenter/shared";
 const { prisma } = shared;
@@ -417,6 +417,74 @@ const OFFERS_SEARCH = /(?<![\u0590-\u05FF])(?:אפשר|רוצה|רוצים|תר�
  * "לגבי הצבע השחור, הוא לא מופיע במידע שמצאתי עבור החלקים העליונים" with no variations read): read them first.
  */
 const VARIANT_UNREAD = /(?:צבע|גוון|מידה|מידות|שחור|לבן|בצבע|במידה)[^.!?\n]{0,60}(?:לא\s+(?:מופיע|מופיעה|מופיעים|מצוין|מצוינת|רשום|רשומה)\s+(?:ב|ל)?(?:מידע|פרטים|נתונים)|אין\s+(?:לי\s+)?מידע)|(?:אין\s+(?:לי\s+)?מידע|לא\s+(?:מופיע|מצוין)\s+(?:ב|ל)?(?:מידע|פרטים|נתונים))[^.!?\n]{0,60}(?:צבע|גוון|מידה|מידות|שחור|לבן)|\b(?:colou?r|size)\b[^.!?]{0,60}\b(?:not\s+(?:listed|shown|mentioned)\s+in\s+the\s+(?:info|information|details)|no\s+information)\b/iu;
+/**
+ * The reply says a product does not come in an option its read options have (2026-12-15, dev demo2 cab59a: "צמיד ה-ME
+ * קישורים מופיע בכסף סטרלינג, ולא מופיע בזהב", and its variations were כסף/זהב/זהב ורוד; the title's "כסף סטרלינג" won).
+ * The options of this turn's product reads (a variation's option, an attribute's options, a variant's "size / colour"
+ * title) beat a material word in a title. Returns the denied options that are in them.
+ */
+const OPTION_DENIED = /(?:לא\s+(?:מופיע|מופיעה|מופיעים|קיים|קיימת|קיימים|זמין|זמינה|זמינים|מגיע|מגיעה|מגיעים|נמכר|נמכרת|יוצר|מיוצר|מיוצרת)|אין\s+(?:אותו|אותה|אותם|לנו|לו|לה)?)\s*(?:גם\s+)?ב-?([\u0590-\u05FF"'׳״]{2,}(?:\s+[\u0590-\u05FF"'׳״]{2,})?)|\b(?:not\s+(?:available|offered|sold|made)|doesn'?t\s+come|does\s+not\s+come)\s+in\s+([a-z]+(?:\s+[a-z]+)?)/giu;
+const escRe = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/**
+ * The option lists of this turn's product reads (2026-12-15, demo2 18:50: the search's store text said «מידה: 16 ס"מ,
+ * ... · צבע: זהב, זהב ורוד, כסף» and the reply said the gold was not stated): from a product JSON (its attributes'
+ * options, its variations' or variants' "size / colour") and from a search summary line (PRODUCT_n: "title" | ...
+ * store text: «name: a, b, c · ...»). Only lists of two values or more.
+ */
+export type ProductOptions = { title: string; options: Array<{ name: string; values: string[] }> };
+export function productOptionLists(sourceTexts: string[]): ProductOptions[] {
+  const out: ProductOptions[] = [];
+  const add = (title: string, name: string, values: string[]) => {
+    const v = [...new Set(values.map((x) => String(x ?? "").trim()).filter(Boolean))];
+    if (!title || !name || v.length < 2) return;
+    let p = out.find((x) => x.title === title);
+    if (!p) { p = { title, options: [] }; out.push(p); }
+    if (!p.options.some((o) => o.name === name)) p.options.push({ name, values: v.slice(0, 12) });
+  };
+  const fromJson = (o: any) => {
+    if (!o || typeof o !== "object") return;
+    if (Array.isArray(o)) { o.forEach(fromJson); return; }
+    const title = String(o.name ?? o.title ?? "").trim();
+    if (title && Array.isArray(o.attributes)) for (const a of o.attributes) {
+      const opts = Array.isArray(a?.options) ? a.options.map(String) : typeof a?.options === "string" ? a.options.split(/,\s*/) : [];
+      if (opts.length) add(title, String(a?.name ?? "").trim(), opts);
+    }
+    const vs = Array.isArray(o.product_variations) ? o.product_variations.map((v: any) => v?.option) : Array.isArray(o.variants) ? o.variants.map((v: any) => v?.title) : [];
+    const parts = vs.filter((x: any) => typeof x === "string" && x.includes("/")).map((x: string) => x.split("/").map((y) => y.trim()));
+    if (title && parts.length) for (let k = 0; k < Math.max(...parts.map((x: string[]) => x.length)); k++) add(title, `option ${k + 1}`, parts.map((x: string[]) => x[k]).filter(Boolean));
+    for (const k of ["result", "products", "items"]) if (o[k]) fromJson(o[k]);
+  };
+  for (const text of sourceTexts) {
+    const t = String(text ?? "");
+    const j = t.indexOf("{") >= 0 || t.indexOf("[") >= 0 ? t.slice(Math.min(...[t.indexOf("{"), t.indexOf("[")].filter((x) => x >= 0))) : "";
+    try { if (j) fromJson(JSON.parse(j)); } catch { /* not JSON: a summary */ }
+    for (const m of t.matchAll(/PRODUCT_\d+:\s*"([^"]+)"[^\n]*?store text:\s*«([^»]*)»/g)) {
+      for (const seg of m[2].split(/\s·\s/)) {
+        const f = /^([^:]{1,24}):\s*(.+)$/.exec(seg.trim());
+        if (f && f[2].includes(",")) add(m[1], f[1].trim(), f[2].split(/,\s*/));
+      }
+    }
+  }
+  return out;
+}
+const optionKey = (w: string) => wordKey(String(w ?? "").replace(HE_PREFIX, ""));
+export function deniedOptions(reply: string, sourceTexts: string[]): string[] {
+  const out: string[] = [];
+  const listed = new Set(productOptionLists(sourceTexts).flatMap((p) => p.options.flatMap((o) => o.values.map((v) => v.trim()))));
+  for (const m of String(reply ?? "").matchAll(OPTION_DENIED)) {
+    const words = String(m[1] ?? m[2] ?? "").trim().split(/\s+/);
+    // The longest leading run that is an option ("זהב ורוד" before "זהב").
+    for (let n = words.length; n >= 1; n--) {
+      const t = words.slice(0, n).join(" ");
+      const e = escRe(t);
+      // A JSON string's content, its escaped quotes too ("17 ס\"מ / זהב").
+      const c = String.raw`(?:[^"\\]|\\.)*`;
+      const inOptions = new RegExp(String.raw`"option"\s*:\s*"${c}(?<![\u0590-\u05FFa-z])${e}(?![\u0590-\u05FFa-z])|"options"\s*:\s*\[[^\]]*"${e}"|"title"\s*:\s*"(?:${c}/\s*${e}\s*(?:/|")|${e}\s*/)`, "iu");
+      if (listed.has(t) || sourceTexts.some((x) => inOptions.test(x))) { out.push(t); break; }
+    }
+  }
+  return [...new Set(out)];
+}
 export const variantUnread = (reply: string) => VARIANT_UNREAD.test(String(reply ?? ""));
 export const offersSearch = (reply: string) => OFFERS_SEARCH.test(String(reply ?? ""));
 export function selfPromise(reply: string): boolean {
@@ -1009,11 +1077,83 @@ export function speaksAsI(bodies: string[]): boolean {
   return /(?<![\u0590-\u05FF])(?:אני|[וש]?(?:בדקתי|מצאתי|הצלחתי|ראיתי|אבדוק|אחפש))(?![\u0590-\u05FF])/u.test(t) && !/(?<![\u0590-\u05FF])(?:אנחנו|בודקים|נבדוק|מצאנו)(?![\u0590-\u05FF])/u.test(t);
 }
 /** The text holds the product's whole title (one family's titles share most words: a loose match names them all). */
+/**
+ * The text names a product by its own words (Supervisor 2026-12-15, demo2 web chat: "כבר יש לה צמיד פנדורה?" carded
+ * the ME bracelet, "שרשרת עם חריטה" a bracelet with a plate for engraving, "תליון לב עם זרקונים" the bee pendant, and a
+ * care answer or a privacy ask carded the product in play). A title's distinctive words are those few of the store's
+ * titles carry (df at most DISTINCT_DF); it is named when a sentence of the text holds half of them or more. A sentence
+ * that offers to show products, or asks what she has already, names none. A title with none: its full title.
+ */
+const DISTINCT_DF = 3;
+const OFFER_TO_SHOW = /(?:רוצה|רוצים|תרצי|תרצה|תרצו|אפשר)\s+ש(?:אציג|אראה|נציג|נראה|אשלח|נשלח|אחפש|נחפש)|\b(?:want|like)\s+me\s+to\s+(?:show|send|find)|\bshall\s+i\s+show\b/iu;
+/** A question about what the customer (or the one the gift is for) has already: it names no store product. */
+const OWNS_ASK = /(?<![\u0590-\u05FF])(?:כבר\s+)?יש\s+(?:לה|לך|לו|לכם|לכן)(?![\u0590-\u05FF])|\b(?:do|does)\s+(?:you|she|he|they)\s+(?:already\s+)?(?:have|own)\b/iu;
+const HE_PREFIX = /^(?:וה|וב|ול|ומ|וש|שה|שב|של|מה|ו|ה|ב|ל|מ|ש|כ)(?=[\u0590-\u05FF]{2,})/u;
+const wordKey = (w: string) => {
+  const t = w.toLowerCase().replace(/[׳'`"״]/g, "");
+  if (!/[\u0590-\u05FF]/.test(t)) return t;
+  return t.replace(/[הת]$/u, "");
+};
+const titleWords = (t: string) => [...new Set((String(t ?? "").match(/[\p{L}\p{N}׳'"״]+/gu) ?? []).map(wordKey).filter((w) => /[a-z0-9]/i.test(w) ? w.length >= 1 : w.length >= 2))];
+export function namesByOwnWords(text: string, title: string, titles: string[]): boolean {
+  const df = new Map<string, number>();
+  for (const t of titles) for (const w of titleWords(t)) df.set(w, (df.get(w) ?? 0) + 1);
+  const ownOf = (t: string) => titleWords(t).filter((w) => (df.get(w) ?? 0) <= DISTINCT_DF);
+  const own = ownOf(title);
+  if (!own.length) return fullTitleIn(text, title);
+  // Clauses of the sentences that do not only offer products or ask what she has.
+  const clauses = (String(text ?? "").match(/[^.!?\n]+[.!?]*/g) ?? [])
+    .filter((x) => !OFFER_TO_SHOW.test(x) && !(/[?？]/.test(x) && OWNS_ASK.test(x)))
+    .flatMap((x) => x.split(/[,;:،]|\s(?:או|or)\s/u));
+  // Half its own words or more in one clause ("צמיד טניס" names "צמיד טניס כסף סטרלינג נוצץ"; "תליון לב עם זרקונים"
+  // does not name "תליון ציפוי זהב 14K דבורה עם זרקונים"), and no other title fits that clause better ("מומנטס עם
+  // סוגר לב ועץ משפחה" names the family clasp, not the halo clasp it shares two words with).
+  const hits = (t: string, words: Set<string>) => { const o = ownOf(t); const n = o.filter((w) => words.has(w)).length; return o.length && n >= Math.max(1, Math.ceil(o.length / 2)) ? n : 0; };
+  return clauses.some((x) => {
+    const words = new Set((x.match(/[\p{L}\p{N}׳'"״]+/gu) ?? []).flatMap((w) => [wordKey(w), wordKey(w.replace(HE_PREFIX, ""))]));
+    const mine = hits(title, words);
+    return mine > 0 && titles.every((t) => t === title || hits(t, words) <= mine);
+  });
+}
+/**
+ * She asks whether a product the turn has read comes in an option its list holds ("יש את צמיד ME קישורים גם בזהב?
+ * במידה 17"): the product (named in her message by its own words, else the only one with lists) and the values she
+ * asked that the list has.
+ */
+export function askedOptionsOf(incoming: string, lists: ProductOptions[], titles: string[]): { p: ProductOptions; asked: string[] } | null {
+  if (!lists.length || !VARIANT_ASK.test(String(incoming ?? ""))) return null;
+  const all = [...new Set([...titles, ...lists.map((l) => l.title)])];
+  const named = lists.filter((l) => namesByOwnWords(incoming, l.title, all));
+  const p = named.length === 1 ? named[0] : !named.length && lists.length === 1 ? lists[0] : null;
+  if (!p) return null;
+  const words = new Set((String(incoming).match(/[\p{L}\p{N}׳'"״]+/gu) ?? []).flatMap((w) => [wordKey(w), optionKey(w)]));
+  const text = String(incoming);
+  const asked = p.options.flatMap((o) => o.values).filter((v) => {
+    const vw = (v.match(/[\p{L}\p{N}׳'"״]+/gu) ?? []).map(wordKey);
+    if (!vw.length) return false;
+    // A number value ("17 ס"מ") by its number; a word value by all its words.
+    const num = /^\d+/.exec(v)?.[0];
+    return num ? new RegExp(`(?<!\\d)${num}(?!\\d)`).test(text) : vw.every((w) => words.has(w));
+  });
+  return asked.length ? { p, asked: [...new Set(asked)] } : null;
+}
+/** The product's options, said from its read, when nothing else could answer (wording pending Omer). */
+export function optionsLine(p: ProductOptions, locale: string): string {
+  const named = p.options.filter((o) => !/^option \d+$/.test(o.name));
+  const opts = (named.length ? named : p.options).map((o) => `${/^option \d+$/.test(o.name) ? "" : `${o.name}: `}${o.values.join(", ")}`).join("; ");
+  return locale === "he" ? `${p.title} קיים באפשרויות האלה: ${opts}.` : `${p.title} comes in these options: ${opts}.`;
+}
 const normTitle = (t: string) => String(t ?? "").replace(/[׳'`"״]/g, "").replace(/\s+/g, " ").trim();
 export function fullTitleIn(text: string, title: string): boolean {
   const t = normTitle(title);
   return t.length >= 3 && normTitle(text).includes(t);
 }
+/** The business's rules speak of a damaged item: its warranty, a repair, a defect (Hebrew or English). */
+const RULES_DAMAGE = /(?<![\u0590-\u05FF])(?:ה|ב|ו|ל|של)?(?:אחריות|תיקון|תיקונים|לתקן|נשבר|נשברה|שבור|שבורה|פגום|פגומה|פגם|פגמים|תקלה|תקלות)(?![\u0590-\u05FF])|\b(?:warrant(?:y|ies)|repairs?|damaged?|broken|defect(?:s|ive)?|faulty)\b/iu;
+/** Harm beyond the break itself (an injury, fire, smoke...): the safety words with "broken" and "defective" taken out. */
+const BREAK_WORDS = /(?<![\u0590-\u05FF])[וש]?(?:נשבר|נשברה|נשברו|פגום|פגומה|פגומים)(?![\u0590-\u05FF])|\b(?:broke|broken|defective)\b/giu;
+export const harmBeyondBreak = (inbound: string[]) => safetyCase(inbound.map((t) => String(t ?? "").replace(BREAK_WORDS, " ")));
+export const rulesCoverDamage = (rulesText: string | null | undefined) => RULES_DAMAGE.test(String(rulesText ?? ""));
 /** The late follow-up's fixed ask when the check found nothing sure and no draft could go (pending Omer's wording). */
 export const LATE_ASK_LINE = {
   he: "לא הצלחנו לזהות בוודאות מהתמונה. אפשר לשלוח לנו את שם הפריט או קישור אליו?",
@@ -1245,7 +1385,7 @@ export function namesValue(sentence: string, values: string[]): boolean {
 /** Her need or an ask to see: a preference verb, or a see/show word. */
 export const NEED_OR_SEE = /(?<![\u0590-\u05FF])[ו]?(?:אוהבת|אוהב|אוהבים|מחפשת|מחפש|מחפשים|רוצה|רוצים|מעדיפה|מעדיף|בא\s+לי|מתאים\s+לי|לראות|תראי|תראו|תראה|הראי|להראות|להציג|תציגי|תציגו|תשלחי|תשלחו)(?![\u0590-\u05FF])|\b(?:looking\s+for|i\s+(?:like|love|want|prefer)|show\s+me|can\s+i\s+see|see\s+(?:some|the))\b/iu;
 /** A question about a size or a colour ("יש במידה M?", "באיזה צבעים?"). */
-export const VARIANT_ASK = /(?<![\u0590-\u05FF])[ובה]?(?:מידה|מידות|במידה|מידת|צבע|צבעים|בצבע|גוון|גוונים|שחור|שחורה|לבן|לבנה|חום|חומה|אדום|אדומה|כחול|כחולה|ירוק|ירוקה|ורוד|ורודה|אפור|אפורה|סגול|סגולה|צהוב|צהובה|כתום|כתומה|בז׳|בז'|נוד|זית|בורדו|מוקה|תכלת|קרם)(?![\u0590-\u05FF])|\b(?:size|sizes|colou?rs?|black|white|brown|red|blue|green|pink|grey|gray|beige|navy|XXS|XS|S|M|L|XL|XXL)\b/u;
+export const VARIANT_ASK = /(?<![\u0590-\u05FF])[ובה]?(?:מידה|מידות|במידה|מידת|צבע|צבעים|בצבע|גוון|גוונים|שחור|שחורה|לבן|לבנה|חום|חומה|אדום|אדומה|כחול|כחולה|ירוק|ירוקה|ורוד|ורודה|אפור|אפורה|סגול|סגולה|צהוב|צהובה|כתום|כתומה|בז׳|בז'|נוד|זית|בורדו|מוקה|תכלת|קרם|זהב|בזהב|וזהב)(?![\u0590-\u05FF])|\b(?:size|sizes|colou?rs?|gold|silver|black|white|brown|red|blue|green|pink|grey|gray|beige|navy|XXS|XS|S|M|L|XL|XXL)\b/u;
 export const BUSINESS_FACTS_QUERY = "סניפים שעות פתיחה שעות פעילות כתובת יצירת קשר טלפון opening hours branches address contact";
 /** Her search and the business-facts search, merged: the facts' best two sources first, each source once (by title). */
 export async function withBusinessFacts(q: string, search: (q: string) => Promise<string>, factsSearch?: (q: string) => Promise<string>): Promise<string> {
@@ -2466,6 +2606,13 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         const seen = [...pf.shown, ...productsFromRecords(records)];
         if (seen.length && namedInReply(o.reply, seen).length === 0) st.push(`style: the customer asks to see products and this turn has them (${[...new Set(seen.map((x) => x.title).filter(Boolean))].slice(0, 4).join(" | ")}): name the one or two that fit her best by their names from the context (their cards are shown with the reply); never point at products without naming them`);
       }
+      // A colour or size of a named product said "not stated" while its options are in this turn's reads (2026-12-15,
+      // demo2 18:50, the ME bracelet's gold): binding, asked again with the list.
+      const optAsk = o.handoff || !(variantUnread(o.reply) || saysNotKnown(o.reply) || V3_NOT_KNOWN.test(o.reply)) ? null
+        : askedOptionsOf(incoming, productOptionLists([...sources.values()].filter((x) => x.kind === "product" || x.kind === "tool").map((x) => x.text)), pf.shown.map((x) => x.title));
+      if (optAsk) st.push(`the material the reply states is not the one its options give: the reply says it is not stated, and the options of "${optAsk.p.title}" read in this turn are ${optAsk.p.options.map((x) => `${x.name}: ${x.values.join(", ")}`).join("; ")}. Answer whether it comes in ${optAsk.asked.join(" and ")} from them`);
+      const denied = o.handoff ? [] : deniedOptions(o.reply, [...sources.values()].filter((x) => x.kind === "product" || x.kind === "tool").map((x) => x.text));
+      if (denied.length) st.push(`the material the reply states is not the one its options give: the reply says a product is not available in "${denied.join(", ")}", and the options read in this turn include it. A variant option from the product's options beats a material word in its title: answer from its options`);
       if (!o.handoff && variantUnread(o.reply) && !records.some((r) => /list_product_variations$/.test(r.tool) && r.outcome === "ok")) st.push("the reply says a colour or size is not in the information, and no product's variations were read: read them with the product variations tool for the products you name, then answer");
       // A size or colour ask after a reply that showed several products, answered naming none of them (2026-12-05, live
       // rerun of 4a1bcae81, Strongful c3409338 turn 3: "כן, יש את הטייץ המתרחב בצבע חום" after Lisse and Astra flared):
@@ -2912,11 +3059,17 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // The stop-use line only where using it is a risk (2026-12-15, Support's audit: "בינתיים מומלץ להפסיק להשתמש בזה" on a rug
   // that arrived cut, a cracked tray, a missing piece): harm, or a problem with the item in use. A damaged delivery is
   // still a person's, with no advice about using it.
+  // The business's own rules for a damaged item come first (Supervisor 2026-12-15, Pandora demo: "הסוגר של הצמיד שלי
+  // נשבר אחרי חודשיים, מה עושים?" was handed over before the warranty its rules explain): when its rules speak of
+  // warranty, repair or damage, the model's answer under them stands, and it hands over only if it does. Harm is a
+  // person's whatever the rules say.
+  const rulesOwnDamage = rulesCoverDamage(rulesText) && !harmBeyondBreak([...inboundAll.slice(-3), incoming]);
   if (out && !skipModel && damagedCase(incoming, inboundAll, recentBotLines.slice(-2))) {
     const stop = STOP_USE_LINE[locale];
     const risk = useRisk([...inboundAll.slice(-3), incoming]);
-    out = { ...out, reply: hasStopUse(out.reply) || !risk ? out.reply : `${out.reply.trim()} ${stop}`.trim(), handoff: out.handoff ?? "a damaged or broken item" };
-    (trace as any).damaged = true;
+    out = { ...out, reply: hasStopUse(out.reply) || !risk ? out.reply : `${out.reply.trim()} ${stop}`.trim(), handoff: out.handoff ?? (rulesOwnDamage ? null : "a damaged or broken item") };
+    if (rulesOwnDamage && !out.handoff) (trace as any).damagedByRules = true;
+    else (trace as any).damaged = true;
   }
   // The backstop: a held reply that still shows becomes the discovery question.
   if (out && discovery.hold && heldReplyLeaks(out.reply, records.some((r) => HELD_TOOL.test(r.tool)))) { out = { ...out, reply: productQuestionLine(locale), claims: [] }; (trace as any).discoveryLeakReplaced = true; }
@@ -3270,6 +3423,21 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // A late follow-up keeps the "we're checking" promise: never silent, never a hand-over (Supervisor 2026-12-15, P0
   // 16:14 b1b5ebbb: the found shirt was "said again", the turn handed over, and nothing was sent). A match: its
   // products by name (their cards come with them); none: the fixed ask for the name or a link.
+  // A question about a named product's options never ends in a hand-over while the turn's reads list them (Supervisor
+  // 2026-12-15, demo2 18:50: "יש את צמיד ME קישורים גם בזהב? במידה 17" handed over as "not stated"): its options, said
+  // from the read. Not when she asked for a person, an owner's rule hands over, or a tool did.
+  if (handoff && !skipModel && !input.lateFollowUp && !isOwnerRuleHandoff(handoff) && !asksForPerson(incoming) && !(trace as any).toolHandoff && !(trace as any).damaged
+    && /^(?:nothing known to answer with|the claims did not check out|missing_fact)/i.test(String(handoffWhy ?? handoff))) {
+    const lists = productOptionLists([...sources.values()].filter((x) => x.kind === "product" || x.kind === "tool").map((x) => x.text));
+    const hit = askedOptionsOf(incoming, lists, pf.shown.map((x) => x.title));
+    if (hit) {
+      reply = optionsLine(hit.p, locale);
+      out = out ? { ...out, reply, handoff: null, claims: [] } : out;
+      (trace as any).optionsFromRead = { title: hit.p.title.slice(0, 80), asked: hit.asked, was: String(handoffWhy ?? handoff).slice(0, 120) };
+      handoff = null;
+      handoffWhy = null;
+    }
+  }
   if (handoff && input.lateFollowUp && !skipModel) {
     const found = matched && matched.confidence !== "none" ? matched.products.filter((p) => p?.title).slice(0, MEDIUM_CARDS_MAX) : [];
     reply = found.length ? found.map((p) => `• ${p.title}`).join("\n") : LATE_ASK_LINE[locale === "he" ? "he" : "en"];
@@ -3501,6 +3669,19 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     } else if (mediumPicks.length) {
       const ids = new Set(mediumPicks.map((p) => String(p.productId)));
       pick.refs = [...mediumPicks.map((p) => ({ productId: String(p.productId) })), ...pick.refs.filter((r) => !r.productId || !ids.has(r.productId))].slice(0, Math.max(picturePicksMax, pick.refs.length));
+    }
+    // A text turn (no picture products): the cards are exactly the products the text names by their own words.
+    if (!mediumPicks.length && !matchedTop && !lookPicks.length && pick.refs.length) {
+      const byRef = new Map<string, string>([...pf.shown, ...(catalogue ?? [])].map((p) => [String(p.ref), String(p.title)] as [string, string]));
+      const titles = [...new Set(byRef.values())];
+      // Kept unnamed: the product in play when she asks about it (its price, where, a link: pickCards focusKept), unless
+      // the turn is about an order (the privacy ask "איפה ההזמנה" is not about the product in play); and the turn's only
+      // product, which the answer is about (Teva 2026-11-28).
+      const onlyOne = pf.shown.length === 1 ? String(pf.shown[0].ref) : null;
+      const focusOk = !!pick.focusKept && !(trace as any).cues?.orders;
+      const kept = pick.refs.filter((r) => !r.productId || !byRef.has(r.productId) || r.productId === onlyOne || (focusOk && r.productId === String(pf.focus?.ref ?? ""))
+        || namesByOwnWords(String(reply ?? ""), byRef.get(r.productId)!, titles));
+      if (kept.length < pick.refs.length) { (trace as any).cardsNotNamed = pick.refs.filter((r) => !kept.includes(r)).map((r) => r.productId); pick.refs = kept; }
     }
     if (complementTurn && anchor) {
       const c = complementRefs(pick.refs, anchor, [...pf.shown, ...(catalogue ?? [])]);

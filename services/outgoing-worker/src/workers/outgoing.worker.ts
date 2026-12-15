@@ -5,6 +5,7 @@ import { recordBroadcastResult } from "./broadcast.worker";
 import { outboundMediaUrl } from "../lib/outbound-media-url";
 // Deep import: the pure rule, because this service's tests mock the barrel.
 import { listUnsubscribeHeaders } from "@chatcenter/shared/src/lib/list-unsubscribe";
+import { isolateLtrRuns, bidiMode, BIDI_CHANNELS } from "@chatcenter/shared/src/lib/bidi-isolate";
 import * as sharedIndex from "@chatcenter/shared";
 import { PHONE_HANDOFF_SOURCE, isPaymentBlockError, recordPaymentBlock } from "@chatcenter/shared/src/lib/whatsapp-phone-handoff";
 /** The payment signal's durable setting, through the shared reader and writer (read when used). */
@@ -167,7 +168,7 @@ export async function processOutgoingMessage(job: Job<OutgoingMessageJob>): Prom
         outboundMediaUrl({ mediaUrl, messageId, tenantId, publicBaseUrl: job.data.publicBaseUrl }),
         messageType as "image" | "video" | "document",
         fileName,
-        body || undefined,
+        (BIDI_CHANNELS.has(channel) ? isolateLtrRuns(body, bidiMode()) : body) || undefined,
         sendOpts,
       );
     } else {
@@ -175,7 +176,8 @@ export async function processOutgoingMessage(job: Job<OutgoingMessageJob>): Prom
         credentials,
         channelAccount.externalId,
         recipientExternalId,
-        body,
+        // Plain-text channels: an RTL message's number runs (hours, dates, prices) in LTR isolates (2026-12-15).
+        BIDI_CHANNELS.has(channel) ? isolateLtrRuns(body, bidiMode()) : body,
         // Renders the send as a reply quoting a specific earlier message.
         // Adapters that do not support quoting ignore it and still deliver the
         // text, which is the half that matters.
