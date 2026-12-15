@@ -27,6 +27,9 @@ import { ScanPanel } from '@/features/knowledge/ScanPanel';
 import { loadScanRun } from '@/features/knowledge/load-scan-run';
 import { loadWorkspaceFacts } from '@/features/workspace/load-workspace';
 import { Link } from '@/i18n/navigation';
+import { GAP_FIELDS, type JobGap } from '@/api/contracts/onboarding-v2';
+import { FillMissingOnKnowledge } from '@/features/onboarding/FillMissingOnKnowledge';
+import { readScan } from '@/features/onboarding/scan-actions';
 import { Drawer } from '@/shell/Drawer';
 import { PageContainer } from '@/shell/PageContainer';
 import { NotPermitted } from '@/shell/NotPermitted';
@@ -75,6 +78,8 @@ export default async function Page({
     readonly q?: string;
     /** "Add this page" from a gap: the page way, opened with this address. */
     readonly url?: string;
+    /** `business`: Home's complete_business_details - what a PARTIAL scan could not read. */
+    readonly fill?: string;
   }>;
 } = {}) {
   const params = (await searchParams) ?? {};
@@ -112,6 +117,12 @@ export default async function Page({
     found" without a request. Never over the Add sheet.
   */
   const docId = params.add === '1' ? undefined : params.doc?.trim() || undefined;
+  /*
+    Home's to-do after a PARTIAL scan: the scan's own gaps, with their
+    reasons. A job that is not PARTIAL (or no read) asks for both, never nothing.
+  */
+  const fillGaps: readonly JobGap[] | null = params.fill === 'business' ? await gapsToFill() : null;
+  const tHome = fillGaps ? await getTranslations('home') : null;
   const docRead = docId ? await loadKnowledgeDocument(sources, docId) : null;
 
   /*
@@ -145,6 +156,14 @@ export default async function Page({
         Both halves failed: that is a read failure, not a knowledge base with
         nothing in it, and the two must never look the same.
       */}
+      {fillGaps && tHome ? (
+        <section className={styles.fillBusiness} data-testid="knowledge-fill">
+          <h2 className={styles.fillBusinessTitle}>
+            {tHome('firstSteps.step.complete_business_details.title')}
+          </h2>
+          <FillMissingOnKnowledge gaps={fillGaps} />
+        </section>
+      ) : null}
       {/* `?section=gaps`: the unanswered questions, brought into view and focused. */}
       {params.section === 'gaps' ? <FocusSection testid="gaps-section" /> : null}
       {/* `?section=canned`: the composer's "Manage prepared replies". */}
@@ -264,4 +283,11 @@ function landingOf(params: {
       ? (params.error as KnowledgeLanding['outcome'])
       : 'other',
   };
+}
+
+/** The latest scan's gaps when it is PARTIAL; otherwise both fields, as not found. */
+async function gapsToFill(): Promise<readonly JobGap[]> {
+  const read = await readScan(0);
+  if (read.ok && read.job.status === 'PARTIAL' && read.job.gaps.length > 0) return read.job.gaps;
+  return GAP_FIELDS.map((field) => ({ field, reason: 'not_found' as const }));
 }

@@ -7,6 +7,7 @@ import { siteHost } from '@/api/contracts/onboarding';
 import { isLiveJob, type DiscoverJob, type JobEvent } from '@/api/contracts/onboarding-v2';
 import { Link, useRouter } from '@/i18n/navigation';
 
+import { FillMissing } from './FillMissing';
 import { stepHref } from './preview';
 import { readScan, retryScan } from './scan-actions';
 import { saveStep } from './step-actions';
@@ -129,6 +130,16 @@ export function ReadingStep({
   const host = job?.domain ? siteHost(job.domain) : null;
   const status = job?.status ?? 'QUEUED';
   const stopped = status === 'FAILED' || status === 'STALLED';
+  /*
+   * PARTIAL: finished, with what it could not read. It never moves on by
+   * itself: the owner fills the gaps here, or skips to Home's to-do.
+   */
+  const partial = status === 'PARTIAL';
+  const moveOn = () => {
+    void saveStep('systems')
+      .catch(() => false)
+      .then(() => router.push(nextStep(false)));
+  };
   // Stopped partway: never blame the address when pages were read or facts found.
   const partway = stopped && job !== null && gotSomewhere(job);
   const why = partway
@@ -147,14 +158,16 @@ export function ReadingStep({
         >
           {/* Past tense once it is done: "We read", never "Reading" over a finished read. */}
           {host
-            ? t.rich(done ? 'titleDone' : 'title', {
+            ? t.rich(done || partial ? 'titleDone' : 'title', {
                 host,
                 ltr: (chunks) => <bdi dir="ltr">{chunks}</bdi>,
               })
-            : t(done ? 'titleDoneNoHost' : 'titleNoHost')}
+            : t(done || partial ? 'titleDoneNoHost' : 'titleNoHost')}
         </h1>
         <p className={styles.subtitle} role="status" data-testid="reading-stage">
-          {status === 'RUNNING' ? (
+          {partial ? (
+            t('partial.title')
+          ) : status === 'RUNNING' ? (
             <>
               <span className={styles.trackRunning} aria-hidden="true" />{' '}
               {job?.stage ? t(`stages.${job.stage}`) : t('status.QUEUED')}
@@ -180,7 +193,8 @@ export function ReadingStep({
         <ScanFeed key={job?.jobId ?? ''} events={events} live={live} />
         <div className={styles.readingAside}>
           {job ? <ScanChips found={job.found} /> : null}
-          {job?.found.blocked ? (
+          {/* On PARTIAL the panel says it, per field: never twice. */}
+          {job?.found.blocked && !partial ? (
             <p className={styles.notYet} data-testid="reading-blocked">
               {t('blocked')}
             </p>
@@ -233,6 +247,56 @@ export function ReadingStep({
             </p>
           ) : null}
         </div>
+      ) : null}
+
+      {partial && job ? (
+        job.gaps.length > 0 ? (
+          <FillMissing
+            gaps={job.gaps}
+            disabled={preview}
+            onFinished={moveOn}
+            skip={
+              <StepLink
+                href={nextStep(preview)}
+                step="systems"
+                preview={preview}
+                className={styles.secondary}
+                data-testid="fill-skip"
+              >
+                {t('partial.skip')}
+              </StepLink>
+            }
+            extra={
+              <button
+                type="button"
+                className={styles.secondary}
+                onClick={retry}
+                disabled={retrying === 'working' || preview}
+                data-testid="reading-retry"
+              >
+                {retrying === 'working' ? t('retrying') : t('retry')}
+              </button>
+            }
+          />
+        ) : (
+          // PARTIAL with no gap this build can name: nothing to ask, the way on.
+          <span className={styles.actions}>
+            <StepLink
+              href={nextStep(preview)}
+              step="systems"
+              preview={preview}
+              className={styles.primary}
+              data-testid="reading-next"
+            >
+              {t('next')}
+            </StepLink>
+          </span>
+        )
+      ) : null}
+      {partial && retrying === 'failed' ? (
+        <p className={styles.quiet} data-testid="reading-retry-failed">
+          {t('retryFailed')}
+        </p>
       ) : null}
 
       {done ? (

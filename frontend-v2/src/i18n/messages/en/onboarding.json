@@ -246,7 +246,30 @@
     "change": "Use another address",
     "withFound": "Continue with what we found",
     "next": "Continue",
-    "missed": "Couldn't check just now. Trying again in a second."
+    "missed": "Couldn't check just now. Trying again in a second.",
+    "partial": {
+      "title": "Almost done. A few details are missing",
+      "blocked": {
+        "policies": "Your site blocked our automatic reading, so we couldn't read your returns and shipping policy.",
+        "contact": "Your site blocked our automatic reading, so we couldn't read your contact details."
+      },
+      "notFound": {
+        "policies": "We didn't find a returns and shipping policy on your site.",
+        "contact": "We didn't find contact details on your site."
+      },
+      "why": "GOTCHA needs them to answer customers about returns, shipping and how to reach you.",
+      "returns": "Returns policy",
+      "shipping": "Shipping policy",
+      "pasteHint": "Paste the text from your site or your terms",
+      "phone": "Phone",
+      "email": "Email",
+      "address": "Address",
+      "save": "Save and continue",
+      "saving": "Saving…",
+      "skip": "Skip for now",
+      "skipNote": "We'll remind you on Home",
+      "saveFailed": "We couldn't save it. Try again."
+    }
   },
   "stepOf": "Step {n} of {total}: {name}",
   "back": "Back to the previous step",

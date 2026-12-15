@@ -912,7 +912,7 @@ export const onboardingEndpoints = {
    * reading, systems, channels, live, done.
    */
   step: () => endpoint('/api/onboarding/step'),
-  /** POST - resumes a FAILED or STALLED job; 409 JOB_COMPLETE. */
+  /** POST - resumes a FAILED, STALLED or PARTIAL job; 409 JOB_COMPLETE. */
   discoverRetry: () => endpoint('/api/onboarding/discover/retry'),
   /** GET → what was learned; PATCH `{ section, id?, value? | remove }` → the same, updated. 404 NOT_LEARNED. */
   learned: () => endpoint('/api/onboarding/learned'),

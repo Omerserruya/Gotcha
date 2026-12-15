@@ -10,6 +10,8 @@ import { DocumentActions } from '@/features/knowledge/DocumentActions';
 import { DocumentDrawer, DocumentTypeLead } from '@/features/knowledge/DocumentDrawer';
 import { Drawer } from '@/shell/Drawer';
 import { NotPermitted } from '@/shell/NotPermitted';
+import { discoverJobSchema } from '@/api/contracts/onboarding-v2';
+import { FillMissingOnKnowledge } from '@/features/onboarding/FillMissingOnKnowledge';
 
 const sources = vi.hoisted(() => ({ value: [] as unknown[] | null }));
 const review = vi.hoisted(() => ({ value: null as { importId: string; pending: number } | null }));
@@ -43,7 +45,14 @@ vi.mock('@/features/knowledge/load-document', () => ({ loadKnowledgeDocument: lo
 vi.mock('server-only', () => ({}));
 const searched = vi.hoisted(() => vi.fn());
 vi.mock('@/features/knowledge/search-knowledge', () => ({ searchKnowledge: searched }));
-vi.mock('@/i18n/navigation', () => ({ Link: 'a' }));
+vi.mock('@/i18n/navigation', () => ({ Link: 'a', useRouter: () => ({ push: vi.fn() }) }));
+/* Home's complete_business_details: the latest scan's gaps. Mocked: nothing is read or written. */
+const scanRead = vi.hoisted(() => ({ readScan: vi.fn() }));
+vi.mock('@/features/onboarding/scan-actions', () => scanRead);
+vi.mock('@/features/onboarding/learned-actions', () => ({
+  addPolicy: vi.fn(),
+  editLearned: vi.fn(),
+}));
 
 function find<P>(node: ReactNode, type: unknown): P | null {
   if (Array.isArray(node)) {
@@ -365,5 +374,45 @@ describe('★★ a role that may not see knowledge (403, dev 06.12)', () => {
     expect(JSON.stringify(node)).not.toContain('knowledge-unavailable');
     forbid.value = false;
     sources.value = [];
+  });
+});
+
+describe("★★ ?fill=business: Home's to-do after a PARTIAL scan", () => {
+  const gapsOn = async (query: Record<string, string>) =>
+    find<{ gaps: unknown }>(await page(query), FillMissingOnKnowledge)?.gaps;
+  const BOTH = [
+    { field: 'policies', reason: 'not_found' },
+    { field: 'contact', reason: 'not_found' },
+  ];
+
+  it('without it: no form, and the scan is not read', async () => {
+    scanRead.readScan.mockClear();
+    expect(await gapsOn({})).toBeUndefined();
+    expect(scanRead.readScan).not.toHaveBeenCalled();
+  });
+
+  it("the latest PARTIAL scan's own gaps, with their reasons", async () => {
+    scanRead.readScan.mockResolvedValueOnce({
+      ok: true,
+      job: discoverJobSchema.parse({
+        jobId: 'j',
+        status: 'PARTIAL',
+        gaps: [{ field: 'contact', reason: 'site_blocked' }],
+      }),
+    });
+    expect(await gapsOn({ fill: 'business' })).toEqual([
+      { field: 'contact', reason: 'site_blocked' },
+    ]);
+  });
+
+  it.each([
+    [
+      'a scan that is not PARTIAL',
+      { ok: true, job: discoverJobSchema.parse({ jobId: 'j', status: 'COMPLETE' }) },
+    ],
+    ['a failed read', { ok: false, reason: 'unread' }],
+  ])('%s: asks for both, never nothing', async (_, read) => {
+    scanRead.readScan.mockResolvedValueOnce(read);
+    expect(await gapsOn({ fill: 'business' })).toEqual(BOTH);
   });
 });

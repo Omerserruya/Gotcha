@@ -43,7 +43,18 @@ const listOf = <T extends z.ZodType>(item: T) =>
 // ─── 1. Learning the site: the job ───────────────────────────────────────────
 
 /** STALLED is derived by the server: RUNNING with no heartbeat for 90s. */
-export const JOB_STATUSES = ['QUEUED', 'RUNNING', 'COMPLETE', 'FAILED', 'STALLED'] as const;
+/**
+ * PARTIAL (Backend 208aa9de2, feat/onboarding-scan-sol-1215): finished, with
+ * `gaps` it could not fill. Terminal: polling stops and the owner fills them.
+ */
+export const JOB_STATUSES = [
+  'QUEUED',
+  'RUNNING',
+  'COMPLETE',
+  'FAILED',
+  'STALLED',
+  'PARTIAL',
+] as const;
 export type JobStatus = (typeof JOB_STATUSES)[number];
 
 /** The job's stages, in order (job-store.ts `STAGES`). */
@@ -128,6 +139,34 @@ export const jobCountsSchema = z
     documents: 0,
   });
 
+/** What a PARTIAL job could not fill. */
+export const GAP_FIELDS = ['policies', 'contact'] as const;
+export type GapField = (typeof GAP_FIELDS)[number];
+/** Why: the site refused us, or the site does not say. */
+export const GAP_REASONS = ['site_blocked', 'not_found'] as const;
+
+const gapSchema = z.object({
+  field: z.enum(GAP_FIELDS),
+  /** A reason this build does not know reads as not found: never a claim the site blocked us. */
+  reason: z.enum(GAP_REASONS).catch('not_found'),
+});
+export type JobGap = z.infer<typeof gapSchema>;
+
+/** One gap per field, in the server's order; an unknown field is dropped alone. */
+export const jobGapsSchema = z
+  .array(z.unknown())
+  .catch([])
+  .default([])
+  .transform((rows) => {
+    const gaps: JobGap[] = [];
+    for (const row of rows) {
+      const parsed = gapSchema.safeParse(row);
+      if (parsed.success && !gaps.some((g) => g.field === parsed.data.field))
+        gaps.push(parsed.data);
+    }
+    return gaps;
+  });
+
 /** `GET /api/onboarding/discover/job?since=` → `{ data }`. 404 NO_JOB before any scan. */
 export const discoverJobSchema = z.object({
   jobId: z.string(),
@@ -142,6 +181,8 @@ export const discoverJobSchema = z.object({
   events: listOf(jobEventSchema),
   counts: jobCountsSchema,
   found: jobFoundSchema,
+  /** PARTIAL only: what is missing and why. */
+  gaps: jobGapsSchema,
   error: z
     .object({ code: z.string(), stage: z.enum(JOB_STAGES).nullable().catch(null) })
     .nullable()

@@ -78,9 +78,14 @@ describe('step copy', () => {
       'approval_limits',
       'test_conversation',
       'invite_team',
+      'complete_business_details',
     ]) {
       expect(stepCopyKey(id)).toBe(id);
     }
+  });
+
+  it('★ after a PARTIAL scan: the same form, on Knowledge (Backend ea46cc593)', () => {
+    expect(stepDestination('complete_business_details')).toBe('/studio/knowledge?fill=business');
   });
 
   /*
