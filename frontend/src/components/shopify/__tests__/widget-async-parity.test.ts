@@ -609,7 +609,7 @@ describe("★★ the new class names are this work's alone", () => {
    */
   it.each([
     ["card-off", [".card-off{"]],
-    ["card-mw", [".card-mw{"]],
+    ["card-mw", [".card-mw{", ".card-mw .card-tag{"]],
     ["qr", [".qr{"]],
     ["qr-b", [".qr-b{"]],
     ["card-sim", [".card-sim{", ".card-sim svg{", ".card-sim .spk{", ".card-sim:hover{", ".card-sim:disabled{", ".card-sim:focus-visible{"]],

@@ -1241,7 +1241,8 @@ window.__gotchaShopifyChatApp = function (boot) {
     "a.card-ti:hover{text-decoration:underline;text-underline-offset:2px;}",
     "a.card-ti:focus-visible{outline:2px solid " + brand + ";outline-offset:2px;border-radius:3px;}",
     // Badges on the top corners (the discount at the start, sold out at the end); "similar" owns the bottom-left.
-    ".card-tag{position:absolute;top:4px;inset-inline-end:4px;line-height:1.35;}",
+    // On a photograph: its own ground, whatever the picture is.
+    ".card-mw .card-tag{position:absolute;top:4px;inset-inline-end:4px;line-height:1.35;background:rgba(255,255,255,.94);color:#334155;box-shadow:0 1px 3px rgba(15,23,42,.16);}",
     ".card-sim{position:absolute;left:6px;bottom:6px;width:30px;height:30px;border-radius:50%;border:0;padding:0;cursor:pointer;" +
       "display:flex;align-items:center;justify-content:center;background:rgba(255,255,255,.78);color:#0f172a;" +
       "box-shadow:0 1px 3px rgba(15,23,42,.18);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);}",
