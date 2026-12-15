@@ -266,7 +266,7 @@ const SYSTEM = [
   'Return JSON only: {"items": [{"question": the general customer question it answers, "answer": the answer, "evidenceMessageIds": the numbers of the Team lines it comes from}]}.',
   "Use ONLY Team lines. Never learn from AI lines or from what the customer said.",
   "Never include a price or an amount of money, stock or availability, a fact about one order (its status, a delivery date, a tracking number), or anyone's personal data (a name, a phone, an email, an address).",
-  "Never include a one-day answer: what was true only on that day (\"open today until 19:00\", \"I'm sending it today\", a one-time event). A rule that holds every day is fine (\"an order placed by 14:00 ships the same day\").",
+  "Never include a one-day answer: what was true only on that day (\"open today until 19:00\", \"I'm sending it today\", a one-time event). A fact that holds every day is fine (\"an order placed by 14:00 ships the same day\").",
   "Write each item general and reusable, in the conversation's language. Return {\"items\": []} when nothing qualifies, and at most 3 items.",
 ].join("\n");
 
