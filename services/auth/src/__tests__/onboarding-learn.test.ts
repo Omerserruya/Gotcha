@@ -67,7 +67,7 @@ vi.mock("@chatcenter/shared", async (importOriginal) => {
   };
 });
 
-import { learnStages, pagesFor, siteLanguage, unreadPages, pageDoc, PAGE_DOCS_MAX } from "../services/onboarding-discover/learn";
+import { learnStages, pagesFor, siteLanguage, unreadPages, pageDoc, PAGE_DOCS_MAX, KIND_PAGE_CAPS } from "../services/onboarding-discover/learn";
 import { kindOf } from "../services/onboarding-discover/sitemap";
 import { extractInternalLinks, mainContentText } from "../services/site-crawl.service";
 import { readLearned, editLearned, faqId, learnFromFile } from "../services/onboarding-discover/learned";
@@ -279,7 +279,7 @@ describe("★ pages no extraction reads become knowledge (2026-12-14, the size g
   it("never the home page, a product, or a page an extraction already read; never a near-empty page", () => {
     const thin = { url: `${O}/thanks`, kind: "other" as const, title: "תודה", text: "תודה!", html: "" };
     expect(unreadPages([...PAGES, SIZE, thin] as any).map((p) => p.url)).toEqual([`${O}/size-guide`]);
-    const many = Array.from({ length: 9 }, (_, n) => ({ ...SIZE, url: `${O}/guide-${n}` }));
+    const many = Array.from({ length: PAGE_DOCS_MAX + 3 }, (_, n) => ({ ...SIZE, url: `${O}/guide-${n}` }));
     expect(unreadPages([PAGES[0], ...many] as any)).toHaveLength(PAGE_DOCS_MAX);
   });
 
@@ -556,5 +556,66 @@ describe("★ the confirm step keeps the site's declared language", () => {
     await learnStages({ ai })(ctx({ pages: PAGES.map((p: any, i: number) => (i === 0 ? { ...p, html: "<html><body>x</body></html>" } : p)) }).ctx as any);
     expect(H.disc.knowledge.structured.siteLang).toBeNull();
     expect(await siteDeclaredLanguage("T")).toBeNull();
+  });
+});
+
+describe("2026-12-15: every relevant page, on the scan's tier", () => {
+  const SIZE = { url: `${O}/size-guide`, kind: "page" as const, title: "מדריך מידות", html: "",
+    text: "מדריך מידות\nP מתאימה למידות 34-38\nOS מתאימה למידות 36-42\nOS+ מתאימה למידות 40-46" };
+  const GUIDES = { kind: "guides", guides: [{ title: "מדריך מידות", facts: ["OS: מידות 36-42", "OS+: מידות 40-46"], sourceUrl: SIZE.url }], batches: { total: 1, failed: 0 } };
+
+  it("pages per kind are no longer a sample; products never go to the model", () => {
+    const policies = Array.from({ length: 50 }, (_, n) => ({ url: `${O}/policies/p${n}`, kind: "policy", title: `P${n}`, text: "t", html: "" }));
+    const faqs = Array.from({ length: 40 }, (_, n) => ({ url: `${O}/pages/faq-${n}`, kind: "faq", title: `F${n}`, text: "t", html: "" }));
+    const products = Array.from({ length: 10 }, (_, n) => ({ url: `${O}/products/x${n}`, kind: "product", title: "Return policy shirt", text: "t", html: "" }));
+    const pages = [PAGES[0], ...policies, ...faqs, ...products] as any;
+    expect(pagesFor("policies", pages)).toHaveLength(KIND_PAGE_CAPS.policies);
+    expect(pagesFor("faq", pages)).toHaveLength(KIND_PAGE_CAPS.faq);
+    expect(KIND_PAGE_CAPS.policies).toBeGreaterThanOrEqual(40);
+    for (const k of ["policies", "faq", "profile", "brand"] as const) expect(pagesFor(k, pages).some((p) => p.url.includes("/products/"))).toBe(false);
+  });
+
+  it("every kind's call is sent before the first is handled; each is still announced and written in turn", async () => {
+    const { ctx: c } = ctx();
+    await learnStages({ ai })(c as any);
+    expect(H.aiCalls.slice(0, 4).map((x) => x.body?.kind)).toEqual(["policies", "faq", "profile", "brand"]);
+  });
+
+  it("★ a guide's facts come first, the page's own words stay below them; its events are its own", async () => {
+    H.extract.guides = GUIDES;
+    const { ctx: c, events } = ctx({ pages: [...PAGES, SIZE] });
+    await learnStages({ ai })(c as any);
+    const call = H.aiCalls.find((x) => x.body?.kind === "guides");
+    expect(call.body.pages.map((p: any) => p.url)).toEqual([SIZE.url]);
+    const doc = H.docs.find((d) => d.metadata.dedupeKey === "page:/size-guide");
+    expect(doc.content.indexOf("- OS+: מידות 40-46")).toBeGreaterThan(-1);
+    expect(doc.content.indexOf("- OS+: מידות 40-46")).toBeLessThan(doc.content.indexOf("OS+ מתאימה למידות 40-46"));
+    expect(doc.sourceUrl).toBe(SIZE.url);
+    // The setup screen would call an extract.* event of an unknown kind "policies": the guides use their own keys.
+    expect(events.filter((e) => e.params?.kind === "guides").map((e) => e.key)).toEqual(["guides.reading"]);
+    expect(events.find((e) => e.key === "guides.found")).toMatchObject({ params: { count: 1 } });
+  });
+
+  it("the guides call failing still writes each page's own words, and the scan goes on", async () => {
+    H.extract.guides = "down";
+    const { ctx: c, events } = ctx({ pages: [...PAGES, SIZE] });
+    await learnStages({ ai })(c as any);
+    expect(H.docs.find((d) => d.metadata.dedupeKey === "page:/size-guide").content).toContain("OS+ מתאימה למידות 40-46");
+    expect(events.find((e) => e.key === "guides.failed")).toMatchObject({ kind: "warn", params: { kind: "guides", status: 502 } });
+    expect(events.at(-1).key).toBe("integrations.suggested");
+  });
+
+  it("a kind some of whose calls failed keeps what the rest found, and says so", async () => {
+    H.extract.faq = { ...FAQ, batches: { total: 3, failed: 1 } };
+    const { ctx: c, events } = ctx();
+    await learnStages({ ai })(c as any);
+    expect(events.find((e) => e.key === "extract.partial")).toMatchObject({ kind: "warn", params: { kind: "faq", failed: 1, of: 3 } });
+    expect(H.docs.some((d) => d.metadata.dedupeKey === "faq")).toBe(true);
+  });
+
+  it("no page left over: no guides call at all", async () => {
+    const { ctx: c } = ctx();
+    await learnStages({ ai })(c as any);
+    expect(H.aiCalls.some((x) => x.body?.kind === "guides")).toBe(false);
   });
 });
