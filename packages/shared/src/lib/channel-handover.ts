@@ -122,6 +122,12 @@ export async function handoverOffFor(tenantId: string, conversationId: string, d
  */
 export type NoPersonAlert = "asked_for_person" | "damaged_item";
 export const NO_PERSON_ALERT_EVENT = "handover_unavailable";
+/**
+ * "missing_fact keep conversation" (2026-12-15, contract with Instagram-Team): the AI kept the conversation and asked
+ * the team one question it could not answer. A system line in the thread (metadata { systemEvent, teamQuestion,
+ * engine }), the team notification and an audit row; never an assignment or a hand-over.
+ */
+export const TEAM_QUESTION_EVENT = "team_question";
 
 /**
  * What the customer is told in place of a hand-over on an account set to "none" (2026-12-09; the customer copy needs
