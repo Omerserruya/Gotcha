@@ -821,8 +821,11 @@ describe("untrusted content never becomes markup", () => {
         },
       ],
     });
-    const link = shadow.querySelector("a.btn-s") as HTMLAnchorElement;
-    expect(link.getAttribute("href")).toBeNull();
+    // Every way to the product: the picture and the title. None may carry the script.
+    const links = Array.from(shadow.querySelectorAll(".card-lk, .card-ti")) as HTMLElement[];
+    expect(links).toHaveLength(2);
+    links.forEach((l) => expect(l.getAttribute("href")).toBeNull());
+    expect(shadow.querySelector("[href^='javascript' i]")).toBeNull();
   });
 });
 
@@ -1048,29 +1051,64 @@ describe("product card", () => {
     }
   });
 
-  it("★ swatch.hex: one row, a round dot for a plain hex; anything else is the colour's word in the same row", async () => {
+  it("★ swatch.hex: one row of round dots; a colour with no plain hex is a neutral dot named by its label (Omer, 15.12)", async () => {
     const { shadow } = await cardHarness(ranged());
     const row = shadow.querySelector(".sws") as HTMLElement;
     expect(row.getAttribute("role")).toBe("group");
-    expect(shadow.querySelectorAll(".chip")).toHaveLength(0);
+    expect(shadow.querySelectorAll(".chip, .sw-t")).toHaveLength(0);
     expect(selects(shadow)).toHaveLength(0);
-    // In the store's order, all in the one row.
-    expect(Array.from(row.children).map((b) => b.getAttribute("title") ?? b.textContent)).toEqual(["Red", "Navy", "Print"]);
-    const red = swatch(shadow, "Red");
-    expect(red.className).toBe("sw");
-    expect(red.getAttribute("aria-label")).toBe("Red");
-    const fill = red.querySelector(".sw-c") as HTMLElement;
-    expect(fill.getAttribute("aria-hidden")).toBe("true");
-    expect(fill.style.backgroundColor).toBe("rgb(192, 57, 43)");
-    // "url(x)" is not a plain hex: never a style value, the word instead.
-    expect(swatch(shadow, "Navy").className).toBe("sw-t");
-    expect(swatch(shadow, "Navy").querySelector(".sw-c")).toBeNull();
-    expect(swatch(shadow, "Print").className).toBe("sw-t");
-    // The row's label names the option, and the chosen colour once there is one.
-    expect(shadow.querySelector(".opt-n")!.textContent).toBe("Colour:");
+    // In the store's order, every one a dot, none of them a word.
+    expect(Array.from(row.querySelectorAll(".sw")).map((b) => b.getAttribute("aria-label"))).toEqual(["Red", "Navy", "Print"]);
+    expect(Array.from(row.querySelectorAll(".sw")).map((b) => b.textContent)).toEqual(["", "", ""]);
+    const fill = (name: string) => swatch(shadow, name).querySelector(".sw-c") as HTMLElement;
+    expect(fill("Red").getAttribute("aria-hidden")).toBe("true");
+    expect(fill("Red").style.backgroundColor).toBe("rgb(192, 57, 43)");
+    expect(fill("Red").classList.contains("sw-none")).toBe(false);
+    // "url(x)" is not a plain hex: never a style value; the neutral dot instead, its name on hover.
+    expect(fill("Navy").style.backgroundColor).toBe("");
+    expect(fill("Navy").classList.contains("sw-none")).toBe(true);
+    expect(swatch(shadow, "Print").getAttribute("title")).toBe("Print");
+    // No label line above the dots (Omer, 15.12): the ring on the chosen one says it.
+    expect(shadow.querySelector(".opt-n")).toBeNull();
     swatch(shadow, "Red").click();
     expect(swatch(shadow, "Red").getAttribute("aria-pressed")).toBe("true");
-    expect(shadow.querySelector(".opt-v")!.textContent).toBe("Red");
+  });
+
+  const seven = (over: Record<string, any> = {}) =>
+    makeProduct({
+      optionNames: ["Colour"],
+      variants: ["Silver", "Gold", "Rose", "Black", "White", "Grey", "Blue"].map((c, k) => ({
+        variantId: `c${k}`, title: c, price: "120.00", compareAtPrice: null, available: true, options: [c], requiresSellingPlan: false, swatch: { hex: "#11223" + k },
+      })),
+      ...over,
+    });
+
+  it("★ seven colours: four dots and a \"+3\" that opens the whole row in place, focus on the first it opened", async () => {
+    const { shadow } = await cardHarness(seven());
+    const dots = () => Array.from(shadow.querySelectorAll(".sws .sw")).map((b) => b.getAttribute("aria-label"));
+    expect(dots()).toEqual(["Silver", "Gold", "Rose", "Black"]);
+    const more = shadow.querySelector(".sws .sw-more") as HTMLButtonElement;
+    expect(more.textContent).toBe("+3");
+    // "+3" read left to right: in a Hebrew row it would draw "3+".
+    expect(more.getAttribute("dir")).toBe("ltr");
+    expect(more.getAttribute("aria-expanded")).toBe("false");
+    more.click();
+    expect(dots()).toEqual(["Silver", "Gold", "Rose", "Black", "White", "Grey", "Blue"]);
+    expect(shadow.querySelector(".sw-more")).toBeNull();
+    expect((shadow.activeElement as HTMLElement).getAttribute("aria-label")).toBe("White");
+    // Opened stays opened through a pick.
+    swatch(shadow, "Blue").click();
+    expect(dots()).toHaveLength(7);
+  });
+
+  it("★ never \"+1\"; and a chosen colour past the four opens the row", async () => {
+    const five = makeProduct({ optionNames: ["Colour"], variants: seven().variants.slice(0, 5) });
+    const a = await cardHarness(five);
+    expect(a.shadow.querySelectorAll(".sws .sw")).toHaveLength(5);
+    expect(a.shadow.querySelector(".sw-more")).toBeNull();
+    const b = await cardHarness(seven({ selectedVariantId: "c6" }));
+    expect(b.shadow.querySelectorAll(".sws .sw")).toHaveLength(7);
+    expect(b.shadow.querySelector(".sw-more")).toBeNull();
   });
 
   it("a card without priceOnSite keeps its price, even when the flag is absent", async () => {
@@ -1390,7 +1428,9 @@ describe("carousel", () => {
     );
     // Card 1 has real sizes to pick: no Add to Cart that would pick one
     // for the shopper, but a way into the sizes (Omer, 2026-10-25).
-    expect(labels[0]).toEqual(["Choose a size", "View product"]);
+    // One button (Omer, 15.12): the picture and title are the way to the product page.
+    expect(labels[0]).toEqual(["Choose a size"]);
+    expect(cards[0].querySelector("a.card-lk")!.getAttribute("href")).toBe(makeProduct().productUrl);
     // Cards 2 and 3 are single-variant: Add to Cart is honest there.
     expect(labels[1]).toContain("Add to cart");
   });
@@ -1432,15 +1472,15 @@ describe("carousel", () => {
       const open = card.querySelector("[data-act='choose-options']") as HTMLButtonElement;
       const label = open.textContent;
       open.click();
-      // What the opened card says: a select's first line, or the colour row's label.
+      // What the opened card says: a select's first line, or the colour row's name (its group label; no line).
       const first = card.querySelector("select.sel-s option");
-      return [label, first ? first.textContent : card.querySelector(".opt-n")!.textContent];
+      return [label, first ? first.textContent : card.querySelector(".sws")!.getAttribute("aria-label")];
     };
     expect(await words(["Size"])).toEqual(["בחירת מידה", "בחירת מידה"]);
     // A list of combinations names everything it asks for.
     expect(await words(["Size", "Color"])).toEqual(["בחירת מידה", "בחרו מידה וצבע"]);
     // Colour alone is a row of swatches under its own name.
-    expect(await words(["צבע"])).toEqual(["בחירת צבע", "צבע:"]);
+    expect(await words(["צבע"])).toEqual(["בחירת צבע", "צבע"]);
     expect(await words(["Material"])).toEqual(["בחירת אפשרות", "בחירת אפשרות"]);
   });
 
@@ -1460,10 +1500,12 @@ describe("carousel", () => {
     expect(off.shadow.querySelector("[data-act='choose-options']")).toBeNull();
   });
 
-  it("★ RTL (Omer, 2026-10-25): two whole cards share the strip, and a link button never outgrows its card", async () => {
+  it("★ a carousel card is 200 wide (Omer, 15.12; was two halves of the strip, 10-25), and a link button never outgrows its card", async () => {
     const { shadow } = await carouselHarness();
     const sheet = Array.from(shadow.querySelectorAll("style")).map((n) => n.textContent).join("");
-    expect(sheet).toContain(".car-tr>*{box-sizing:border-box;flex:0 0 calc((100% - 10px) / 2);max-width:calc((100% - 10px) / 2);");
+    // The next card shows past the edge: the strip says it scrolls.
+    expect(sheet).toContain(".car-tr>*{box-sizing:border-box;flex:0 0 200px;max-width:200px;");
+    expect(sheet).toContain(".car-tr .card{width:200px;max-width:100%;}");
     expect(sheet).not.toContain("flex:0 0 186px");
     // Halves of a full-width strip, not of a shrink-to-fit one.
     expect(sheet).toContain(".car{position:relative;width:100%;");
@@ -2475,8 +2517,9 @@ describe("product card: compact options", () => {
     expect(selects(shadow)[0].options[0].disabled).toBe(true);
     expect(selects(shadow)[0].value).toBe("");
     expect(selects(shadow)[0].getAttribute("aria-label")).toBe("Size");
-    // Only the colour row carries a label: the select names itself.
-    expect(Array.from(shadow.querySelectorAll(".opt-n")).map((l) => l.textContent)).toEqual(["Color:"]);
+    // No label lines (Omer, 15.12): the dots' group and the select name themselves.
+    expect(shadow.querySelectorAll(".opt-n, .opt-l")).toHaveLength(0);
+    expect(shadow.querySelector(".sws")!.getAttribute("aria-label")).toBe("Color");
     expect((dot(shadow, "Navy").querySelector(".sw-c") as HTMLElement).style.backgroundColor).toBe("rgb(31, 42, 68)");
   });
 
@@ -2485,7 +2528,6 @@ describe("product card: compact options", () => {
     dot(shadow, "Beige").click();
     expect(add(shadow).disabled).toBe(true);
     expect(dot(shadow, "Beige").getAttribute("aria-pressed")).toBe("true");
-    expect(shadow.querySelector(".opt-v")!.textContent).toBe("Beige");
     choose(shadow, "40");
     expect(add(shadow).disabled).toBe(false);
     expect(shadow.querySelector(".pr-from")).toBeNull();
@@ -2593,12 +2635,11 @@ describe("product card: compact options", () => {
     }
   }
 
-  it("a new message after Add to cart keeps \"Added to cart\", the picks and the quantity", async () => {
+  it("a new message after Add to cart keeps \"Added to cart\" and the picks; one goes in (no stepper, Omer 15.12)", async () => {
     await withSocket(async (push) => {
       const { shadow } = await harness(shoe());
       dot(shadow, "White").click();
       choose(shadow, "40");
-      (Array.from(shadow.querySelectorAll(".qty-b")).find((b) => b.getAttribute("aria-label")!.endsWith("+")) as HTMLButtonElement).click();
       add(shadow).click();
       await new Promise((r) => setTimeout(r, 20));
       expect(shadow.textContent).toContain("Added to cart");
@@ -2607,7 +2648,7 @@ describe("product card: compact options", () => {
       expect(shadow.textContent).toContain("Added to cart");
       expect(dot(shadow, "White").getAttribute("aria-pressed")).toBe("true");
       expect(opt(shadow, "40").selected).toBe(true);
-      expect(shadow.querySelector(".qty-v")!.textContent).toBe("2");
+      expect(shadow.querySelector(".qty")).toBeNull();
       expect(picture(shadow)).toBe(IMG.White);
     });
   });

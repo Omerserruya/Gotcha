@@ -684,10 +684,11 @@ window.__gotchaShopifyChatApp = function (boot) {
     pending: [], // optimistic sends awaiting their server echo
     conversationId: store.get("conversation"),
     awaitingReply: false,
-    // The running turn's latest phase { turnId, phase, seq, at } (visitor:phase), or null.
-    phase: null,
+    // The running turn's latest step { turnId, phase, seq } (visitor:phase), or null.
+    // (Not `phase`: that is the panel's own welcome | active | offline_form.)
+    botPhase: null,
     // This turn looked for products: card skeletons wait where the cards will land.
-    phaseSearched: false,
+    botSearched: false,
     // Whether a bot answers this conversation (Backend 02.12, ai 72b121289):
     // false while a person or team holds it, or nobody was routed. Absent = true.
     aiReplies: true,
@@ -1193,7 +1194,7 @@ window.__gotchaShopifyChatApp = function (boot) {
     // A URL, price or part code inside prose of the other direction. The
     // isolation is <bdi>'s own; this only stops a long link from forcing
     // the bubble wider than the panel.
-    ".bub bdi,.why bdi,.card-ti bdi{unicode-bidi:isolate;overflow-wrap:anywhere;}",
+    ".bub bdi,.card-ti bdi{unicode-bidi:isolate;overflow-wrap:anywhere;}",
     // A link's label is a few words: never split across lines (a host
     // broken at its hyphen read "-smoovee" / "ltd.com"), cut short if wider than the bubble.
     ".bub a.ulk{color:inherit;text-decoration:underline;text-underline-offset:2px;white-space:nowrap;",
@@ -1230,43 +1231,57 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".note{font-size:12.5px;color:#64748b;text-align:center;padding:8px 12px;}",
 
     // Product cards
-    ".card{border:1px solid #e6eaf0;border-radius:16px;overflow:hidden;background:#fff;max-width:86%;}",
-    ".card-top{display:flex;gap:12px;padding:12px;}",
-    ".card-mw{position:relative;flex:0 0 auto;align-self:flex-start;line-height:0;}",
+    // ★ The card (Omer, 15.12): 230 wide alone, 200 in a carousel; a square picture; one row; one 36px button.
+    ".card{box-sizing:border-box;border:1px solid #e6eaf0;border-radius:12px;overflow:hidden;background:#fff;width:230px;max-width:86%;}",
+    ".card-top{display:flex;flex-direction:column;}",
+    ".card-mw{position:relative;display:block;width:100%;line-height:0;}",
+    ".card-lk{display:block;color:inherit;text-decoration:none;}",
+    "a.card-lk:focus-visible{outline:2px solid " + brand + ";outline-offset:-2px;}",
+    "a.card-ti{color:inherit;text-decoration:none;}",
+    "a.card-ti:hover{text-decoration:underline;text-underline-offset:2px;}",
+    "a.card-ti:focus-visible{outline:2px solid " + brand + ";outline-offset:2px;border-radius:3px;}",
+    // Badges on the top corners (the discount at the start, sold out at the end); "similar" owns the bottom-left.
+    ".card-tag{position:absolute;top:4px;inset-inline-end:4px;line-height:1.35;}",
+    ".card-sim{position:absolute;left:6px;bottom:6px;width:30px;height:30px;border-radius:50%;border:0;padding:0;cursor:pointer;" +
+      "display:flex;align-items:center;justify-content:center;background:rgba(255,255,255,.78);color:#0f172a;" +
+      "box-shadow:0 1px 3px rgba(15,23,42,.18);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);}",
+    ".card-sim svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;}",
+    ".card-sim .spk{fill:currentColor;stroke:none;}",
+    ".card-sim:hover{background:rgba(255,255,255,.94);}",
+    ".card-sim:disabled{cursor:default;opacity:.6;}",
+    ".card-sim:focus-visible{outline:2px solid " + brand + ";outline-offset:2px;}",
     // On the picture's leading corner, the way the card reads; its words in
     // the widget's direction ("20% הנחה" reads number first in both).
     ".card-off{position:absolute;top:4px;inset-inline-start:4px;max-width:calc(100% - 8px);box-sizing:border-box;" +
       "font-size:11px;font-weight:650;line-height:1.35;padding:2px 6px;border-radius:999px;" +
       "background:#b91c1c;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;}",
-    ".card-im{width:78px;height:78px;border-radius:11px;object-fit:cover;background:#f1f5f9;flex:0 0 auto;}",
-    ".card-in{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:3px;}",
-    ".card-ti{font-weight:620;font-size:14.5px;line-height:1.3;text-align:start;}",
-    ".card-pr{display:flex;align-items:baseline;gap:7px;flex-wrap:wrap;}",
+    ".card-im{display:block;width:100%;height:auto;aspect-ratio:1/1;object-fit:cover;background:#f1f5f9;}",
+    ".card-in{display:flex;align-items:baseline;gap:8px;padding:8px 10px 0;}",
+    ".card-ti{flex:1 1 auto;min-width:0;font-weight:500;font-size:14px;line-height:1.35;text-align:start;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}",
+    ".card-pr{flex:0 0 auto;display:flex;align-items:baseline;gap:5px;flex-wrap:nowrap;font-size:14px;}",
+    ".card .pr{font-size:14px;}",
+    ".card .pr-was{font-size:11.5px;}",
+    ".card .opts{padding:8px 10px 0;gap:8px;}",
+    ".card .acts{padding:8px 10px 10px;}",
+    ".card .btn-p{height:36px;padding:0 10px;border-radius:6px;display:flex;align-items:center;justify-content:center;text-decoration:none;}",
     ".pr{font-weight:650;font-size:15px;}",
     ".pr-was{font-size:12.5px;color:#94a3b8;text-decoration:line-through;}",
     ".pr-site{font-size:13px;font-weight:600;color:" + (brand || "#0f172a") + ";text-decoration:underline;text-underline-offset:2px;}",
     ".tag{display:inline-block;font-size:11px;font-weight:600;padding:2px 7px;border-radius:999px;}",
     ".tag-out{background:#f1f5f9;color:#64748b;}",
     ".tag-dr{background:#fef3c7;color:#92400e;}",
-    ".why{font-size:12.5px;color:#475569;padding:0 12px 10px;text-align:start;}",
     ".opts{padding:0 12px 10px;display:flex;flex-direction:column;gap:7px;}",
-    ".opt-l{font-size:12px;font-weight:600;color:#334155;}",
     // Chips that read as choices: a firmer edge, and firmer still while one is needed.
-    ".opts[data-need='1'] .chip{border-color:#94a3b8;}",
-    ".opts[data-need='1'] .opt-l{color:#0f172a;}",
-    ".chips{display:flex;flex-wrap:wrap;gap:6px;}",
-    ".chip-dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-inline-end:6px;vertical-align:-1px;box-shadow:inset 0 0 0 1px rgba(15,23,42,.18);}",
     ".pr-from-g{display:inline-flex;align-items:baseline;gap:4px;}",
     ".pr-from{font-size:12.5px;color:#475569;}",
-    ".chip{border:1px solid #cbd5e1;background:#fff;border-radius:999px;padding:6px 12px;font:inherit;font-size:12.5px;cursor:pointer;color:#0f172a;}",
-    ".chip[aria-pressed='true']{border-color:" + brand + ";background:" + brand + ";color:" + onBrand + ";}",
-    ".chip:disabled{opacity:.4;cursor:not-allowed;text-decoration:line-through;}",
-    ".chip:focus-visible{outline:2px solid " + brand + ";outline-offset:2px;}",
-    // One row per option (Omer, 09.12): colour as dots, the rest as chips; a value nothing in stock has is struck.
+    // One row per option (Omer, 09.12): colour as dots, the rest as selects (15.12); a value nothing in stock has is struck.
     ".opts[data-grid='1']{gap:12px;}",
     ".og{display:flex;flex-direction:column;gap:7px;}",
-    ".opt-v{font-weight:400;color:#475569;margin-inline-start:6px;}",
-    ".sw{position:relative;width:30px;height:30px;border-radius:50%;border:2px solid transparent;padding:2px;background:#fff;cursor:pointer;}",
+    // A 26px colour inside its ring.
+    ".sw{position:relative;box-sizing:border-box;width:32px;height:32px;border-radius:50%;border:2px solid transparent;padding:1px;background:#fff;cursor:pointer;}",
+    ".sw-none{background:repeating-linear-gradient(45deg,#eef0f3 0 4px,#dde2e8 4px 8px);}",
+    ".sw-more{flex:0 0 auto;box-sizing:border-box;width:28px;height:28px;margin:2px;border-radius:50%;border:1px solid #cbd5e1;background:#fff;color:#334155;font:inherit;font-size:11px;font-weight:650;cursor:pointer;padding:0;}",
+    ".sw-more:focus-visible{outline:2px solid " + brand + ";outline-offset:2px;}",
     ".sw-c{display:block;width:100%;height:100%;border-radius:50%;box-shadow:inset 0 0 0 1px rgba(15,23,42,.18);}",
     ".sw[aria-pressed='true']{border-color:" + brand + ";}",
     ".sw:disabled{opacity:.4;cursor:not-allowed;}",
@@ -1284,7 +1299,7 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".sw:focus-visible,.sw-t:focus-visible{outline:2px solid " + brand + ";outline-offset:2px;}",
     ".sel{position:relative;display:block;}",
     // 16px: iOS zooms the page into any smaller field it focuses.
-    ".sel-s{-webkit-appearance:none;appearance:none;display:block;width:100%;height:40px;box-sizing:border-box;margin:0;border:1px solid #cbd5e1;border-radius:10px;background:#fff;color:#0f172a;font:inherit;font-size:16px;padding:0 12px;padding-inline-end:34px;cursor:pointer;}",
+    ".sel-s{-webkit-appearance:none;appearance:none;display:block;width:100%;height:36px;box-sizing:border-box;margin:0;border:1px solid #cbd5e1;border-radius:10px;background:#fff;color:#0f172a;font:inherit;font-size:16px;padding:0 12px;padding-inline-end:34px;cursor:pointer;}",
     ".sel-s[data-empty='1']{color:#475569;}",
     ".sel::after{content:'';position:absolute;inset-inline-end:14px;top:50%;width:7px;height:7px;margin-top:-6px;border-right:1.6px solid #475569;border-bottom:1.6px solid #475569;transform:rotate(45deg);pointer-events:none;}",
     ".sel-s:focus-visible{outline:2px solid " + brand + ";outline-offset:2px;}",
@@ -1309,12 +1324,8 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".btn-s{background:#fff;color:#0f172a;border-color:#e2e8f0;}",
     ".btn-s:hover{border-color:#cbd5e1;}",
     // The third, quietest button: words in the accent, no box, its own row.
-    ".btn-t{background:transparent;color:" + brandAsText(brand) + ";border-color:transparent;padding:5px 8px;font-weight:600;}",
-    ".btn-t:hover{background:" + brand + "0b;}",
-    ".btn-t:disabled{color:#94a3b8;cursor:default;background:transparent;}",
-    ".acts-sim{margin-top:-6px;}",
-    ".sim-retry{background:#fff;color:#b91c1c;border-color:#fecaca;font-weight:500;white-space:normal;line-height:1.35;}",
-    ".sim-retry:hover{background:#fef2f2;}",
+    // "Similar items" failed: what went wrong, under the card; the button on the picture asks again.
+    ".sim-err{font-size:12px;color:#b91c1c;padding:0 10px 10px;text-align:start;}",
     ".btn:focus-visible{outline:2px solid " + brand + ";outline-offset:2px;}",
     ".cart-ok{display:flex;align-items:center;gap:6px;font-size:12.5px;color:#15803d;padding:0 12px 12px;}",
     ".cart-err{font-size:12.5px;color:#b91c1c;padding:0 12px 12px;}",
@@ -1328,22 +1339,17 @@ window.__gotchaShopifyChatApp = function (boot) {
     // peeking past the end edge cut a Latin title's START in Hebrew
     // ("…tton Trench") and read as broken. A third is a scroll away, said
     // by the arrows and the fade.
-    ".car-tr>*{box-sizing:border-box;flex:0 0 calc((100% - 10px) / 2);max-width:calc((100% - 10px) / 2);min-width:150px;scroll-snap-align:start;}",
-    ".car-tr .card{max-width:100%;}",
-    ".car-tr .card-top{flex-direction:column;gap:9px;padding:10px;}",
-    ".car-tr .card-mw{width:100%;}",
-    ".car-tr .card-im{width:100%;height:112px;}",
+    ".car-tr>*{box-sizing:border-box;flex:0 0 200px;max-width:200px;scroll-snap-align:start;}",
+    ".car-tr .card{width:200px;max-width:100%;}",
     // A carousel item is a shortlist entry, not a product page. Two lines
     // of reasoning is enough to choose between three shoes; more turns
     // the strip into a wall and buries the actions below the fold.
     // padding-bottom would reveal a sliver of the clamped third line -
     // `overflow:hidden` clips at the PADDING box, not the content box.
-    ".car-tr .why{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;",
-    "  line-height:1.35;max-height:2.7em;padding:0 10px;margin-bottom:8px;}",
     // Stacked, full-width actions. Side by side at 186px both labels get
     // ellipsised into "Add to …" and "View pr.", which is worse than
     // taking a second row.
-    ".car-tr .acts{padding:0 10px 10px;flex-direction:column;gap:6px;}",
+    ".car-tr .acts{padding:8px 10px 10px;flex-direction:column;gap:6px;}",
     ".car-tr .btn{font-size:12.5px;padding:8px 8px;flex:0 0 auto;width:100%;}",
     // Right-edge fade: without it a scrollable strip looks like a clipped
     // one, and shoppers do not swipe what they cannot tell is swipeable.
@@ -1408,7 +1414,7 @@ window.__gotchaShopifyChatApp = function (boot) {
 
     // Respect a shopper's contrast + forced-colors preferences.
     "@media (prefers-contrast: more){",
-    "  .bub,.card,.chip,.ta,.fi,.sug-b{border:1px solid #0f172a;}",
+    "  .bub,.card,.sel-s,.sw-more,.ta,.fi,.sug-b{border:1px solid #0f172a;}",
     "  .hd-st,.who,.mst,.pw,.note{color:#334155;}",
     "}",
     "@media (forced-colors: active){",
@@ -1611,17 +1617,13 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".panel[data-look='gotcha'][data-view='welcome'] .tl[data-act='dock'][aria-pressed='true']{background:#fff;}",
     "@media (max-width: 899px){.panel[data-look='gotcha'] .tl[data-act='dock']{display:none;}}",
     // Product cards (design 7): warm rules, the main colour's ink on its buttons.
-    ".panel[data-look='gotcha'] .card{border-color:#ECE4D8;border-radius:14px;}",
+    ".panel[data-look='gotcha'] .card{border-color:#ECE4D8;border-radius:12px;}",
+    ".panel[data-look='gotcha'] .card .btn-p{border-radius:6px;}",
     ".panel[data-look='gotcha'] .btn-p{background:" + brand + ";color:" + inkOn(brand) + ";border-radius:9px;}",
     // The rule above outranks .btn-p:disabled: a disabled Add to cart was
     // the same beige as an enabled one. "Not yet" is an outline here too.
     ".panel[data-look='gotcha'] .btn-p:disabled{background:#fff;color:#A99C8E;border-color:#E3DACE;}",
     ".panel[data-look='gotcha'] .btn-s{border-color:#E3DACE;color:#2B2622;border-radius:9px;}",
-    ".panel[data-look='gotcha'] .chip{border-color:#CFC4B6;}",
-    ".panel[data-look='gotcha'] .opts[data-need='1'] .chip{border-color:#A99C8E;}",
-    ".panel[data-look='gotcha'] .opt-l{color:#5C5047;}",
-    ".panel[data-look='gotcha'] .opts[data-need='1'] .opt-l{color:#2B2622;}",
-    ".panel[data-look='gotcha'] .chip[aria-pressed='true']{color:" + inkOn(brand) + ";}",
     "@media (prefers-reduced-motion: reduce){.panel[data-look='gotcha'] .hd-dot::after,.panel[data-look='gotcha'] .disc-on::after{animation:none;opacity:0}.panel[data-look='gotcha'] .q,.panel[data-look='gotcha'] .tl{transition:none}}",
     // Glass (Omer, 03.12). The welcome stays opaque so the cover dissolves
     // into one solid colour; a conversation lets the page show through,
@@ -2190,38 +2192,38 @@ window.__gotchaShopifyChatApp = function (boot) {
   var phaseTimer = null;
   var closedTurn = null;
   function endPhase() {
-    if (S.phase) closedTurn = S.phase.turnId;
-    S.phase = null;
-    S.phaseSearched = false;
+    if (S.botPhase) closedTurn = S.botPhase.turnId;
+    S.botPhase = null;
+    S.botSearched = false;
     if (phaseTimer) { clearTimeout(phaseTimer); phaseTimer = null; }
   }
   /** Returns true when it changed what is drawn. */
   function applyPhase(frame) {
     if (frame === null) {
       // The poll's word that no turn runs: whatever was showing is over.
-      if (!S.phase) return false;
+      if (!S.botPhase) return false;
       endPhase();
       return true;
     }
     if (!frame || typeof frame !== "object" || typeof frame.phase !== "string" || frame.turnId == null) return false;
     if (S.handedOver || S.aiReplies === false || S.ended) return false;
     var seq = typeof frame.seq === "number" ? frame.seq : 0;
-    if (S.phase && S.phase.turnId === frame.turnId && seq <= S.phase.seq) return false;
+    if (S.botPhase && S.botPhase.turnId === frame.turnId && seq <= S.botPhase.seq) return false;
     if (frame.phase === "done") {
-      if (!S.phase || S.phase.turnId !== frame.turnId) return false;
+      if (!S.botPhase || S.botPhase.turnId !== frame.turnId) return false;
       endPhase();
       return true;
     }
     if (frame.turnId === closedTurn) return false;
-    if (!S.phase || S.phase.turnId !== frame.turnId) S.phaseSearched = false;
-    S.phase = { turnId: frame.turnId, phase: frame.phase, seq: seq };
-    if (frame.phase === "searching_products") S.phaseSearched = true;
+    if (!S.botPhase || S.botPhase.turnId !== frame.turnId) S.botSearched = false;
+    S.botPhase = { turnId: frame.turnId, phase: frame.phase, seq: seq };
+    if (frame.phase === "searching_products") S.botSearched = true;
     // A turn running is a reply on its way (a reload in the middle of one, too); each frame restarts the 90s cap.
     startAwaiting();
     if (phaseTimer) clearTimeout(phaseTimer);
     phaseTimer = setTimeout(function () {
       phaseTimer = null;
-      if (S.phase) { S.phase = { turnId: S.phase.turnId, phase: "working", seq: S.phase.seq }; render(); }
+      if (S.botPhase) { S.botPhase = { turnId: S.botPhase.turnId, phase: "working", seq: S.botPhase.seq }; render(); }
     }, PHASE_STALE_MS);
     return true;
   }
@@ -2736,7 +2738,7 @@ window.__gotchaShopifyChatApp = function (boot) {
       typing.appendChild(t);
       list.appendChild(typing);
       // Looking for products: two card shapes where the cards will land; never for an order question.
-      if (S.phaseSearched) {
+      if (S.botSearched) {
         var cardsRow = el("div", "row skc-row");
         attr(cardsRow, { "data-me": "0", dir: dir, "aria-hidden": "true" });
         for (var sc = 0; sc < 2; sc++) {
@@ -2749,7 +2751,7 @@ window.__gotchaShopifyChatApp = function (boot) {
         list.appendChild(cardsRow);
       }
       // ★ The line sits where the dots were, the last row (Omer, 15.12), and says what the bot is doing.
-      var known = S.phase && Object.prototype.hasOwnProperty.call(T.phase, S.phase.phase) ? S.phase.phase : "working";
+      var known = S.botPhase && Object.prototype.hasOwnProperty.call(T.phase, S.botPhase.phase) ? S.botPhase.phase : "working";
       var line = el("div", "row onit");
       attr(line, { "data-me": "0", dir: dir, role: "status", "aria-live": "polite", "data-phase": known });
       line.appendChild(el("span", "onit-t", T.phase[known]));
@@ -3053,8 +3055,27 @@ window.__gotchaShopifyChatApp = function (boot) {
       var variant = findVariant(product, vState.variantId);
 
       var top = el("div", "card-top");
-      // The picture and its corner: the discount pill sits on it (Omer, 03.12).
+      /*
+       * ★ THE CARD (Omer, 15.12): the picture on top, square, as large as the
+       *   card; one row under it, the title on one line and the price at the
+       *   other end; one button. The picture is the way to the product page.
+       *   Its corners carry the discount and "sold out" (no line of their own).
+       */
+      var href = safeUrl(product.productUrl);
+      // The picture's box holds the link, its corner badges and the "similar" button side by side:
+      // a button inside a link is neither (it breaks the tap and what a screen reader hears).
       var media = el("div", "card-mw");
+      function productLink(className, label) {
+        var a = el(href ? "a" : "div", className);
+        if (href) {
+          attr(a, { href: href, target: "_top", rel: "noopener" });
+          if (label) attr(a, { "aria-label": label });
+          on(a, "click", function () { track("product_clicked", { productId: product.productId }); });
+        }
+        return a;
+      }
+      var pic = productLink("card-lk", product.title + " - " + T.viewProduct);
+      media.appendChild(pic);
       top.appendChild(media);
       var imgUrl = pictureUrl(variant);
       if (imgUrl) {
@@ -3071,15 +3092,19 @@ window.__gotchaShopifyChatApp = function (boot) {
           // A badge needs its corner: a broken picture leaves the plain tile.
           if (img.parentNode) img.parentNode.replaceChild(el("div", "card-im"), img);
         });
-        media.appendChild(img);
+        pic.appendChild(img);
       } else {
-        media.appendChild(el("div", "card-im"));
+        pic.appendChild(el("div", "card-im"));
       }
 
       var info = el("div", "card-in");
       // A product title is the merchant's, in whatever language they sell
       // in - never assumed to match the shopper's.
-      info.appendChild(directedEl("div", "card-ti", product.title));
+      var titleLink = productLink("card-ti", null);
+      setDirectedText(titleLink, product.title);
+      // The full title on hover, where one line cuts it.
+      attr(titleLink, { title: product.title });
+      info.appendChild(titleLink);
 
       // Prices, discounts and the row that holds them are LTR whatever
       // language surrounds them: "₪120.00" reversed is not a price, and a
@@ -3128,16 +3153,11 @@ window.__gotchaShopifyChatApp = function (boot) {
       info.appendChild(priceRow);
 
       var purchasable = variant ? variant.available : product.available;
-      if (!purchasable) info.appendChild(el("span", "tag tag-out", T.soldOut));
-      if (product.published === false) info.appendChild(el("span", "tag tag-dr", T.notPublished));
+      if (!purchasable) media.appendChild(el("span", "tag tag-out card-tag", T.soldOut));
+      else if (product.published === false) media.appendChild(el("span", "tag tag-dr card-tag", T.notPublished));
 
       top.appendChild(info);
       card.appendChild(top);
-
-      // The "why this one" line is written by the AI employee in the
-      // shopper's language, so it resolves its own direction rather than
-      // inheriting the card's.
-      if (product.reason) card.appendChild(directedEl("div", "why", product.reason));
 
       // Variant picker. A product with real options never gets an
       // arbitrary variant chosen for the shopper - Add to Cart stays
@@ -3176,14 +3196,11 @@ window.__gotchaShopifyChatApp = function (boot) {
             if (match) track("variant_selected", { productId: product.productId });
             paint();
           }
+          // No label line over the dots (Omer, 15.12): the ring on the chosen one, its tooltip and label say it.
           if (col.colour) {
-            var label = el("div", "opt-l");
-            label.appendChild(directedEl("span", "opt-n", col.name + ":"));
-            if (vState.picks[i] != null) label.appendChild(directedEl("span", "opt-v", vState.picks[i]));
-            row.appendChild(label);
             row.appendChild(swatchRow(col.name, col.values.map(function (value) {
               return { value: value, hex: col.hex[value] || null, open: valueOpen(product, vState.picks, i, value) };
-            }), vState.picks[i], pick));
+            }), vState.picks[i], pick, vState.allColours, function () { vState.allColours = true; paint(); }));
           } else {
             row.appendChild(optionSelect(col.name, SIZE_NAME.test(col.name) ? T.openSize : col.name, col.values.map(function (value) {
               return { value: value, text: value, open: valueOpen(product, vState.picks, i, value) };
@@ -3205,15 +3222,10 @@ window.__gotchaShopifyChatApp = function (boot) {
           paint();
         }
         if (oneName && COLOUR_NAME.test(oneName)) {
-          var chosenV = findVariant(product, vState.variantId);
-          var cLabel = el("div", "opt-l");
-          cLabel.appendChild(directedEl("span", "opt-n", oneName + ":"));
-          if (chosenV) cLabel.appendChild(directedEl("span", "opt-v", chosenV.title));
-          opts.appendChild(cLabel);
           opts.appendChild(swatchRow(oneName, product.variants.map(function (v) {
             var hex = v.swatch && typeof v.swatch.hex === "string" ? v.swatch.hex.trim() : "";
             return { value: v.variantId, text: v.title, hex: HEX_VALUE.test(hex) ? hex : null, open: v.available };
-          }), vState.variantId, pickVariant));
+          }), vState.variantId, pickVariant, vState.allColours, function () { vState.allColours = true; paint(); }));
         } else {
           // Its first line says what to choose: one option by name ("בחירת מידה"); a list of combinations, all of them ("בחרו מידה וצבע").
           var several = (product.optionNames || []).length > 1;
@@ -3232,23 +3244,8 @@ window.__gotchaShopifyChatApp = function (boot) {
         !variant.requiresSellingPlan &&
         product.published !== false;
 
-      if (canAdd && !compactNow) {
-        var qtyRow = el("div", "qty");
-        var minus = el("button", "qty-b", "−");
-        attr(minus, { type: "button", "aria-label": T.quantity + " −" });
-        minus.disabled = vState.quantity <= 1;
-        var qtyVal = el("span", "qty-v", String(vState.quantity));
-        attr(qtyVal, { "aria-live": "polite", "aria-label": T.quantity + " " + vState.quantity });
-        var plus = el("button", "qty-b", "+");
-        attr(plus, { type: "button", "aria-label": T.quantity + " +" });
-        plus.disabled = vState.quantity >= 10;
-        on(minus, "click", function () { vState.quantity = Math.max(1, vState.quantity - 1); paint(); });
-        on(plus, "click", function () { vState.quantity = Math.min(10, vState.quantity + 1); paint(); });
-        qtyRow.appendChild(minus);
-        qtyRow.appendChild(qtyVal);
-        qtyRow.appendChild(plus);
-        card.appendChild(qtyRow);
-      }
+      // No stepper (Omer, 15.12: the choices, then the button): one goes in; the store's cart changes how many.
+      vState.quantity = 1;
 
       var acts = el("div", "acts");
       // In a carousel, only offer Add to Cart when there is genuinely
@@ -3276,33 +3273,35 @@ window.__gotchaShopifyChatApp = function (boot) {
         on(add, "click", function () { addToCart(product, vState, function () { vState.repaint(); }); });
         acts.appendChild(add);
       }
-      var view = el("a", "btn btn-s", T.viewProduct);
-      var href = safeUrl(product.productUrl);
-      if (href) {
-        attr(view, { href: href, target: "_top", rel: "noopener" });
-        on(view, "click", function () { track("product_clicked", { productId: product.productId }); });
+      // One button: when nothing here can add it, the way to its page is the button.
+      if (!acts.firstChild) {
+        var view = el("a", "btn btn-p", T.viewProduct);
+        if (href) {
+          attr(view, { href: href, target: "_top", rel: "noopener" });
+          on(view, "click", function () { track("product_clicked", { productId: product.productId }); });
+        }
+        acts.appendChild(view);
       }
-      acts.appendChild(view);
       card.appendChild(acts);
 
-      // ★★ "Similar items" under the card's buttons (Omer, 03.12): the server
-      // finds them and posts them into the conversation as a carousel.
+      // ★★ "Similar items" (Omer, 03.12): the server finds them and posts them
+      // into the conversation as a carousel. ★ Since 15.12 a round button on
+      // the picture's bottom-left, in every direction (the badges are on top).
       if (offerSimilar(product)) {
         // Kept by product, not by card: every new message repaints the list
         // with new cards, and a search under way must still read as one.
         var sim = similarState(product);
-        var simRow = el("div", "acts acts-sim");
-        // After a failure the row holds ONE button that says what went wrong
-        // and asks again (Omer, 03.12: a real button, not a line of text).
-        var simBtn = sim.error
-          ? el("button", "btn sim-retry", sim.error)
-          : el("button", "btn btn-t", T.similarItems);
-        attr(simBtn, { type: "button", "data-act": sim.error ? "similar-retry" : "similar" });
+        var simBtn = el("button", "card-sim");
+        // After a failure the same button asks again, and says so to a screen reader.
+        var simLabel = sim.error || T.similarItems;
+        attr(simBtn, { type: "button", "data-act": sim.error ? "similar-retry" : "similar", "aria-label": simLabel, title: simLabel });
+        simBtn.innerHTML = SIMILAR_ICON;
         if (sim.busy) attr(simBtn, { "aria-busy": "true" });
         simBtn.disabled = sim.busy;
         on(simBtn, "click", function () { findSimilar(product); });
-        simRow.appendChild(simBtn);
-        card.appendChild(simRow);
+        media.appendChild(simBtn);
+        // A failure says what went wrong under the card; the button asks again.
+        if (sim.error) card.appendChild(directedEl("div", "sim-err", sim.error));
       }
 
       if (vState.done) {
@@ -3464,22 +3463,30 @@ window.__gotchaShopifyChatApp = function (boot) {
    * the same row. A value nothing in stock has is struck and off.
    * entries: [{ value, text?, hex, open }]; text is the shown name (value when absent).
    */
-  function swatchRow(name, entries, chosen, onPick) {
+  var SWATCHES_SHOWN = 4;
+  // A magnifier with a small spark: "find more like this" (Omer, 15.12). Fixed markup, nothing from the server.
+  var SIMILAR_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="M15 15l4.5 4.5"/><path class="spk" d="M18.5 3.2l.7 1.6 1.6.7-1.6.7-.7 1.6-.7-1.6-1.6-.7 1.6-.7z"/></svg>';
+  function swatchRow(name, entries, chosen, onPick, all, onMore) {
     var rowEl = el("div", "sws");
     attr(rowEl, { role: "group", "aria-label": name });
-    entries.forEach(function (e) {
+    /*
+     * ★ FOUR, THEN "+N" (Omer, 15.12): one dot that opens the whole row in
+     *   place. Never "+1" (the dot it hides takes the same room), and never
+     *   with the chosen colour behind it.
+     */
+    var chosenAt = -1;
+    entries.forEach(function (e, k) { if (e.value === chosen) chosenAt = k; });
+    var shown = entries;
+    if (!all && entries.length > SWATCHES_SHOWN + 1 && chosenAt < SWATCHES_SHOWN) shown = entries.slice(0, SWATCHES_SHOWN);
+    shown.forEach(function (e) {
       var text = e.text != null ? e.text : e.value;
-      var b;
-      if (e.hex) {
-        b = el("button", "sw");
-        var c = el("span", "sw-c");
-        attr(c, { "aria-hidden": "true" });
-        c.style.backgroundColor = e.hex;
-        b.appendChild(c);
-        attr(b, { "aria-label": text, title: text });
-      } else {
-        b = directedEl("button", "sw-t", text);
-      }
+      // A colour the card cannot draw is a neutral dot, named by its tooltip and label (never a word in the row).
+      var b = el("button", "sw");
+      var c = el("span", e.hex ? "sw-c" : "sw-c sw-none");
+      attr(c, { "aria-hidden": "true" });
+      if (e.hex) c.style.backgroundColor = e.hex;
+      b.appendChild(c);
+      attr(b, { "aria-label": text, title: text });
       attr(b, { type: "button", "aria-pressed": chosen === e.value ? "true" : "false" });
       if (!e.open) {
         b.disabled = true;
@@ -3488,8 +3495,24 @@ window.__gotchaShopifyChatApp = function (boot) {
       on(b, "click", function () { onPick(e.value); });
       rowEl.appendChild(b);
     });
+    if (shown.length < entries.length) {
+      // "+3", drawn left to right: in a Hebrew row it would read "3+".
+      var more = el("button", "sw-more", "+" + (entries.length - shown.length));
+      attr(more, { type: "button", dir: "ltr", "aria-expanded": "false" });
+      on(more, "click", function () {
+        // The card before the repaint: the row this button sits in is gone after it.
+        var cardEl = rowEl.closest ? rowEl.closest(".card") : null;
+        onMore();
+        // Focus lands on the first colour it opened, not back at the top of the page.
+        var row = cardEl ? cardEl.querySelector(".sws") : null;
+        var opened = row ? row.querySelectorAll(".sw")[SWATCHES_SHOWN] : null;
+        if (opened) opened.focus();
+      });
+      rowEl.appendChild(more);
+    }
     return rowEl;
   }
+
 
   /**
    * A native select: the phone draws its own list. The first line names what
