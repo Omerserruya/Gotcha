@@ -271,6 +271,37 @@ describe("mixed Hebrew and Latin content", () => {
     expect(bubble.textContent).toBe(`הנה הקישור ${a.textContent} ותודה`);
   });
 
+  // Omer on demo2 (15.12): "09:30-22:00" inside a Hebrew reply drew as "00:22-30:09".
+  const ltrRuns = (b: Element) => Array.from(b.querySelectorAll('bdi[dir="ltr"]')).map((n) => n.textContent);
+  const HOURS = "שעות הפתיחה: א׳-ה׳ 09:30-22:00, שישי 09:00-15:00 ושבת 10:00-23:00";
+
+  it("★ times and their ranges keep their order inside Hebrew; the words and the commas stay in the sentence", async () => {
+    const h = await boot({ messages: [msg({ body: HOURS })] });
+    const bubble = bubbles(h.shadow)[0];
+    expect(bubble.getAttribute("dir")).toBe("rtl");
+    expect(ltrRuns(bubble)).toEqual(["09:30-22:00", "09:00-15:00", "10:00-23:00"]);
+    // Nothing added or lost, and "א׳-ה׳" is words, not a run.
+    expect(bubble.textContent).toBe(HOURS);
+  });
+
+  it("★ a price range, a date range, phone and order numbers, each one run; a bare number is left in the words", async () => {
+    const body = "בין ₪199-₪299, בתאריכים 16.12-20.12. טלפון 050-1234567 או +972 3-555-1234, הזמנה #10482 במידה 17.";
+    const h = await boot({ messages: [msg({ body })] });
+    const bubble = bubbles(h.shadow)[0];
+    expect(ltrRuns(bubble)).toEqual(["₪199-₪299", "16.12-20.12", "050-1234567", "+972 3-555-1234", "#10482"]);
+    expect(bubble.textContent).toBe(body);
+  });
+
+  it("★ the same runs in an English bubble: isolated, harmless, the text unchanged", async () => {
+    const body = "Open Sun-Thu 09:30-22:00, prices ₪199-₪299, call 050-1234567.";
+    const h = await boot({ messages: [msg({ body })] });
+    const bubble = bubbles(h.shadow)[0];
+    expect(bubble.getAttribute("dir")).toBe("ltr");
+    // "Sun-Thu" is the part-code rule's (case-insensitive since b6b255c63), isolated before this change too.
+    expect(ltrRuns(bubble)).toEqual(["Sun-Thu", "09:30-22:00", "₪199-₪299", "050-1234567"]);
+    expect(bubble.textContent).toBe(body);
+  });
+
   it("prices and part codes inside Hebrew are isolated", async () => {
     const h = await boot({
       messages: [msg({ body: "המחיר $120.00 והמק״ט AIR-MAX-90" })],

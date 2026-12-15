@@ -51,9 +51,19 @@ window.__gotchaBidi = (function () {
   var ATOMS = [
     /\b(?:https?:\/\/|www\.)[^\s<>"']+/gi,
     /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g,
+    /\+\d[\d\s\-().]{6,}\d/g,
+    /*
+     * ★ A NUMBER WITH ITS OWN PUNCTUATION (Omer, demo2 15.12): "09:30-22:00"
+     *   inside Hebrew drew as "00:22-30:09". Times, ranges of them, dates
+     *   ("16.12-20.12"), prices with their sign and their ranges
+     *   ("₪199-₪299", "199₪"), phone and order numbers ("050-1234567",
+     *   "#10482"). It starts and ends on a digit or a currency sign, so the
+     *   sentence keeps its own comma and full stop; a bare "17" is left as
+     *   text (segmentBidiText).
+     */
+    /#?[$₪€£¥₹]?\d(?:[\d.,:\/]*\d)?(?:\s?[-\u2013\u2014]\s?[$₪€£¥₹]?\d(?:[\d.,:\/]*\d)?)*(?:\s?[$₪€£¥₹]|\s?(?:USD|ILS|EUR|GBP|JPY|AED|SAR|INR|NIS)\b)?/g,
     /(?:[$₪€£¥₹]\s?\d[\d.,]*|\b\d[\d.,]*\s?(?:USD|ILS|EUR|GBP|JPY|AED|SAR|INR|NIS)\b|\b(?:USD|ILS|EUR|GBP|JPY|AED|SAR|INR|NIS)\s?\d[\d.,]*)/gi,
     /\b[A-Z0-9]{2,}(?:[-_/][A-Z0-9]+)+\b/g,
-    /\+\d[\d\s\-().]{6,}\d/g,
   ];
 
   function stripNeutralAtoms(text) {
@@ -134,6 +144,8 @@ window.__gotchaBidi = (function () {
     var cursor = 0;
     var m;
     while ((m = combined.exec(src)) !== null) {
+      // A bare number has nothing to reorder: it stays in the words around it.
+      if (/^\d+$/.test(m[0])) { if (m[0].length === 0) combined.lastIndex++; continue; }
       if (m.index > cursor) out.push({ text: src.slice(cursor, m.index), kind: "text" });
       out.push({ text: m[0], kind: "isolate" });
       cursor = m.index + m[0].length;
@@ -768,6 +780,8 @@ window.__gotchaShopifyChatApp = function (boot) {
         // A URL, a price or a part code is always read left to right,
         // whatever it is embedded in.
         bdi.setAttribute("dir", "ltr");
+        // A short number run is one word: "16.12-20.12" broke at its dash across two lines.
+        if (seg.text.length <= 24 && /^[#+$₪€£¥₹\d]/.test(seg.text)) bdi.className = "nw";
         bdi.textContent = seg.text;
         node.appendChild(bdi);
       } else {
@@ -1212,6 +1226,7 @@ window.__gotchaShopifyChatApp = function (boot) {
     // isolation is <bdi>'s own; this only stops a long link from forcing
     // the bubble wider than the panel.
     ".bub bdi,.card-ti bdi{unicode-bidi:isolate;overflow-wrap:anywhere;}",
+    ".bub bdi.nw{white-space:nowrap;overflow-wrap:normal;}",
     // A link's label is a few words: never split across lines (a host
     // broken at its hyphen read "-smoovee" / "ltd.com"), cut short if wider than the bubble.
     ".bub a.ulk{color:inherit;text-decoration:underline;text-underline-offset:2px;white-space:nowrap;",
