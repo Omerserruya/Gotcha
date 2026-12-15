@@ -146,7 +146,7 @@
     "ab_split": "פיצול A/B",
     "send_message_text": "הודעה",
     "send_message_file": "קובץ",
-    "send_buttons": "כפתורים",
+    "send_buttons": "כפתורים וקישורים",
     "send_list": "רשימה",
     "send_message_template": "תבנית",
     "send_location": "מיקום",
@@ -619,11 +619,10 @@
       "handledNumber": "העברות מהמספר <account></account> מגיעות ל‑<person></person>.",
       "handledAccount": "העברות מ‑<account></account> מגיעות ל‑<person></person>."
     },
-    "buttonType": "כפתור {n}: מה הוא עושה",
-    "buttonUrl": "כפתור {n}: קישור",
+    "buttonUrl": "כתובת הקישור",
     "buttonKind": {
-      "reply": "תשובה",
-      "url": "קישור"
+      "reply": "כפתור תשובה",
+      "url": "כפתור קישור"
     },
     "buttonRules": {
       "ownBranch": "ענף משלו על הקנבס.",
@@ -637,7 +636,8 @@
       "legacy": "הענפים בצעד הבא, שמחכה לתשובה. צעדי כפתורים חדשים מתפצלים לפי כל כפתור.",
       "waitUpTo": "לחכות ללחיצה עד",
       "noTimeout": "בלי זמן מוגדר, הוא מחכה עד שיענו: אין ענף “אין תשובה”.",
-      "dropBranch": "{count, plural, =1 {זה יסיר גם את הצעד שבענף שלו.} other {זה יסיר גם את # הצעדים שבענף שלו.}}"
+      "dropBranch": "{count, plural, =1 {זה יסיר גם את הצעד שבענף שלו.} other {זה יסיר גם את # הצעדים שבענף שלו.}}",
+      "commentInstagram": "בהודעה הראשונה לתגובה באינסטגרם: עד 3 כפתורים, תשובות וקישורים יחד."
     },
     "judge": {
       "mode": {
@@ -692,7 +692,9 @@
       "item": "נוסח {n}",
       "remove": "להסיר את נוסח {n}",
       "hint": "בכל תגובה נשלח אחד מהנוסחים, באקראי."
-    }
+    },
+    "addReplyButton": "+ כפתור תשובה",
+    "addLinkButton": "+ כפתור קישור"
   },
   "runLog": {
     "reading": "קוראים…",

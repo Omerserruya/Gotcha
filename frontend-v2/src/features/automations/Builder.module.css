@@ -733,6 +733,7 @@
   .option input,
   .option select,
   .buttonRow > input,
+  .buttonUrl input,
   .duration input,
   .duration select {
     padding: 8px 10px;
@@ -746,6 +747,37 @@
 
   .field textarea {
     resize: block;
+  }
+
+  /* ★ Link buttons (Omer, 15.12): what a button is shows on it; two ways to add one. */
+  .buttonKind,
+  .buttonKindLink {
+    display: inline-flex;
+    gap: 4px;
+    align-items: center;
+    align-self: flex-start;
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+
+  .buttonKindLink {
+    padding: 1px 8px;
+    border-radius: 999px;
+    background-color: var(--ai-avatar-surface);
+    color: var(--ai-avatar-text);
+    font-weight: 600;
+  }
+
+  .buttonUrl {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .addButtons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
   }
 
   /* ★ The public reply's wordings (Omer, 15.12): each a message box, the others removable. */

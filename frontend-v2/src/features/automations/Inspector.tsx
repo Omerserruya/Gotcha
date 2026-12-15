@@ -1,6 +1,6 @@
 'use client';
 
-import { Pencil, Trash2, X } from 'lucide-react';
+import { Link2, Pencil, Trash2, X } from 'lucide-react';
 import { useLocale, useTranslations } from 'next-intl';
 import { useRef, useState, useSyncExternalStore, useTransition, type ReactNode } from 'react';
 
@@ -2078,7 +2078,14 @@ export function buttonRules(trigger: Trigger | undefined): {
   readonly whatsapp: boolean;
   /** Instagram or Messenger: up to 3, replies and links together. */
   readonly meta: boolean;
-  /** A link button can go at all: WhatsApp, Instagram or Messenger, and not a comment's private reply. */
+  /**
+   * A comment automation on Instagram alone (Backend, 15.12): the first
+   * message to the comment holds up to 3 buttons, replies and links
+   * together. On any other comment automation a link is refused
+   * (`url_buttons_not_supported`): Messenger's private reply has none.
+   */
+  readonly commentInstagram: boolean;
+  /** A link button can go at all: WhatsApp, Instagram or Messenger; in a comment automation, Instagram alone. */
   readonly links: boolean;
 } {
   const named = strs(trigger?.config.channels);
@@ -2086,7 +2093,14 @@ export function buttonRules(trigger: Trigger | undefined): {
   const reach = named.length > 0 ? named : (CHANNELS_OF[type] ?? TRIGGER_CHANNELS);
   const whatsapp = reach.includes('WHATSAPP');
   const meta = reach.includes('INSTAGRAM') || reach.includes('MESSENGER');
-  return { whatsapp, meta, links: (whatsapp || meta) && type !== 'comment_received' };
+  const comment = type === 'comment_received';
+  const commentInstagram = comment && named.length === 1 && named[0] === 'INSTAGRAM';
+  return {
+    whatsapp,
+    meta,
+    commentInstagram,
+    links: (whatsapp || meta) && (!comment || commentInstagram),
+  };
 }
 
 const HTTPS = /^https:\/\/[^\s/$.?#].[^\s]*$/i;
@@ -2145,25 +2159,15 @@ function ButtonsEditor({
         const badUrl = isLink && (b.url ?? '').trim() !== '' && !HTTPS.test((b.url ?? '').trim());
         return (
           <div key={b.id} className={styles.buttonRow} data-testid={`inspector-button-${i}`}>
+            {/* ★ Omer, 15.12: what a button is shows on it; it is chosen when it is added. */}
+            <span
+              className={isLink ? styles.buttonKindLink : styles.buttonKind}
+              data-testid={`inspector-button-kind-${i}`}
+            >
+              {isLink ? <Link2 size={12} aria-hidden="true" /> : null}
+              {t(`inspector.buttonKind.${isLink ? 'url' : 'reply'}`)}
+            </span>
             <span className={styles.option}>
-              {rules.links ? (
-                <select
-                  value={isLink ? 'url' : 'reply'}
-                  aria-label={t('inspector.buttonType', { n: i + 1 })}
-                  onChange={(e) =>
-                    replace(
-                      b.id,
-                      e.target.value === 'url'
-                        ? { type: 'url', url: b.url ?? '' }
-                        : { type: 'reply', url: undefined },
-                    )
-                  }
-                  data-testid={`inspector-button-type-${i}`}
-                >
-                  <option value="reply">{t('inspector.buttonKind.reply')}</option>
-                  <option value="url">{t('inspector.buttonKind.url')}</option>
-                </select>
-              ) : null}
               <input
                 value={b.title ?? ''}
                 maxLength={LIMITS.buttonTitle}
@@ -2183,16 +2187,18 @@ function ButtonsEditor({
               </button>
             </span>
             {isLink ? (
-              <input
-                value={b.url ?? ''}
-                placeholder="https://"
-                dir="ltr"
-                inputMode="url"
-                aria-label={t('inspector.buttonUrl', { n: i + 1 })}
-                aria-invalid={badUrl || undefined}
-                onChange={(e) => replace(b.id, { url: e.target.value })}
-                data-testid={`inspector-button-url-${i}`}
-              />
+              <label className={styles.buttonUrl}>
+                <span className={styles.fieldLabel}>{t('inspector.buttonUrl')}</span>
+                <input
+                  value={b.url ?? ''}
+                  placeholder="https://"
+                  dir="ltr"
+                  inputMode="url"
+                  aria-invalid={badUrl || undefined}
+                  onChange={(e) => replace(b.id, { url: e.target.value })}
+                  data-testid={`inspector-button-url-${i}`}
+                />
+              </label>
             ) : null}
             <span
               className={badUrl ? styles.buttonProblem : styles.quiet}
@@ -2209,30 +2215,51 @@ function ButtonsEditor({
           </div>
         );
       })}
-      <button
-        type="button"
-        className={styles.textButton}
-        disabled={buttons.length >= LIMITS.buttons}
-        title={
-          buttons.length >= LIMITS.buttons
-            ? t('inspector.atMost', { max: LIMITS.buttons })
-            : undefined
-        }
-        onClick={() =>
-          change({ buttons: [...buttons, { id: crypto.randomUUID(), type: 'reply', title: '' }] })
-        }
-        data-testid="inspector-add-option"
-      >
-        {t('inspector.addButton')}
-      </button>
+      {/* ★ Omer, 15.12: two ways to add, so a link is never hidden in a select. */}
+      <span className={styles.addButtons}>
+        {(['reply', ...(rules.links ? (['url'] as const) : [])] as const).map((kind) => (
+          <button
+            key={kind}
+            type="button"
+            className={styles.textButton}
+            disabled={buttons.length >= LIMITS.buttons}
+            title={
+              buttons.length >= LIMITS.buttons
+                ? t('inspector.atMost', { max: LIMITS.buttons })
+                : undefined
+            }
+            onClick={() =>
+              change({
+                buttons: [
+                  ...buttons,
+                  kind === 'url'
+                    ? { id: crypto.randomUUID(), type: 'url', title: '', url: '' }
+                    : { id: crypto.randomUUID(), type: 'reply', title: '' },
+                ],
+              })
+            }
+            data-testid={kind === 'url' ? 'inspector-add-link' : 'inspector-add-option'}
+          >
+            {t(kind === 'url' ? 'inspector.addLinkButton' : 'inspector.addReplyButton')}
+          </button>
+        ))}
+      </span>
 
       {/* A7: what each channel the trigger reaches allows, then what breaks it here. */}
       <ul className={styles.buttonRules} data-testid="inspector-button-rules">
         {rules.whatsapp ? <li>{t('inspector.buttonRules.whatsapp')}</li> : null}
-        {rules.meta ? <li>{t('inspector.buttonRules.meta')}</li> : null}
+        {rules.commentInstagram ? (
+          <li>{t('inspector.buttonRules.commentInstagram')}</li>
+        ) : rules.meta ? (
+          <li>{t('inspector.buttonRules.meta')}</li>
+        ) : null}
         {!rules.links ? <li>{t('inspector.buttonRules.noLinks')}</li> : null}
       </ul>
-      {rules.whatsapp && links.length > 1 ? (
+      {!rules.links && links.length > 0 ? (
+        <p className={styles.buttonProblem} role="alert" data-testid="inspector-button-problem">
+          {t('inspector.buttonRules.noLinks')}
+        </p>
+      ) : rules.whatsapp && links.length > 1 ? (
         <p className={styles.buttonProblem} role="alert" data-testid="inspector-button-problem">
           {t('inspector.buttonRules.oneLink')}
         </p>

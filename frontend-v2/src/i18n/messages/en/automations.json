@@ -146,7 +146,7 @@
     "ab_split": "A/B split",
     "send_message_text": "Message",
     "send_message_file": "File",
-    "send_buttons": "Buttons",
+    "send_buttons": "Buttons and links",
     "send_list": "List",
     "send_message_template": "Template",
     "send_location": "Location",
@@ -619,11 +619,10 @@
       "handledNumber": "Hand-overs from <account></account> go to <person></person>.",
       "handledAccount": "Hand-overs from <account></account> go to <person></person>."
     },
-    "buttonType": "Button {n}: what it does",
-    "buttonUrl": "Button {n}: link",
+    "buttonUrl": "Link address",
     "buttonKind": {
-      "reply": "Reply",
-      "url": "Link"
+      "reply": "Reply button",
+      "url": "Link button"
     },
     "buttonRules": {
       "ownBranch": "Its own branch on the canvas.",
@@ -637,7 +636,8 @@
       "legacy": "The branches are on the next step, which waits for the reply. New buttons steps branch on each button.",
       "waitUpTo": "Wait for a tap up to",
       "noTimeout": "With no time set, it waits until they answer: no “No reply” branch.",
-      "dropBranch": "{count, plural, =1 {This removes the step on its branch too.} other {This removes the # steps on its branch too.}}"
+      "dropBranch": "{count, plural, =1 {This removes the step on its branch too.} other {This removes the # steps on its branch too.}}",
+      "commentInstagram": "In the first message to an Instagram comment: up to 3 buttons, answers and links together."
     },
     "judge": {
       "mode": {
@@ -692,7 +692,9 @@
       "item": "Variant {n}",
       "remove": "Remove variant {n}",
       "hint": "Each comment gets one of them, picked at random."
-    }
+    },
+    "addReplyButton": "+ Reply button",
+    "addLinkButton": "+ Link button"
   },
   "runLog": {
     "reading": "Reading…",
