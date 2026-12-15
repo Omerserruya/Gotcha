@@ -93,10 +93,14 @@ describe("the run", () => {
     const learnSeen: any[] = [];
     await runDiscoverJob("T", job.jobId, {
       fetch: fetcher(SITE), fetchPage: pages(PAGES) as any, concurrency: 1,
-      learn: async (ctx) => { learnSeen.push(ctx.pages.map((p) => p.url)); },
+      learn: async (ctx) => {
+        learnSeen.push(ctx.pages.map((p) => p.url));
+        await ctx.emit("extract", "found", "policy.found", { kind: "returns" }, { found: { policies: ["returns"], hours: true } });
+      },
     });
     const out = (await readJob("T"))!;
     expect(out.status).toBe("COMPLETE");
+    expect(out.gaps).toEqual([]);
     const keys = out.events.map((e) => e.key);
     expect(keys.slice(0, 7)).toEqual(["job.started", "site.opening", "platform.detected", "products.reading", "products.found", "sitemap.reading", "pages.planned"]);
     expect(keys).toContain("page.reading");
@@ -174,14 +178,18 @@ describe("the run", () => {
 
 
 describe("a site that refuses an identified crawler", () => {
-  it("home blocked: the feed is still harvested, the run completes, and the owner is told why", async () => {
+  it("★ home blocked: the feed is still harvested, the owner is told why, and the run ends PARTIAL with its gaps (2026-12-15)", async () => {
     const job = await startJob("T", O, "he");
     await runDiscoverJob("T", job.jobId, {
       fetch: fetcher(SITE), concurrency: 1,
       fetchPage: pages({ [O]: "blocked", [`${O}/policies/refund-policy`]: "blocked", [`${O}/pages/faq`]: "blocked", [`${O}/pages/about`]: "blocked" }) as any,
     });
     const out = (await readJob("T"))!;
-    expect(out.status).toBe("COMPLETE");
+    expect(out.status).toBe("PARTIAL");
+    expect(out.gaps).toEqual([
+      { field: "policies", reason: "site_blocked" }, { field: "contact", reason: "site_blocked" }, { field: "hours", reason: "site_blocked" },
+    ]);
+    expect(out.events[out.events.length - 1]).toMatchObject({ key: "job.partial", kind: "warn", params: { gaps: "policies,contact,hours" } });
     expect(out.events.find((e) => e.key === "site.blocked")).toMatchObject({ kind: "warn", params: { scope: "home", reason: "forbidden" } });
     expect(out.found).toMatchObject({ blocked: true, platform: "shopify", productCount: 1 });
     expect(out.counts).toMatchObject({ pagesRead: 0, pagesBlocked: 4 });
@@ -197,6 +205,37 @@ describe("a site that refuses an identified crawler", () => {
     expect(out.counts).toMatchObject({ pagesRead: 3, pagesBlocked: 1 });
     expect(out.events.find((e) => e.key === "pages.blocked")).toMatchObject({ kind: "warn", params: { blocked: 1, of: 8 } });
     expect(out.found.blocked).toBe(false);
+  });
+});
+
+describe("★ a WordPress store behind a bot challenge is read through its REST API (2026-12-15)", () => {
+  const WP = `${O}/wp-json/wp/v2/pages?per_page=100&page=1&_fields=id,slug,title,content,link`;
+  const wpPage = (title: string, slug: string, text: string) => ({ title: { rendered: title }, slug, link: `${O}/${slug}/`, content: { rendered: `<p>${text} ${"פרטים נוספים ללקוחות ".repeat(3)}</p>` } });
+  const WOO = {
+    [`${O}/wp-json/wc/store/v1/products?per_page=1`]: "[]",
+    [`${O}/wp-json/wc/store/v1/products?per_page=100&page=1`]: "[]",
+    [WP]: JSON.stringify([wpPage("אודות", "about", "חנות לחיות"), wpPage("מדיניות החזרות", "returns", "14 יום"), wpPage("צור קשר", "contact", "טלפון 03-1234567")]),
+  };
+  it("every HTML page refused, the API answers: its pages are read, policy-like first, no HTML crawl", async () => {
+    const job = await startJob("T", O, "he");
+    const seen: any[] = [];
+    const html = pages({ [O]: "blocked" });
+    await runDiscoverJob("T", job.jobId, {
+      fetch: fetcher(WOO), fetchPage: html as any, concurrency: 1,
+      learn: async (ctx) => {
+        seen.push(...ctx.pages.map((p) => [p.title, p.kind]));
+        await ctx.emit("extract", "found", "policy.found", { kind: "returns" }, { found: { policies: ["returns"], contact: true } });
+      },
+    });
+    const out = (await readJob("T"))!;
+    // The about page stands first when the home page was refused.
+    expect(seen).toEqual([["אודות", "about"], ["מדיניות החזרות", "returns"], ["צור קשר", "contact"]]);
+    expect(html.asked).toEqual([O]);
+    expect(out.counts).toMatchObject({ pagesRead: 3, pagesBlocked: 1 });
+    expect(out.events.some((e) => e.key === "sitemap.reading")).toBe(false);
+    // Hours were not found: one gap; the home page refused us, so the reason is the block.
+    expect(out.status).toBe("PARTIAL");
+    expect(out.gaps).toEqual([{ field: "hours", reason: "site_blocked" }]);
   });
 });
 

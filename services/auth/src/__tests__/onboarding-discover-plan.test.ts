@@ -4,7 +4,7 @@
  */
 import { describe, it, expect } from "vitest";
 import { parseRobots, allowedByRobots, locsOf, kindOf, planPages, discoverSitemapUrls } from "../services/onboarding-discover/sitemap";
-import { harvestShopify, harvestWoo, wooPolicyPages, detectPlatform, type Fetcher } from "../services/onboarding-discover/harvest";
+import { harvestShopify, harvestWoo, wordpressContent, wpContentText, detectPlatform, type Fetcher } from "../services/onboarding-discover/harvest";
 
 const O = "https://shop.example";
 
@@ -185,32 +185,47 @@ describe("WooCommerce Store API", () => {
   });
 });
 
-describe("★ WooCommerce policy pages from the WordPress pages list (2026-12-15)", () => {
-  const PAGES = `${O}/wp-json/wp/v2/pages?per_page=100&page=1&_fields=title,link,slug`;
-  const pages = [
-    { title: { rendered: "אודות" }, link: `${O}/about/`, slug: "about" },
-    { title: { rendered: "מדיניות החזרות והחלפות" }, link: `${O}/%d7%94%d7%97%d7%96%d7%a8%d7%95%d7%aa/`, slug: "%d7%94%d7%97%d7%96%d7%a8%d7%95%d7%aa" },
-    { title: { rendered: "Shipping &amp; delivery" }, link: `${O}/shipping/`, slug: "shipping" },
-    { title: { rendered: "תקנון האתר" }, link: `${O}/takanon/`, slug: "takanon" },
-    { title: { rendered: "מדיניות פרטיות" }, link: `${O}/privacy-policy/`, slug: "privacy-policy" },
-    { title: { rendered: "עגלת קניות" }, link: `${O}/cart/`, slug: "cart" },
-    { title: { rendered: "Our story blog" }, link: `${O}/blog/`, slug: "blog" },
-    { title: { rendered: "צור קשר" }, link: `${O}/contact/`, slug: "contact" },
-    { title: { rendered: "Returns elsewhere" }, link: "https://other.example/returns/", slug: "returns" },
-  ];
-  it("keeps the policy-like pages, most asked first, and never privacy, cart, other hosts or plain pages", async () => {
-    const urls = await wooPolicyPages(O, site({ [PAGES]: JSON.stringify(pages) }));
-    expect(urls).toEqual([`${O}/%d7%94%d7%97%d7%96%d7%a8%d7%95%d7%aa/`, `${O}/shipping/`, `${O}/takanon/`, `${O}/contact/`, `${O}/about/`]);
+describe("★ WordPress pages read as data, through a bot challenge (2026-12-15)", () => {
+  const PAGES = `${O}/wp-json/wp/v2/pages?per_page=100&page=1&_fields=id,slug,title,content,link`;
+  const POSTS = `${O}/wp-json/wp/v2/posts?per_page=100&page=1&_fields=id,slug,title,content,link`;
+  const body = (t: string) => `<!-- wp:paragraph --><p>${t} ${"מידע נוסף לקוחות יקרים ".repeat(3)}</p><!-- /wp:paragraph --><style>.x{color:red}</style>[vc_row][vc_column]`;
+  const page = (title: string, slug: string, text: string, link = `${O}/${slug}/`) => ({ title: { rendered: title }, slug, link, content: { rendered: body(text) } });
+  it("every page's content, cleaned, policy-like first; cart and other hosts never; no posts when nothing is missing", async () => {
+    const f = site({ [PAGES]: JSON.stringify([
+      page("הסיפור שלנו", "story", "התחלנו בבית"),
+      page("אודות", "about", "אנחנו חנות"),
+      page("צור קשר", "contact", "טלפון 03"),
+      page("שאלות נפוצות", "faq", "כמה זמן"),
+      page("תקנון", "takanon", "תנאי השימוש"),
+      page("Shipping &amp; delivery", "shipping", "שלושה ימים"),
+      page("מדיניות החזרות", "%d7%94%d7%97%d7%96%d7%a8%d7%95%d7%aa", "14 יום"),
+      { title: { rendered: "עגלה" }, slug: "cart", link: `${O}/cart/`, content: { rendered: "[woocommerce_cart]" } },
+      page("Returns", "returns", "x", "https://other.example/returns/"),
+    ]) });
+    const got = (await wordpressContent(O, f))!;
+    expect(got.map((p) => p.title)).toEqual(["מדיניות החזרות", "Shipping & delivery", "תקנון", "שאלות נפוצות", "צור קשר", "אודות", "הסיפור שלנו"]);
+    expect(got[0]!.text).toContain("14 יום");
+    expect(got[0]!.text).not.toMatch(/wp:|color:red|vc_row/);
+    expect(f.asked.some((u) => u.includes("/posts"))).toBe(false);
   });
-  it("feeds harvestWoo's policyUrls, in the site's language on a WPML store", async () => {
-    const f = site({ [`${PAGES}&lang=he`]: JSON.stringify(pages.slice(0, 2)) });
-    const h = await harvestWoo(O, f, "he");
-    expect(h.policyUrls).toEqual([`${O}/%d7%94%d7%97%d7%96%d7%a8%d7%95%d7%aa/`, `${O}/about/`]);
+  it("posts are read only for what is missing, and only the posts that are one", async () => {
+    const f = site({
+      [PAGES]: JSON.stringify([page("אודות", "about", "אנחנו"), page("מדיניות משלוחים", "shipping", "שלושה ימים")]),
+      [POSTS]: JSON.stringify([page("שאלות ותשובות", "faq-post", "שאלה"), page("מתכון לעוגה", "cake", "קמח")]),
+    });
+    const got = (await wordpressContent(O, f))!;
+    expect(got.map((p) => [p.title, p.from])).toEqual([["מדיניות משלוחים", "page"], ["שאלות ותשובות", "post"], ["אודות", "page"]]);
   });
-  it("a closed or unreadable list gives none, and the scan goes on", async () => {
-    expect(await wooPolicyPages(O, site({ [PAGES]: { status: 401 } }))).toEqual([]);
-    expect(await wooPolicyPages(O, site({ [PAGES]: "<html>" }))).toEqual([]);
-    expect((await harvestWoo(O, site({}))).policyUrls).toEqual([]);
+  it("the API closed or not WordPress: null, and the HTML crawl reads the site", async () => {
+    expect(await wordpressContent(O, site({ [PAGES]: { status: 403 } }))).toBeNull();
+    expect(await wordpressContent(O, site({ [PAGES]: "<html>" }))).toBeNull();
+  });
+  it("in the site's language on a WPML store", async () => {
+    const f = site({ [`${PAGES}&lang=he`]: JSON.stringify([page("צור קשר", "contact", "טלפון"), page("שאלות", "faq", "x"), page("תקנון", "terms", "y")]) });
+    expect((await wordpressContent(O, f, "he"))!.length).toBe(3);
+  });
+  it("wpContentText drops inline CSS, block comments and shortcodes", () => {
+    expect(wpContentText('<style>p{a:b}</style><!-- wp:x {"a":1} --><p>שלום [gallery ids="1,2"] עולם</p>[/vc_row]')).toBe("שלום עולם");
   });
 });
 
