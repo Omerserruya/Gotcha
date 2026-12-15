@@ -952,6 +952,98 @@ describe('★★ the new triggers and steps (Backend 972ae66d), edited where the
     expect(screen.getByTestId('inspector-type')).toHaveValue('send_buttons');
   });
 
+  it('★★ Replace (Omer, 15.12): right-click a step, Replace, a type - its id and its lines kept; one it may not become is off, with why', async () => {
+    showBuilder(
+      draftOf(
+        { type: 'message_received', config: {} },
+        [
+          { id: 't', type: 'automation_trigger', data: {} },
+          { id: 'm', type: 'send_message_text', data: { text: 'hi' } },
+          {
+            id: 'b',
+            type: 'send_buttons',
+            data: { text: 'pick', buttons: [{ id: 'x', title: 'X' }] },
+          },
+          { id: 'w', type: 'wait_for_reply', data: {} },
+        ],
+        [
+          { id: 'e1', source: 't', target: 'm', sourceHandle: null },
+          { id: 'e2', source: 'm', target: 'b', sourceHandle: null },
+          { id: 'e3', source: 'b', target: 'w', sourceHandle: null },
+        ],
+      ),
+    );
+    const openReplace = async (id: string) => {
+      fireEvent.contextMenu(screen.getByTestId(`node-${id}`), { clientX: 10, clientY: 10 });
+      const menu = screen.getByTestId('builder-menu');
+      expect(within(menu).getByTestId('menu-replace')).toHaveTextContent('Replace');
+      await act(async () => {
+        fireEvent.click(within(menu).getByTestId('menu-replace'));
+      });
+      return screen.getByTestId('menu-replace-list');
+    };
+    let list = await openReplace('m');
+    // Its own type is not offered.
+    expect(within(list).queryByTestId('menu-replace-send_message_text')).toBeNull();
+    await act(async () => {
+      fireEvent.click(within(list).getByTestId('menu-replace-send_buttons'));
+    });
+    await waitFor(() => {
+      const graph = actions.checkGraph.mock.calls.at(-1)?.[1] as
+        | { nodes: { id: string; type: string; data: Record<string, unknown> }[]; edges: unknown[] }
+        | undefined;
+      expect(graph?.nodes.find((n) => n.id === 'm')).toMatchObject({
+        type: 'send_buttons',
+        data: { text: 'hi' },
+      });
+      expect(graph?.edges).toHaveLength(3);
+    });
+    // A wait reads b's buttons: every type is off, and why is said once.
+    list = await openReplace('b');
+    expect(within(list).getByTestId('menu-replace-add_tag')).toHaveAttribute('data-disabled');
+    expect(within(list).getAllByTestId(/^menu-replace-why-/)).toHaveLength(1);
+    expect(within(list).getByTestId('menu-replace-why-reply_pair')).toHaveTextContent(
+      'A wait for the reply reads this step',
+    );
+  });
+
+  it('★ Replace on a phone: the types in the menu itself, no submenu to fall off the screen', async () => {
+    const real = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes('640px'),
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    })) as unknown as typeof window.matchMedia;
+    try {
+      showBuilder(
+        draftOf(
+          { type: 'message_received', config: {} },
+          [
+            { id: 't', type: 'automation_trigger', data: {} },
+            { id: 'm', type: 'send_message_text', data: { text: 'hi' } },
+          ],
+          [{ id: 'e1', source: 't', target: 'm', sourceHandle: null }],
+        ),
+      );
+      fireEvent.contextMenu(screen.getByTestId('node-m'), { clientX: 10, clientY: 10 });
+      const menu = screen.getByTestId('builder-menu');
+      // The list is in the menu, shown at once; "Replace" is its heading, not a trigger.
+      const list = within(menu).getByTestId('menu-replace-list');
+      expect(within(menu).getByTestId('menu-replace').tagName).toBe('P');
+      await act(async () => {
+        fireEvent.click(within(list).getByTestId('menu-replace-send_buttons'));
+      });
+      await waitFor(() =>
+        expect(screen.getByTestId('node-m')).toHaveTextContent(
+          automationsMessages.nodes.send_buttons,
+        ),
+      );
+    } finally {
+      window.matchMedia = real;
+    }
+  });
+
   it('★★ AU9: a "+" on a line puts a step between the two - the line keeps its id', async () => {
     actions.readCatalog.mockResolvedValue(catalog(false));
     showBuilder(

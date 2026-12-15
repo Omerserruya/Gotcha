@@ -202,12 +202,12 @@ describe('★★ 09d keys', () => {
 describe('★★ 09d right-click', () => {
   const rightClick = (el: HTMLElement) => fireEvent.contextMenu(el, { clientX: 10, clientY: 10 });
 
-  it('on a step: Edit, Duplicate, Remove step - Duplicate puts a copy right after it', () => {
+  it('on a step: Edit, Duplicate, Delete - Duplicate puts a copy right after it', () => {
     show();
     rightClick(card('tag'));
     const menu = screen.getByTestId('builder-menu');
     expect(within(menu).getByTestId('menu-edit')).toBeInTheDocument();
-    expect(within(menu).getByTestId('menu-remove')).toHaveTextContent('Remove step');
+    expect(within(menu).getByTestId('menu-remove')).toHaveTextContent('Delete');
     fireEvent.click(within(menu).getByTestId('menu-duplicate'));
     expect(screen.getAllByTestId(/^node-/)).toHaveLength(5);
   });

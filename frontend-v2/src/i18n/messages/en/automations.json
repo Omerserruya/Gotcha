@@ -362,12 +362,14 @@
       "undo": "Undo the last change",
       "publish": "Publish changes",
       "edit": "Edit",
-      "duplicate": "Duplicate step",
+      "duplicate": "Duplicate",
       "addHere": "Add a step here",
       "removeTitle": "Remove {count} steps?",
       "removeWhat": "The selected steps go, and so does anything only they lead to. You can undo until you publish.",
       "removeYes": "Remove {count} steps",
-      "notInFields": "Shortcuts do nothing while you type in a field."
+      "notInFields": "Shortcuts do nothing while you type in a field.",
+      "replace": "Replace",
+      "delete": "Delete"
     },
     "nowhereFree": "Every step's ways out are taken: add a step on a line with its “+”"
   },
@@ -439,7 +441,7 @@
     "removeOne": "Remove this step? What came before it leads on to what came after.",
     "removeWithAfter": "Remove this step and the {count, plural, =1 {step} other {# steps}} only it leads to?",
     "keep": "Keep it",
-    "remove": "Remove step",
+    "remove": "Delete",
     "unread": "Couldn't read the choices just now",
     "choose": "Choose…",
     "unit": "Unit",

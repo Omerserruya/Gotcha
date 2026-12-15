@@ -639,6 +639,36 @@
     min-block-size: 30px;
   }
 
+  /* "Replace" on a phone: a heading over the types, in the menu itself. */
+  .menuLabel {
+    margin: 0;
+    padding: 6px 10px 2px;
+    font-size: 11.5px;
+    color: var(--text-subtle);
+  }
+
+  .menuInline {
+    max-block-size: 40dvh;
+    overflow-y: auto;
+  }
+
+  /* The reason wraps to the menu's width; it never widens the menu past a phone's edge. */
+  .menuInline .menuWhy {
+    inline-size: 0;
+    min-inline-size: 100%;
+  }
+
+  /* Why some types are off in "Replace": the editor's own words, once each. */
+  .menuWhy {
+    max-inline-size: 240px;
+    margin: 4px 0 0;
+    padding: 6px 10px;
+    border-block-start: var(--border-width-thin) solid var(--border-muted);
+    font-size: 11.5px;
+    line-height: 1.4;
+    color: var(--text-subtle);
+  }
+
   .inspectorTitle {
     flex: 0 1 auto;
     min-inline-size: 0;
