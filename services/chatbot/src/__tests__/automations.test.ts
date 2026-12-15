@@ -1051,6 +1051,9 @@ describe("★ buttons: a branch per button and URL buttons (Omer A5, A7, 2026-12
     expect(codes(t, reply({ textVariants: Array(11).fill("x") })).map((c) => c[0])).toEqual(["too_many_text_variants"]);
     expect(codes(t, reply({ textVariants: ["ok", 3] })).map((c) => c[0])).toEqual(["invalid_text_variants"]);
     expect(codes(t, reply({ textVariants: "Hey" })).map((c) => c[0])).toEqual(["invalid_text_variants"]);
+    expect(codes(t, reply({ text: "x".repeat(2200), textVariants: ["y".repeat(2200)] }))).toEqual([]);
+    expect(codes(t, reply({ textVariants: ["y".repeat(2201)] })).map((c) => c[0])).toEqual(["text_too_long"]);
+    expect(codes(t, reply({ text: "x".repeat(2201) })).map((c) => c[0])).toEqual(["text_too_long"]);
   });
 });
 

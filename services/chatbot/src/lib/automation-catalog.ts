@@ -547,6 +547,8 @@ export const HANDOVER_TEXT_MAX = 1000;
 export const COMMENT_INSTRUCTIONS_MAX = 1000;
 /** Other wordings of a comment's public reply (2026-12-15, Omer): one of text and these is picked at random. */
 export const COMMENT_TEXT_VARIANTS_MAX = 10;
+/** Instagram's comment length: the public reply and each of its other wordings. */
+export const COMMENT_REPLY_TEXT_MAX = 2200;
 /** The step's own hand-over line (2026-11-29, Omer): the shared lib's HANDOVER_MESSAGE_MAX. */
 export const HANDOVER_MESSAGE_MAX = 500;
 export function handoverIssues(h: unknown): Array<{ code: string; message: string; reason?: string }> {
@@ -723,6 +725,8 @@ function nodeIssues(n: ANode, trigger: { type: string; config?: any } | null, ch
           if (!Array.isArray(d.textVariants) || d.textVariants.some((v: unknown) => typeof v !== "string")) out.push(err("invalid_text_variants", "The other wordings are a list of texts."));
           else if (d.textVariants.length > COMMENT_TEXT_VARIANTS_MAX) out.push(err("too_many_text_variants", `At most ${COMMENT_TEXT_VARIANTS_MAX} other wordings.`));
         }
+        const wordings = [d.text, ...(Array.isArray(d.textVariants) ? d.textVariants : [])].filter((t: unknown): t is string => typeof t === "string");
+        if (replyIn !== "dm" && wordings.some((t) => t.trim().length > COMMENT_REPLY_TEXT_MAX)) out.push(err("text_too_long", `A public reply is at most ${COMMENT_REPLY_TEXT_MAX} characters.`));
         if (replyIn !== "public" && empty(d.dmText)) out.push(err("dm_text_required", "Write the private message."));
       }
       break;
