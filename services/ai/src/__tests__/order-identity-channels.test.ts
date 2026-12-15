@@ -49,7 +49,15 @@ function store(body: unknown = []) {
 }
 
 function conversation(channel: string, externalId: string, verification: boolean) {
-  prismaMock.conversation.findFirst.mockResolvedValue({ customerExternalId: externalId, channel, aiAgentId: "ag1" });
+  // Only real Conversation fields, and only the selected ones (2026-12-15: a select of "aiAgentId", no such field,
+  // passed here and threw on dev).
+  const row: Record<string, unknown> = { customerExternalId: externalId, channel, assignedAiAgentId: "ag1" };
+  prismaMock.conversation.findFirst.mockImplementation((async (a: any) => {
+    if (!a?.select) return row;
+    const unknown = Object.keys(a.select).filter((k) => !(k in row) && !["id", "tenantId", "status", "isTest"].includes(k));
+    if (unknown.length) throw new Error(`Unknown field ${unknown.join(",")} for select statement on model Conversation`);
+    return Object.fromEntries(Object.keys(a.select).map((k) => [k, row[k]]));
+  }) as any);
   prismaMock.aIAgent.findFirst.mockResolvedValue({ interactiveMessages: { orderVerification: { enabled: verification } } });
 }
 
