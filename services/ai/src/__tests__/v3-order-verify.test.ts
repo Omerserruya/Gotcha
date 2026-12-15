@@ -185,10 +185,11 @@ describe("★ an order question with no order number, on a chat that proves no i
     await runV3Turn(say("הזמנתי לפני שבוע, איפה ההזמנה שלי?"), d);
     expect(sys(d)).toContain("Ask for both in one question");
   });
-  it("setting off: a pair turn reads no products (no search, no named or focus product)", async () => {
+  it("setting off: a pair turn (the number, no phone or email yet) reads no products", async () => {
     H.im = {};
-    const d = deps([respond({ reply: "מה מספר ההזמנה, ומה הטלפון או המייל שאיתם הוזמנה?" })], gate());
-    const r = await runV3Turn(say("הזמנתי לפני שבוע, איפה ההזמנה שלי?"), d);
+    const d = deps([respond({ reply: "מה הטלפון או המייל שאיתם בוצעה הזמנה 12345?" })], gate());
+    const r = await runV3Turn(say("מה הסטטוס של הזמנה 12345?"), d);
+    expect((r.trace as any).orderPair?.kind).toBe("ask_contact");
     expect((r.trace as any).cues.products).toBe(false);
     expect((r.trace as any).cues.why).toContain("products:order_turn");
     expect(sys(d)).not.toContain("Do not ask for an order number, a phone number or an email address");
