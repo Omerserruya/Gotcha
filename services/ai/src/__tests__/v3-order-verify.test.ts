@@ -177,11 +177,14 @@ describe("★ an order question with no order number, on a chat that proves no i
     expect(sys(d)).toContain("Ask only for the order number");
     expect(sys(d)).toContain("Never ask for a phone number or an email address");
   });
-  it("setting off: the model is told to ask for none of them and hand the order question to the team", async () => {
+  // Omer 2026-12-15 (item 2): with the setting off the bot no longer hands the order to the team; it asks for the
+  // order number and the phone or email it was placed with, in one question, and the engine checks the pair.
+  it("setting off: the model is told to ask for the order number and its phone or email, in one question", async () => {
     H.im = {};
-    const d = deps([respond({ reply: "הצוות יבדוק." })], gate());
+    const d = deps([respond({ reply: "מה מספר ההזמנה, ומה הטלפון או המייל שאיתם הוזמנה?" })], gate());
     await runV3Turn(say("הזמנתי לפני שבוע, איפה ההזמנה שלי?"), d);
-    expect(sys(d)).toContain("Do not ask for an order number, a phone number or an email address");
+    expect(sys(d)).toContain("Ask for both in one question");
+    expect(sys(d)).not.toContain("Do not ask for an order number, a phone number or an email address");
   });
   it("WhatsApp, a question that is not about an order, or no store: no such note", async () => {
     for (const [conv, text, stores] of [

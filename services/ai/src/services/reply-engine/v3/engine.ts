@@ -62,11 +62,14 @@ import { lateMatchOn } from "./late-match-flag";
 import { pictureToMatch, matchTurnPicture, waitForMatch, visualNote, visualMatchOn, matchClock, visualMatchWaitMs, visualVideoWaitMs, PHOTO_FOLLOW_UP_ROWS, LATE_PICTURE_NOTE, NOT_FOUND_PICTURE_NOTE, CHECKING_PICTURE_NOTE, CHECKED_NOTHING_NOTE, LOOK_CARDS_MAX, type VisualDeps } from "./visual-note";
 import { continueOnWhatsapp, continueAvailability, readWhatsappContinue, websiteChatConfig, type ContinueResult } from "../../whatsapp-continue.service";
 import { orderVerifyGate, type OrderGate, type OrderGateDeps } from "./order-verify-gate";
+import { orderPairGate, pairNote, pairFlow, openOrderNote, type PairGate, type PairGateDeps } from "./order-pair-gate";
+import { checkOrderPair, openOrderGrants } from "../../order-pair-check.service";
 import { IDENTITY_PROVING_CHANNELS, noIdentityReason } from "../../connectors/customer-access-guard";
 import { ORDER_VERIFY_LINES, readOrderVerification, startOrderVerification, confirmOrderCode, latestOrderChallengeFor, orderGranted } from "../../order-verification.service";
 
 /** The live order verification effects. */
 // Calls, not references: a test that mocks @chatcenter/shared without these exports still loads the engine.
+const livePairGateDeps: PairGateDeps = { check: (a) => checkOrderPair(a), granted: (...a) => orderGranted(...a), open: (...a) => openOrderGrants(...a) };
 const liveOrderGateDeps: OrderGateDeps = { latest: (...a) => latestOrderChallengeFor(...a), confirm: (...a) => confirmOrderCode(...a), start: (a) => startOrderVerification(a), granted: (...a) => orderGranted(...a) };
 import { STORE_CODE_FACT, voiceForPrompt } from "../prompt";
 import { verifyTurn, styleReasons, checkClaim, DONE_ACTION, statesUndeclared, linksNotInSources, withRealLinks, dropComposedLinks, type V3Claim, type V3Source } from "./verify";
@@ -182,6 +185,8 @@ export interface V3Deps {
   handoverMode?: (tenantId: string, channelAccountId: string | null) => Promise<string | null>;
   /** Order verification by code (order-verify-gate.ts); a seam for tests. Absent: the live one. */
   orderGate?: OrderGateDeps;
+  /** The order-number-and-phone-or-email check (verification off; order-pair-gate.ts); a seam for tests. */
+  pairGate?: PairGateDeps;
   continueOnWhatsapp?: (a: { tenantId: string; conversation: any; phone: string; consentText: string; locale: "he" | "en"; lane: string }) => Promise<ContinueResult>;
   /** Skill-run recording (skill-runs.ts); a seam for tests. Absent: the live one. */
   skillRuns?: SkillRunDeps;
@@ -1385,6 +1390,17 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     : orderGate.kind === "handoff" ? { action: "handoff", why: orderGate.why, lead: ORDER_VERIFY_LINES.capped }
     : edge0;
   const verifiedOrder = orderGate.kind === "verified" ? orderGate.scope : null;
+  // Verification off on a channel that proves nothing (2026-12-15, Omer): the order number and the phone or email used
+  // on it, checked in code before the model. Never a hand-over for it; the model is told the outcome (pairNote).
+  const pairGate: PairGate = edge.action !== "model" || lane !== "live" || orderGate.kind !== "none" ? { kind: "none", why: lane !== "live" ? "replay" : "edge" }
+    : await orderPairGate({
+      tenantId: input.tenantId, conversationId: input.conversationId, channel: conversation.channel,
+      enabled: readOrderVerification(config.interactiveMessages).enabled, storePlatform, incoming,
+      // The customer's earlier messages: the stored ones, without this one when it is already stored.
+      earlierInbound: inboundAll.at(-1) === incoming ? inboundAll.slice(0, -1) : inboundAll,
+      lastOut: lastOutRow, channelSenderId: conversation.customerExternalId ?? null,
+    }, d.pairGate ?? livePairGateDeps).catch((err: any) => ({ kind: "none" as const, why: `error: ${String(err?.message ?? err).slice(0, 80)}` }));
+  const pairOrder = pairGate.kind === "matched" ? pairGate.scope : null;
   const verifiedAgain = orderGate.kind === "verified" && !!orderGate.again;
   const skipModel = edge.action !== "model";
   // Discovery first (the employee's style.discoveryFirst; 2026-11-23): held, no product is fetched or offered.
@@ -2058,16 +2074,25 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // guessed (renderBusinessCoreBlock states it).
   // The code was right: the order it opens is the customer's now (the guard reads the grant); answer about it.
   if (verifiedOrder) messages.splice(messages.length - 1, 0, { role: "system", content: `## The customer just verified order ${verifiedOrder.split(":").slice(2).join(":")} with a code sent to the phone or email stored on it\nRead that order with the ${verifiedOrder.split(":")[1]} order tools and answer what they asked about it in their earlier messages. Do not say anything about the code or the verification: a fixed line already thanks them.` });
-  const coreBlock = !skipModel && (cues.orders || invoiceTurn || !!deliveryNote || !!verifiedOrder) ? renderBusinessCoreBlock(coreMap) : "";
+  const coreBlock = !skipModel && (cues.orders || invoiceTurn || !!deliveryNote || !!verifiedOrder || !!pairOrder) ? renderBusinessCoreBlock(coreMap) : "";
   if (coreBlock) messages.splice(messages.length - 1, 0, { role: "system", content: `${coreBlock}\nA fact of a part comes from its system above first, then from another connected system that serves that part; only then a person.` });
   // An order question on a chat that proves no identity (2026-12-15, support audit item 2, live dev web chat): the
   // model asked for "the order number, or the phone or email used" before any tool ran, so the guard's refusal never
   // reached it. The same words as the guard, told before the model writes.
-  const noIdentityNote = !skipModel && cues.orders && !!storePlatform && !verifiedOrder && !IDENTITY_PROVING_CHANNELS.has(String(conversation.channel ?? "").toUpperCase())
+  const pairText = !skipModel ? pairNote(pairGate) : null;
+  if (pairText) messages.splice(messages.length - 1, 0, { role: "system", content: pairText });
+  if (pairGate.kind !== "none" || (pairGate.why && !["verification_on", "channel_proves_identity", "no_store", "no_order_talk", "no_pair_part", "edge", "replay"].includes(pairGate.why))) (trace as any).orderPair = { kind: pairGate.kind, why: (pairGate as any).why ?? null };
+  // An order this chat opened earlier (a code or a pair), asked about again: read it, no new ask.
+  const proofless = !IDENTITY_PROVING_CHANNELS.has(String(conversation.channel ?? "").toUpperCase());
+  const openOrders = !skipModel && cues.orders && !!storePlatform && proofless && !verifiedOrder && pairGate.kind === "none" && lane === "live" && !readOrderVerification(config.interactiveMessages).enabled
+    ? await (d.pairGate ?? livePairGateDeps).open(input.tenantId, input.conversationId).catch(() => [] as string[]) : [];
+  const openNote = openOrderNote(openOrders);
+  if (openNote) { messages.splice(messages.length - 1, 0, { role: "system", content: openNote }); (trace as any).openOrders = openOrders.length; }
+  const noIdentityNote = !skipModel && cues.orders && !!storePlatform && !verifiedOrder && pairGate.kind === "none" && !openOrders.length && proofless
     ? noIdentityReason(readOrderVerification(config.interactiveMessages).enabled) : null;
   if (noIdentityNote) {
     messages.splice(messages.length - 1, 0, { role: "system", content: `## This chat cannot prove who the customer is\n${noIdentityNote.replace(/^no_customer_identity: /, "")}` });
-    (trace as any).noIdentity = readOrderVerification(config.interactiveMessages).enabled ? "order_number_only" : "team";
+    (trace as any).noIdentity = readOrderVerification(config.interactiveMessages).enabled ? "order_number_only" : "order_and_contact";
   }
   let out: { reply: string; claims: V3Claim[]; handoff: string | null; card?: CardUpdate; quickReplies?: unknown; sendVideo?: unknown; skill?: unknown; answered?: unknown; products?: unknown } | null = null;
   // The model's drafts as written, before any sentence was cut (newest-ask.ts: a cut never leaves a leftover as the answer).
@@ -2605,6 +2630,23 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // The model's hand-over in an owner hand-over rule's name (2026-12-03, b8ad replay, Smoovee: "owner rule 1: a device
   // with no measurements" for an order of a product by name): one check that the rule's situation is happening; when
   // it is not, ONE re-ask says so, and the answer goes when it checks out. Otherwise the hand-over stands.
+  // The order-and-contact flow never hands over unless the customer asks for a person (2026-12-15, Omer). A hand-over
+  // there: ONE re-ask that says so; the second answer goes when it does not hand over, else the hand-over stands.
+  const pairTurn = pairFlow(pairGate) || (!!noIdentityNote && !readOrderVerification(config.interactiveMessages).enabled);
+  if (out?.handoff && !skipModel && pairTurn && !asksForPerson(incoming) && !CALL_ME.test(incoming) && d.now() < deadline + 3000) {
+    const prec: any = { from: String(out.handoff).slice(0, 80) };
+    messages.push({ role: "assistant", content: "", tool_calls: [{ id: respondId ?? "respond_1", type: "function", function: { name: "respond", arguments: JSON.stringify(out) } }] });
+    messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: "Not sent: do not hand this over. The customer did not ask for a person. Follow the order note above: ask for what it says to ask for, or say what it says to say. Set no handoff." });
+    const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
+    const a2 = parseArgs(r2?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
+    const second = a2 && typeof a2.reply === "string" && a2.reply.trim() && !a2.handoff ? { reply: a2.reply, claims: Array.isArray(a2.claims) ? a2.claims : [], handoff: null, card: a2.card ?? out.card, quickReplies: a2.quick_replies, sendVideo: a2.send_video, answered: a2.answered } : null;
+    if (second && (!checkDraft || checkDraft(second).ok)) {
+      out = second;
+      handoffWhy = null;
+      prec.outcome = "reask_answered";
+    } else prec.outcome = second ? "reask_failed_check" : "no_reask";
+    (trace as any).pairHandover = prec;
+  }
   const citedRule = out?.handoff && !skipModel && router === "main" && ownerRuleCheckOn() ? citedHandoverRule(out.handoff, numberedRules(ownerRules)) : null;
   if (out && citedRule && !(d.now() < deadline + 3000)) (trace as any).ownerHandoverCheck = { rule: citedRule.id, applies: null, outcome: "skipped: time gate" };
   if (out && citedRule && d.now() < deadline + 3000) {
