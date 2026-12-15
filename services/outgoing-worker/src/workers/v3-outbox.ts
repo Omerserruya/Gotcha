@@ -1,4 +1,5 @@
 import { randomUUID } from "crypto";
+import { channelCardsOf, sendChannelCards } from "./channel-cards";
 import type { Job } from "bullmq";
 import { prisma, notificationsQueue, publishEvent, reportOperationalFailure, ERROR_CODES, aiOwnershipNow, AI_NOT_OWNER, type AiNotOwnedReason, type OutgoingMessageJob } from "@chatcenter/shared";
 import { processOutgoingMessage } from "./outgoing.worker";
@@ -80,6 +81,10 @@ export async function writeV3Cards(job: Job<OutgoingMessageJob>, cards: V3Card[]
       });
       await prisma.conversation.update({ where: { id: conversationId as string }, data: { lastMessageAt: row.createdAt } });
       await publishEvent({ event: "message:new", tenantId, data: { message: row, conversationId, channel } });
+      // Instagram and Messenger (2026-12-14, Backend-Team agreed): the row's carousel to the person, one try, never a
+      // throw; a refusal marks only this row FAILED. A retry never gets here twice: the cards left the reply row above.
+      const cc = channelCardsOf(card.metadata);
+      if (cc) await sendChannelCards(job.data as any, row.id, cc);
       n++;
     } catch (err: any) {
       console.error(`[v3-outbox] turn=${turnId} outbox=${messageId}: a product card was not written:`, err?.message);

@@ -58,8 +58,12 @@ const SITES: ReadonlyArray<readonly [action: string, kind: string, files: readon
   [
     'deleteConversation',
     'delete',
-    // Swipe-to-delete (2026-11-22) gates with refuses('delete') too.
-    ['features/inbox/QueueMenu.tsx', 'features/inbox/RowDelete.tsx'],
+    // Swipe-to-delete (2026-11-22) gates with refuses('delete') too, and so does /m's select bar (2026-12-09).
+    [
+      'features/inbox/QueueMenu.tsx',
+      'features/inbox/RowDelete.tsx',
+      'features/mobile/inbox/MobileSelectBar.tsx',
+    ],
   ],
   ['deleteEmployee', 'delete', ['features/employees/EmployeeDetail.tsx']],
   ['disconnectChannel', 'delete', ['features/channels/ChannelList.tsx']],
@@ -98,7 +102,11 @@ const CALLERS: Readonly<Record<string, readonly string[]>> = {
   inviteMember: ['features/people/InviteForm.tsx'],
   revokeSession: ['features/security/SessionList.tsx'],
   setMfaPolicy: ['features/security/MfaPolicy.tsx'],
-  deleteConversation: ['features/inbox/QueueMenu.tsx', 'features/inbox/RowDelete.tsx'],
+  deleteConversation: [
+    'features/inbox/QueueMenu.tsx',
+    'features/inbox/RowDelete.tsx',
+    'features/mobile/inbox/MobileSelectBar.tsx',
+  ],
   deleteEmployee: ['features/employees/DeleteEmployee.tsx'],
   disconnectChannel: ['features/channels/DisconnectChannel.tsx'],
   disconnectNumber: ['features/channels/PanelFoot.tsx'],

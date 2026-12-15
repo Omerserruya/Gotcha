@@ -138,3 +138,10 @@ describe('★ a WhatsApp account’s health codes (Backend a47c3aca, 2026-11-22)
     expect(NOT_RECEIVING_REASONS).not.toContain('whatsapp_number_unreadable');
   });
 });
+
+describe('★ CHANNEL_TAKEN_OVER (auth b79cb0352, 14.12)', () => {
+  it('by its code, or by the prefix on the stored sentence', () => {
+    expect(platformErrorReason(null, 'CHANNEL_TAKEN_OVER')).toBe('channel_taken_over');
+    expect(platformErrorReason('[CHANNEL_TAKEN_OVER] taken over')).toBe('channel_taken_over');
+  });
+});

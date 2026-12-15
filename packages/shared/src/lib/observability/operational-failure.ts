@@ -47,6 +47,11 @@ export interface OperationalFailure {
    * phone numbers. `assertSafeContext` fails loudly in development if you do.
    */
   context?: Record<string, unknown>;
+  /**
+   * Extra tags an alert can filter or group on (2026-12-14: the model and the feature of ai_model_unavailable). LOW
+   * cardinality only, never an id; they never replace error_code, domain, service or provider.
+   */
+  tags?: Record<string, string>;
 }
 
 /**
@@ -91,6 +96,7 @@ export function buildFailureTags(f: OperationalFailure): Record<string, string> 
     service: f.service,
   };
   if (f.provider) tags.provider = f.provider;
+  for (const [k, v] of Object.entries(f.tags ?? {})) if (!(k in tags) && v) tags[k] = String(v).slice(0, 64);
   return tags;
 }
 

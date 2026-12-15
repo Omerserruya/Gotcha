@@ -38,6 +38,7 @@ import type { VoiceProvider } from "../providers/voice-provider";
 import { NoActiveVoiceChannelError } from "../providers/resolve-provider";
 import { begin as beginDedupe } from "../webhooks/dedup";
 import { fireMissedTemplate } from "../lib/missed-template";
+import { cancelAppLegs, claimForApp, ringAppDevices, type LegStore } from "../lib/app-ring";
 import type { Redis } from "ioredis";
 
 const VoiceResponse = twilio.twiml.VoiceResponse;
@@ -70,6 +71,8 @@ interface ResolvedChannel {
   // <Dial> directly to defaultAgentPhone (no conference, no transcription).
   inboundMode: "IN_PLATFORM" | "FORWARD_TO_AGENT";
   defaultAgentPhone: string | null;
+  // The line's label, shown on the mobile app's ring.
+  lineName: string | null;
 }
 
 interface PhoneRow {
@@ -86,6 +89,7 @@ interface PhoneRow {
       id: string;
       tenantId: string;
       status: string;
+      friendlyName?: string | null;
       tenant: { voiceIncomingEnabled: boolean; voiceCopilotEnabled: boolean; defaultCountryCode: string };
     };
   };
@@ -126,6 +130,7 @@ async function resolveChannelByTo(toRaw: string): Promise<ResolvedChannel | null
     autoHangupSeconds: row.voiceChannel.autoHangupSeconds ?? null,
     inboundMode: row.voiceChannel.inboundMode,
     defaultAgentPhone: row.voiceChannel.defaultAgent?.phoneNumber ?? null,
+    lineName: parent.friendlyName ?? null,
   };
 }
 
@@ -536,6 +541,25 @@ export function createVoiceIncomingRouter(opts: VoiceIncomingRouterOpts): Router
         },
       });
 
+      // Ring the mobile app of the same people, next to the browsers.
+      const appRingBase = {
+        redis: redis as unknown as LegStore,
+        provider,
+        logger,
+        publicBaseUrl,
+        tenantId,
+        sessionId: session.id,
+        conversationId: conversation.id,
+        customerNumber,
+        lineName: resolved.lineName,
+      };
+      void ringAppDevices({
+        ...appRingBase,
+        scope: resolved.defaultAgentId
+          ? { kind: "users", userIds: [resolved.defaultAgentId] }
+          : { kind: "tenant" },
+      });
+
       // Schedule the fallback broadcast. If the default agent doesn't claim
       // within `ringTimeoutSeconds`, re-emit the ringing event with a
       // wider `routing.target` so the rest of the team can pick up.
@@ -589,6 +613,12 @@ export function createVoiceIncomingRouter(opts: VoiceIncomingRouterOpts): Router
               { sessionId: sessionIdForCb, fallbackTarget },
               "incoming.voice: ring-timeout fallback broadcast",
             );
+            await ringAppDevices({
+              ...appRingBase,
+              scope: resolved.fallbackDepartmentId
+                ? { kind: "department", departmentId: resolved.fallbackDepartmentId }
+                : { kind: "tenant" },
+            });
           })().catch((err) => {
             logger.warn({ err, sessionId: sessionIdForCb }, "incoming.voice: fallback publish failed");
           });
@@ -629,6 +659,7 @@ export function createVoiceIncomingRouter(opts: VoiceIncomingRouterOpts): Router
             } catch (err) {
               logger.warn({ err, callSid: sessionCallSid }, "ring-timeout: endCall failed");
             }
+            await cancelAppLegs({ redis: redis as unknown as LegStore, provider, logger, sessionId: sessionIdForTimeout });
             fireMissedTemplate(sessionIdForTimeout, logger);
             logger.info({ sessionId: sessionIdForTimeout }, "incoming.voice: ring-timeout → MISSED");
           })().catch((err) => {
@@ -780,6 +811,10 @@ export function createVoiceIncomingRouter(opts: VoiceIncomingRouterOpts): Router
       if (target === "MISSED") {
         fireMissedTemplate(session.id, logger);
       }
+      // The call is over for the customer: no phone may keep ringing.
+      if (target === "MISSED" || target === "ENDED" || target === "FAILED") {
+        void cancelAppLegs({ redis: redis as unknown as LegStore, provider, logger, sessionId: session.id });
+      }
       await dedupe.complete();
       res.status(200).end();
     } catch (err) {
@@ -864,6 +899,78 @@ export function createVoiceIncomingRouter(opts: VoiceIncomingRouterOpts): Router
     }
     // Always return an empty TwiML so Twilio hangs up the parent leg.
     res.type("text/xml").status(200).send(new VoiceResponse().toString());
+  });
+
+  // ─── POST /app-answer ──────────────────────────────────────────
+  // Twilio fetches this when a user answers the ring in the mobile app
+  // (the REST leg placed by ringAppDevices). The answer claims the call for
+  // that user, atomically like the browser's /answer; the winner joins the
+  // conference where the customer waits, anyone later is hung up.
+  router.post("/app-answer", async (req: Request, res: Response) => {
+    const body = (req.body || {}) as Record<string, string>;
+    const sessionId = String(req.query.sessionId || "").trim();
+    const userId = String(req.query.userId || "").trim();
+    const legCallSid = String(body.CallSid || "").trim();
+    const hangup = () => {
+      const r = new VoiceResponse();
+      r.hangup();
+      return r.toString();
+    };
+    if (!sessionId || !userId) {
+      res.status(400).type("text/xml").send(hangup());
+      return;
+    }
+    const session = await prisma.voiceCallSession.findUnique({
+      where: { id: sessionId },
+      select: { id: true, tenantId: true, channelId: true, callSid: true },
+    }).catch(() => null);
+    if (!session?.channelId || !session.callSid) {
+      res.status(404).type("text/xml").send(hangup());
+      return;
+    }
+
+    let provider: VoiceProvider;
+    try {
+      provider = await resolveProviderByChannelId(session.channelId);
+    } catch (err) {
+      if (!(err instanceof NoActiveVoiceChannelError)) {
+        logger.error({ err, sessionId }, "incoming.app-answer: provider resolve failed");
+      }
+      res.status(404).type("text/xml").send(hangup());
+      return;
+    }
+    const sig = req.header("X-Twilio-Signature") || "";
+    const host = req.header("X-Forwarded-Host") || req.header("Host") || req.hostname;
+    const candidateUrls = ["https", "http"].map((proto) => `${proto}://${host}${req.originalUrl}`);
+    if (!provider.validateInboundSignature({ signature: sig, candidateUrls, formParams: body })) {
+      logger.warn({ sessionId }, "incoming.app-answer: signature invalid");
+      res.status(403).end();
+      return;
+    }
+
+    const outcome = await claimForApp({
+      redis: redis as unknown as LegStore,
+      provider,
+      logger,
+      sessionId: session.id,
+      userId,
+      legCallSid,
+      to: String(body.To || ""),
+    });
+    if (!outcome.ok) {
+      logger.info({ sessionId, reason: outcome.reason }, "incoming.app-answer: not claimed, leg hung up");
+      res.type("text/xml").status(200).send(hangup());
+      return;
+    }
+
+    const resp = new VoiceResponse();
+    const dial = resp.dial({ answerOnBridge: true });
+    dial.conference(
+      { startConferenceOnEnter: true, endConferenceOnExit: true, beep: "false" },
+      `inbound-${session.callSid}`,
+    );
+    logger.info({ sessionId }, "incoming.app-answer: claimed in the app, joining the conference");
+    res.type("text/xml").status(200).send(resp.toString());
   });
 
   // ─── POST /recording ───────────────────────────────────────────

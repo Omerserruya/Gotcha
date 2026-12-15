@@ -529,3 +529,30 @@ describe('★★ AU4: a cart reminder - the first message names the channel, and
     expect(viaOf(node('a', 'send_message_text', { via: 'sms' }))).toBeNull();
   });
 });
+
+describe('★★ a row makes room for its tallest step, chips and all (dev 14.12)', () => {
+  const chain = (): Graph => ({
+    nodes: [
+      node('t', 'automation_trigger'),
+      node('j', 'ai_comment_judge'),
+      node('r', 'send_comment_reply'),
+    ],
+    edges: [
+      { id: 'e1', source: 't', target: 'j', sourceHandle: null },
+      { id: 'e2', source: 'j', target: 'r', sourceHandle: 'public_dm' },
+    ],
+  });
+
+  it('unmeasured, or no taller than a card: the rows are ROW_H apart, as before', () => {
+    expect(layout(chain()).at.get('r')!.y).toBe(2 * ROW_H);
+    expect(layout(chain(), { heightOf: () => 100 }).at.get('r')!.y).toBe(2 * ROW_H);
+  });
+
+  it('★★ a step drawn 200 tall (its card and three rows of "+") pushes the next row down by the excess', () => {
+    const { at, height } = layout(chain(), { heightOf: (id) => (id === 'j' ? 200 : undefined) });
+    expect(at.get('j')!.y).toBe(ROW_H);
+    // Its row: 200 plus the room a card has under it (ROW_H - 112).
+    expect(at.get('r')!.y).toBe(ROW_H + 200 + (ROW_H - 112));
+    expect(height).toBe(ROW_H + 200 + (ROW_H - 112) + ROW_H);
+  });
+});

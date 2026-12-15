@@ -13,6 +13,7 @@ import {
   toolCannotExecute,
   capabilityStateIsFresh,
   refreshCapabilityState,
+  customerMayRun,
 } from "./connectors/integration-framework";
 import { SHIPMENT_TRACKING_TOOL, shipmentTrackingVisible } from "./connectors/woo-shipment-tracking";
 
@@ -117,6 +118,9 @@ export async function buildAdapterToolSurface(tenantId: string, aiAgentId: strin
         // slug is the part after the dot.
         const toolSlug = def.name.includes(".") ? def.name.slice(def.name.indexOf(".") + 1) : def.name;
         if (!allowedAdapterTools.has(`${catalogSlug}:${toolSlug}`)) continue;
+        // This list is the customer conversation's: a tool the adapter keeps from customers is never offered here
+        // (integration-framework refuses it to a customer-scoped call anyway).
+        if (!customerMayRun(catalogSlug, toolSlug)) continue;
         // Capability gate: never offer a tool the shop cannot execute. When a
         // provider proved a scope missing ("requires merchant approval"), the
         // framework persists it on config.missingScopes - offering the tool

@@ -34,6 +34,7 @@ function deps(pendingAfterPush = 1, running: "none" | "cancelled" | "committed" 
       added.push({ name, data, opts });
     },
     newestInbound: async () => "newest",
+    unanswered: async () => ["newest"],
     now: () => 42,
     coalesceMs: () => 1000,
   };
@@ -69,11 +70,27 @@ describe("enqueueV3Turn", () => {
     expect(d.added[0].opts.delay).toBe(1000);
   });
 
-  it("no message id (a flow's AI step): the conversation's newest inbound is answered", async () => {
+  it("no message id (a flow's AI step): every inbound since the last reply is answered, under its own job id", async () => {
     const d = deps();
     await enqueueV3Turn({ ...base, messageId: null }, d);
     expect(d.pushed).toEqual([["C", "newest"]]);
-    expect(d.added[0].opts.jobId).toBe("v3-turn-newest");
+    expect(d.added[0].opts.jobId).toBe("v3-turn-newest-unnamed");
+  });
+
+  it("★ text and photo in the same second, the flow names neither: both are pending, and the photo's own job id stays free (2026-12-14)", async () => {
+    const d = { ...deps(2), newestInbound: async () => "photo", unanswered: async () => ["text", "photo"] };
+    await enqueueV3Turn({ ...base, messageId: null }, d);
+    expect(d.pushed).toEqual([["C", "text"], ["C", "photo"]]);
+    expect(d.added[0].opts.jobId).toBe("v3-turn-photo-unnamed");
+    // The photo's own dispatch, seconds later, gets its own job (not dropped as the running one's duplicate).
+    await enqueueV3Turn({ ...base, messageId: "photo" }, d);
+    expect(d.added[1].opts.jobId).toBe("v3-turn-photo");
+  });
+
+  it("the unanswered read fails: the newest inbound alone, as before", async () => {
+    const d = { ...deps(), unanswered: async () => { throw new Error("db"); } };
+    await enqueueV3Turn({ ...base, messageId: null }, d);
+    expect(d.pushed).toEqual([["C", "newest"]]);
   });
 
   it("no inbound at all: no turn, and the caller hears it was not taken", async () => {

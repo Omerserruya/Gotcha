@@ -828,7 +828,7 @@
     padding-inline: 7px;
     border-radius: 5px;
     background-color: var(--signal-ai);
-    font-family: var(--font-mono);
+    font-family: var(--font-eyebrow);
     font-size: 9px;
     font-weight: 500;
     letter-spacing: var(--letter-spacing-eyebrow);
@@ -1337,7 +1337,7 @@
     padding-block: var(--space-4);
     padding-inline: 7px;
     border-radius: 5px;
-    font-family: var(--font-mono);
+    font-family: var(--font-eyebrow);
     font-size: 9px;
     font-weight: 500;
     letter-spacing: var(--letter-spacing-eyebrow);

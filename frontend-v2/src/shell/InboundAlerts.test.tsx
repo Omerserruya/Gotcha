@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ApiError } from '@/api/client/api-error';
 import heCommon from '@/i18n/messages/he/common.json';
+import heCustomers from '@/i18n/messages/he/customers.json';
 import heInbox from '@/i18n/messages/he/inbox.json';
 import { DEVICE_ALERTS_KEY } from '@/lib/inbound-alerts/settings';
 import type { RealtimeEvent } from '@/realtime/events';
@@ -103,7 +104,7 @@ async function mount() {
     <NextIntlClientProvider
       locale="he"
       timeZone="Asia/Jerusalem"
-      messages={{ inbox: heInbox, common: heCommon }}
+      messages={{ inbox: heInbox, common: heCommon, customers: heCustomers }}
     >
       <InboundAlerts tenantId="t1" />
     </NextIntlClientProvider>,
@@ -217,6 +218,19 @@ describe('★ InboundAlerts, mounted', () => {
     await mount();
     await arrive(inbound({ body: '[unsupported message]', messageType: 'text' }));
     expect(made[0]!.options.body).toBe(heInbox.stream.quote.kind.undelivered);
+  });
+
+  it('★★ a nameless website visitor: "מבקר/ת באתר", never the session id (14.12)', async () => {
+    platform({
+      conversation: {
+        customerName: null,
+        customerExternalId: 'sess_02c83bc6f00d',
+        channel: 'WEBCHAT',
+      },
+    });
+    await mount();
+    await arrive(inbound({ body: 'שלום', messageType: 'text' }));
+    expect(made[0]!.title).toBe('מבקר/ת באתר');
   });
 
   it('no name and no handle: "someone" in the reader’s words, and the first line', async () => {

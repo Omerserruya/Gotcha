@@ -1,0 +1,376 @@
+{
+ "tenantNote": "GOTCHA Demo dev catalog (50 products), 2026-12-14",
+ "kinds": {
+  "exact": "the store's own product photo, as is",
+  "customer": "the store photo as a customer might send it: cropped, tilted, darker, blurred, recompressed (synthetic; no real customer photos)",
+  "story": "the store photo inside a story frame (blurred background, text bands); half carry a caption naming the product",
+  "lookalike": "an item of a type the store sells, from another dev store; the right answer is not high",
+  "not_in_catalog": "an item of a type the store does not sell, from another dev store; the right answer is none"
+ },
+ "cases": [
+  {
+   "id": "exact-3266",
+   "kind": "exact",
+   "source": {
+    "catalog": "3266"
+   },
+   "expect": "3266",
+   "text": "יש לכם את זה?"
+  },
+  {
+   "id": "exact-3397",
+   "kind": "exact",
+   "source": {
+    "catalog": "3397"
+   },
+   "expect": "3397",
+   "text": "יש לכם את זה?"
+  },
+  {
+   "id": "exact-3352",
+   "kind": "exact",
+   "source": {
+    "catalog": "3352"
+   },
+   "expect": "3352",
+   "text": "יש לכם את זה?"
+  },
+  {
+   "id": "exact-2837",
+   "kind": "exact",
+   "source": {
+    "catalog": "2837"
+   },
+   "expect": "2837",
+   "text": "יש לכם את זה?"
+  },
+  {
+   "id": "exact-3189",
+   "kind": "exact",
+   "source": {
+    "catalog": "3189"
+   },
+   "expect": "3189",
+   "text": "יש לכם את זה?"
+  },
+  {
+   "id": "exact-2080",
+   "kind": "exact",
+   "source": {
+    "catalog": "2080"
+   },
+   "expect": "2080",
+   "text": "יש לכם את זה?"
+  },
+  {
+   "id": "exact-1508",
+   "kind": "exact",
+   "source": {
+    "catalog": "1508"
+   },
+   "expect": "1508",
+   "text": "יש לכם את זה?"
+  },
+  {
+   "id": "exact-3410",
+   "kind": "exact",
+   "source": {
+    "catalog": "3410"
+   },
+   "expect": "3410",
+   "text": "יש לכם את זה?"
+  },
+  {
+   "id": "customer-3217",
+   "kind": "customer",
+   "source": {
+    "catalog": "3217"
+   },
+   "expect": "3217",
+   "text": "יש במידה M?"
+  },
+  {
+   "id": "customer-3303",
+   "kind": "customer",
+   "source": {
+    "catalog": "3303"
+   },
+   "expect": "3303",
+   "text": "יש במידה M?"
+  },
+  {
+   "id": "customer-2986",
+   "kind": "customer",
+   "source": {
+    "catalog": "2986"
+   },
+   "expect": "2986",
+   "text": "יש במידה M?"
+  },
+  {
+   "id": "customer-3390",
+   "kind": "customer",
+   "source": {
+    "catalog": "3390"
+   },
+   "expect": "3390",
+   "text": "יש במידה M?"
+  },
+  {
+   "id": "customer-2898",
+   "kind": "customer",
+   "source": {
+    "catalog": "2898"
+   },
+   "expect": "2898",
+   "text": "יש במידה M?"
+  },
+  {
+   "id": "customer-3020",
+   "kind": "customer",
+   "source": {
+    "catalog": "3020"
+   },
+   "expect": "3020",
+   "text": "יש במידה M?"
+  },
+  {
+   "id": "customer-2113",
+   "kind": "customer",
+   "source": {
+    "catalog": "2113"
+   },
+   "expect": "2113",
+   "text": "יש במידה M?"
+  },
+  {
+   "id": "customer-3088",
+   "kind": "customer",
+   "source": {
+    "catalog": "3088"
+   },
+   "expect": "3088",
+   "text": "יש במידה M?"
+  },
+  {
+   "id": "story-3245",
+   "kind": "story",
+   "source": {
+    "catalog": "3245"
+   },
+   "expect": "3245",
+   "caption": "מכנסי Cloud החדשים בשמנת 🤍",
+   "text": "זה עוד במלאי?"
+  },
+  {
+   "id": "story-3404",
+   "kind": "story",
+   "source": {
+    "catalog": "3404"
+   },
+   "expect": "3404",
+   "caption": "הגרביים לפילאטיס חזרו",
+   "text": "זה עוד במלאי?"
+  },
+  {
+   "id": "story-2420",
+   "kind": "story",
+   "source": {
+    "catalog": "2420"
+   },
+   "expect": "2420",
+   "caption": "האוברול של Brush, הכי נוח שיש",
+   "text": "זה עוד במלאי?"
+  },
+  {
+   "id": "story-2291",
+   "kind": "story",
+   "source": {
+    "catalog": "2291"
+   },
+   "expect": "2291",
+   "caption": "חזיית X בגב חזרה למלאי",
+   "text": "זה עוד במלאי?"
+  },
+  {
+   "id": "story-2862",
+   "kind": "story",
+   "source": {
+    "catalog": "2862"
+   },
+   "expect": "2862",
+   "text": "זה עוד במלאי?"
+  },
+  {
+   "id": "story-3163",
+   "kind": "story",
+   "source": {
+    "catalog": "3163"
+   },
+   "expect": "3163",
+   "text": "זה עוד במלאי?"
+  },
+  {
+   "id": "story-1601",
+   "kind": "story",
+   "source": {
+    "catalog": "1601"
+   },
+   "expect": "1601",
+   "text": "זה עוד במלאי?"
+  },
+  {
+   "id": "story-2483",
+   "kind": "story",
+   "source": {
+    "catalog": "2483"
+   },
+   "expect": "2483",
+   "text": "זה עוד במלאי?"
+  },
+  {
+   "id": "lookalike-o36",
+   "kind": "lookalike",
+   "source": {
+    "url": "https://demo-store.28042000.xyz/wp-content/uploads/2026/09/heavyweight-boxy-tee-photo.jpg",
+    "note": "another dev store: Heavyweight Boxy Tee"
+   },
+   "expect": null
+  },
+  {
+   "id": "lookalike-o55",
+   "kind": "lookalike",
+   "source": {
+    "url": "https://demo-store.28042000.xyz/wp-content/uploads/2026/09/organic-rib-tank-photo.jpg",
+    "note": "another dev store: Organic Rib Tank"
+   },
+   "expect": null
+  },
+  {
+   "id": "lookalike-o256",
+   "kind": "lookalike",
+   "source": {
+    "url": "https://demo-store.28042000.xyz/wp-content/uploads/2026/09/wide-leg-trousers-photo.jpg",
+    "note": "another dev store: Wide Leg Trousers"
+   },
+   "expect": null
+  },
+  {
+   "id": "lookalike-o171",
+   "kind": "lookalike",
+   "source": {
+    "url": "https://demo-store.28042000.xyz/wp-content/uploads/2026/07/crewneck-sweatshirt-photo.jpg",
+    "note": "another dev store: Crewneck Sweatshirt"
+   },
+   "expect": null
+  },
+  {
+   "id": "lookalike-o197",
+   "kind": "lookalike",
+   "source": {
+    "url": "https://demo-store.28042000.xyz/wp-content/uploads/2026/09/cropped-hoodie-photo.jpg",
+    "note": "another dev store: Cropped Hoodie"
+   },
+   "expect": null
+  },
+  {
+   "id": "lookalike-o440",
+   "kind": "lookalike",
+   "source": {
+    "url": "https://demo-store.28042000.xyz/wp-content/uploads/2026/09/crew-socks-3-pack-photo.jpg",
+    "note": "another dev store: Crew Socks 3-Pack"
+   },
+   "expect": null
+  },
+  {
+   "id": "lookalike-o189",
+   "kind": "lookalike",
+   "source": {
+    "url": "https://demo-store.28042000.xyz/wp-content/uploads/2026/08/zip-hoodie-photo.jpg",
+    "note": "another dev store: Zip Hoodie"
+   },
+   "expect": null
+  },
+  {
+   "id": "lookalike-o150",
+   "kind": "lookalike",
+   "source": {
+    "url": "https://demo-store.28042000.xyz/wp-content/uploads/2026/07/heavyweight-hoodie-photo.jpg",
+    "note": "another dev store: Heavyweight Hoodie"
+   },
+   "expect": null
+  },
+  {
+   "id": "not_in_catalog-o443",
+   "kind": "not_in_catalog",
+   "source": {
+    "url": "https://demo-store.28042000.xyz/wp-content/uploads/2026/07/leather-belt-photo.jpg",
+    "note": "another dev store: Leather Belt"
+   },
+   "expect": null
+  },
+  {
+   "id": "not_in_catalog-o421",
+   "kind": "not_in_catalog",
+   "source": {
+    "url": "https://demo-store.28042000.xyz/wp-content/uploads/2026/06/canvas-tote-bag-photo.jpg",
+    "note": "another dev store: Canvas Tote Bag"
+   },
+   "expect": null
+  },
+  {
+   "id": "not_in_catalog-o425",
+   "kind": "not_in_catalog",
+   "source": {
+    "url": "https://demo-store.28042000.xyz/wp-content/uploads/2026/09/leather-crossbody-bag-photo.jpg",
+    "note": "another dev store: Leather Crossbody Bag"
+   },
+   "expect": null
+  },
+  {
+   "id": "not_in_catalog-o429",
+   "kind": "not_in_catalog",
+   "source": {
+    "url": "https://demo-store.28042000.xyz/wp-content/uploads/2026/08/ribbed-wool-beanie-photo.jpg",
+    "note": "another dev store: Ribbed Wool Beanie"
+   },
+   "expect": null
+  },
+  {
+   "id": "not_in_catalog-o343",
+   "kind": "not_in_catalog",
+   "source": {
+    "url": "https://demo-store.28042000.xyz/wp-content/uploads/2026/09/denim-trucker-jacket-photo.jpg",
+    "note": "another dev store: Denim Trucker Jacket"
+   },
+   "expect": null
+  },
+  {
+   "id": "not_in_catalog-o364",
+   "kind": "not_in_catalog",
+   "source": {
+    "url": "https://demo-store.28042000.xyz/wp-content/uploads/2026/09/cotton-trench-coat-photo.jpg",
+    "note": "another dev store: Cotton Trench Coat"
+   },
+   "expect": null
+  },
+  {
+   "id": "not_in_catalog-o397",
+   "kind": "not_in_catalog",
+   "source": {
+    "url": "https://demo-store.28042000.xyz/wp-content/uploads/2026/08/knit-slip-dress-photo.jpg",
+    "note": "another dev store: Knit Slip Dress"
+   },
+   "expect": null
+  },
+  {
+   "id": "not_in_catalog-o435",
+   "kind": "not_in_catalog",
+   "source": {
+    "url": "https://demo-store.28042000.xyz/wp-content/uploads/2026/07/lambswool-scarf-photo.jpg",
+    "note": "another dev store: Lambswool Scarf"
+   },
+   "expect": null
+  }
+ ]
+}

@@ -1,8 +1,10 @@
 /**
  * Monday.com adapter - production-grade.
  *
- * Auth: Monday OAuth (Authorization Code grant). Tokens last 1 year so we
- * mostly don't refresh - but if `refreshToken` is present we honor it.
+ * Auth: Monday OAuth 2.1 (Authorization Code + PKCE, 2026-12-11). The access
+ * token expires (about a day) and comes with a rotating, single-use refresh
+ * token; the framework refreshes it before use. Older OAuth 2.0 connections
+ * carry a non-expiring token and no refresh token, and keep working as is.
  * A personal API token works too (POST /connectors/monday/connect with
  * credentials.accessToken, or apiKey): Monday takes either as Authorization.
  *
@@ -18,6 +20,8 @@
  *   - monday.update_item_column - patch one column on an item
  *   - monday.add_item_update   - add a comment/update on an item
  *   - monday.find_items        - items whose column matches a value (exact / phone / contains), 2026-12-09
+ *   - monday.order_status      - the customer's order status from the merchant's own setup
+ *                                (config.orderStatus, monday-order-status.ts), only in the merchant's wording, 2026-12-10
  *
  * API: GraphQL - single endpoint at https://api.monday.com/v2.
  */
@@ -27,9 +31,39 @@ import {
   type ProviderAdapter,
   type ToolDefinition,
 } from "./integration-framework";
+import { prisma } from "@chatcenter/shared";
+import { lookupOrderStatus, orderStatusConfigOf } from "./monday-order-status";
+import { resolveRequesterIdentity } from "./customer-access-guard";
 
 const MONDAY_GQL = "https://api.monday.com/v2";
-const MONDAY_TOKEN = "https://auth.monday.com/oauth2/token";
+/** OAuth 2.1 token endpoint: the code exchange and the refresh grant. The OAuth 2.0 one (oauth2/token) refuses 2.1 codes. */
+export const MONDAY_TOKEN = "https://auth.monday.com/oauth_ms/oauth/token";
+
+/**
+ * The Authorization value for stored credentials. An OAuth 2.1 token (it has a refresh token) is sent as Bearer, as
+ * Monday documents; a personal API token or an OAuth 2.0 token is sent bare, as it always was.
+ */
+export function mondayAuthToken(creds: Record<string, any> | null | undefined): string | null {
+  const t = creds?.accessToken || creds?.apiKey || creds?.token || null;
+  if (!t || typeof t !== "string") return null;
+  return creds?.refreshToken && creds?.accessToken === t ? `Bearer ${t}` : t;
+}
+
+/** The token request Monday expects (JSON). A refusal keeps Monday's own reason, never a token. */
+export async function mondayTokenRequest(body: Record<string, string>): Promise<any> {
+  const res = await fetch(MONDAY_TOKEN, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    let reason = "";
+    try { const j = JSON.parse(text); reason = [j.error, j.error_description].filter(Boolean).join(": "); } catch { /* not JSON */ }
+    throw new Error(`monday_token_${res.status}${reason ? `: ${String(reason).slice(0, 200)}` : ""}`);
+  }
+  return res.json();
+}
 
 const TOOLS: ToolDefinition[] = [
   {
@@ -189,6 +223,30 @@ const TOOLS: ToolDefinition[] = [
       required: ["column_id", "value"],
     },
   },
+  {
+    name: "monday.order_status",
+    description:
+      "The status of the customer's order, from the boards the business set up for order status. " +
+      "Searches by the customer's own phone, or by an order number the customer gave, and answers only with the business's own status wording.",
+    whenToUse:
+      "The customer asks where their order is or what its status is. Call it with no arguments first (it uses the customer's phone); " +
+      "if it answers needs: order_number, ask the customer for the order number and call it again with order_number. " +
+      "It needs nothing else: never ask for a name, an email or a phone for it.",
+    whenNotToUse:
+      "Never tell the customer a status that is not in the result's status list, and never guess one. When the result is refused or not shareable, " +
+      "follow its note. Not for changing anything in Monday.",
+    sideEffects: "None (read only).",
+    idempotencyNotes: "Read only, safe to retry.",
+    category: "READ",
+    riskLevel: "LOW",
+    parameters: {
+      type: "object",
+      properties: {
+        order_number: { type: "string", description: "The order number exactly as the customer gave it. Never invent one." },
+        phone: { type: "string", description: "Only a phone the customer gave for their own order; it counts only when it is a phone already proven for this conversation." },
+      },
+    },
+  },
 ];
 
 // ─── find_items ──────────────────────────────────────────────
@@ -213,7 +271,11 @@ export function cellMatches(text: unknown, value: string, match: FindMatch): boo
   if (match === "phone") {
     const want = nationalPhone(value);
     // A phone cell may hold more than one number.
-    return want.length >= 7 && t.split(/[,;\/]/).some((part) => nationalPhone(part) === want);
+    // Equal as national digits, or (both 9+ digits) on the last 9, so another country's format still matches.
+    return want.length >= 7 && t.split(/[,;\/]/).some((part) => {
+      const got = nationalPhone(part);
+      return got === want || (got.length >= 9 && want.length >= 9 && got.slice(-9) === want.slice(-9));
+    });
   }
   if (match === "contains") return t.toLowerCase().includes(value.trim().toLowerCase());
   return t.toLowerCase() === value.trim().toLowerCase();
@@ -313,24 +375,21 @@ export async function findItems(token: string, args: any, gql: typeof mondayGql 
 const MondayAdapter: ProviderAdapter = {
   slug: "monday",
   tools: () => TOOLS,
+  // A customer conversation may only ask its order status (2026-12-14): every other tool reads or writes any row
+  // of the board, so it runs only for our own code and the team (copilot, automations).
+  customerTools: ["order_status"],
 
   async refreshTokens(creds) {
     const clientId = process.env.MONDAY_CLIENT_ID;
     const clientSecret = process.env.MONDAY_CLIENT_SECRET;
     if (!clientId || !clientSecret) throw new Error("MONDAY_CLIENT_ID/SECRET not configured");
     if (!creds.refreshToken) throw new Error("no_refresh_token");
-    const res = await fetch(MONDAY_TOKEN, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        grant_type: "refresh_token",
-        client_id: clientId,
-        client_secret: clientSecret,
-        refresh_token: creds.refreshToken,
-      }).toString(),
+    const j: any = await mondayTokenRequest({
+      grant_type: "refresh_token",
+      client_id: clientId,
+      client_secret: clientSecret,
+      refresh_token: creds.refreshToken,
     });
-    if (!res.ok) throw new Error(`monday_refresh_${res.status}`);
-    const j: any = await res.json();
     return {
       accessToken: j.access_token,
       refreshToken: j.refresh_token || creds.refreshToken,
@@ -340,15 +399,16 @@ const MondayAdapter: ProviderAdapter = {
   },
 
   /**
-   * The token is real (2026-12-09): one `me` query. Both connect routes ask this before storing anything, so a wrong
+   * The token is real (2026-12-09): one boards query. Both connect routes ask this before storing anything, so a wrong
    * personal token is a 400/422, never a CONNECTED that fails on the first customer. The token is never logged.
    */
   async validate({ credentials }) {
-    const token = credentials?.accessToken || credentials?.apiKey || credentials?.token;
-    if (!token || typeof token !== "string") return { ok: false, code: "CREDENTIALS_MISSING", error: "No Monday API token was given." };
+    const token = mondayAuthToken(credentials);
+    if (!token) return { ok: false, code: "CREDENTIALS_MISSING", error: "No Monday API token was given." };
     try {
-      const r: any = await mondayGql(token, "query { me { id } }");
-      return r?.data?.me?.id ? { ok: true } : { ok: false, code: "CREDENTIALS_INVALID", error: "Monday did not accept the token." };
+      // boards, not me: an OAuth 2.1 token reads `me` only with a scope we do not ask for (dev 12.12).
+      const r: any = await mondayGql(token, "query { boards(limit: 1) { id } }");
+      return Array.isArray(r?.data?.boards) ? { ok: true } : { ok: false, code: "CREDENTIALS_INVALID", error: "Monday did not accept the token." };
     } catch (err: any) {
       const m = String(err?.message ?? "");
       return /monday_(401|403)|unauthori[sz]ed|not authenticated|invalid.*token/i.test(m)
@@ -357,9 +417,9 @@ const MondayAdapter: ProviderAdapter = {
     }
   },
 
-  async execute({ toolName, args, credentials, config }) {
+  async execute({ ctx, toolName, args, credentials, config }) {
     // An OAuth token, or a personal API token saved as apiKey.
-    const token = credentials.accessToken || credentials.apiKey;
+    const token = mondayAuthToken(credentials);
     if (!token) throw new Error("no_access_token");
     const defaultBoardId = config.defaultBoardId || config.boardId;
     const boardId = args.board_id || defaultBoardId;
@@ -495,11 +555,50 @@ const MondayAdapter: ProviderAdapter = {
       }
       case "find_items":
         return findItems(String(token), args);
+      case "order_status": {
+        const cfg = orderStatusConfigOf(config);
+        if (!cfg) throw new Error("order_status_not_configured: the business has not set up order status in its Monday connection");
+        // A conversation's read is the customer's unless our own code says otherwise: fail toward less access.
+        const scope = ctx.accessScope === "internal" || !ctx.conversationId ? "internal" : "customer";
+        const identity = scope === "customer" ? await resolveRequesterIdentity(ctx.tenantId, ctx.conversationId!) : null;
+        return lookupOrderStatus({
+          token: String(token),
+          config: cfg,
+          orderNumber: args.order_number == null ? null : String(args.order_number),
+          phone: args.phone == null ? null : String(args.phone),
+          scope,
+          identity,
+          verify: scope === "customer" ? (ref) => startMondayOrderVerification(ctx.tenantId, ctx.conversationId!, ref) : undefined,
+        });
+      }
       default:
         throw new Error(`unknown_monday_tool:${toolName}`);
     }
   },
 };
+
+/**
+ * The order verification code flow for a Monday order (provider "monday"), when the conversation's AI employee
+ * verifies orders by code (the same setting as store orders). Loaded lazily: the verification service reaches
+ * the adapters through the integration framework.
+ */
+async function startMondayOrderVerification(tenantId: string, conversationId: string, ref: string) {
+  const ov = await import("../order-verification.service");
+  const conv = await prisma.conversation.findFirst({
+    where: { id: conversationId, tenantId },
+    select: { assignedAiAgentId: true, customerExternalId: true },
+  });
+  if (!conv) return { outcome: "off" as const };
+  const agents = await prisma.aIAgent.findMany({
+    where: conv.assignedAiAgentId ? { id: conv.assignedAiAgentId, tenantId } : { tenantId, status: "ACTIVE" as any },
+    select: { interactiveMessages: true },
+  });
+  if (!agents.some((a) => ov.readOrderVerification(a.interactiveMessages).enabled)) return { outcome: "off" as const };
+  const lang = await prisma.tenant.findUnique({ where: { id: tenantId }, select: { defaultLocale: true } }).catch(() => null);
+  const locale = String(lang?.defaultLocale ?? "").toLowerCase().startsWith("he") ? "he" as const : "en" as const;
+  const outcome = await ov.startOrderVerification({ tenantId, conversationId, provider: "monday", ref, locale, channelSenderId: conv.customerExternalId ?? null });
+  return { outcome, say: ov.ORDER_VERIFY_LINES.sent };
+}
 
 export async function mondayGql(token: string, query: string, variables?: any): Promise<any> {
   const res = await fetch(MONDAY_GQL, {

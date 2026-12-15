@@ -98,3 +98,17 @@ describe('★★ the response keeps `copilotMode`, which sits BESIDE `data`', ()
     expect(suggestionsResponseSchema.parse({}).data).toEqual([]);
   });
 });
+
+describe('★★ Backend’s three tactics are names, not words (dev walk 2, 14.12)', () => {
+  it('best, softer and direct (any case) leave no text; the model’s own line stays', () => {
+    for (const kind of ['best', 'softer', 'Direct ']) {
+      expect(suggestionSchema.parse({ id: 's', text: 'Hi', approach: kind }).approach).toBeNull();
+      expect(suggestionSchema.parse({ id: 's', text: 'Hi', approach: kind }).approachKind).toBe(
+        kind.trim().toLowerCase(),
+      );
+    }
+    expect(suggestionSchema.parse({ id: 's', text: 'Hi', approach: 'הסלמה' }).approach).toBe(
+      'הסלמה',
+    );
+  });
+});

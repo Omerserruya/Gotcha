@@ -165,6 +165,9 @@ model Tenant {
   toolExecutionRequests   ToolExecutionRequest[]
   communicationChannels   CommunicationChannel[]
   agentPresences          AgentPresence[]
+  voiceAppDevices         VoiceAppDevice[]
+  instagramContent        InstagramContent[]
+  instagramContentMatches InstagramContentMatch[]
   userNotificationPrefs   UserNotificationPreference[]
   pushDevices             PushDevice[]
   insightDismissals       InsightDismissal[]
@@ -363,6 +366,7 @@ model ChannelAccount {
   templates                MessageTemplate[]
   shopifyChatInstallations ShopifyChatInstallation[]
   whatsappNumber           WhatsAppNumber?
+  instagramContent         InstagramContent[]
 
   @@unique([channel, externalId])
   @@index([tenantId])
@@ -952,6 +956,7 @@ model User {
   // (separate from the inbound default agent so outbound can route to a
   // different person - e.g. sales rep for outbound, support rep for inbound).
   agentFirstVoiceChannels VoiceChannel[]       @relation("VoiceChannelAgentFirstAgent")
+  voiceAppDevices         VoiceAppDevice[]
   roleAssignments         UserRoleAssignment[]
   featureGrants           UserFeatureGrant[]
   approvalRecipients      ApprovalRecipient[]
@@ -1417,6 +1422,10 @@ model BusinessSkill {
   // [{ id, kind: find|check|change|document|message|approval|handover,
   //    title, guidance, tools: string[], approvalOverAmount?, elseNote? }]
   steps        Json      @default("[]")
+  // The skill as a flow of intents (2026-12-10, phase 1): { nodes, edges, sinceVersion }, see
+  // services/ai/src/services/skill-graph.ts. Null = a linear skill (steps). Once set, steps stay as the
+  // linear version a run opened before the graph finishes on.
+  graph        Json?
   rules        Json      @default("[]") // [{ type: never|handover, text }]
   requiredInfo Json      @default("[]") @map("required_info") // [{ key, label, priority }]
   // draft | active | archived (never deleted: runs keep their history)
@@ -6277,6 +6286,11 @@ model VoiceChannel {
   accountSid             String? @map("account_sid") // Twilio-specific
   twimlAppSid            String? @map("twiml_app_sid") // Twilio-specific
   apiKeySid              String? @map("api_key_sid") // Twilio-specific
+  // Twilio Push Credential sids for ringing the mobile app (iOS VoIP APNs /
+  // Android FCM). Sids only; the keys themselves live in Twilio. Null = the
+  // app on that platform gets no incoming calls on this line.
+  iosPushCredentialSid     String? @map("ios_push_credential_sid")
+  androidPushCredentialSid String? @map("android_push_credential_sid")
 
   // Per-channel Live Call Copilot configuration. Shape:
   //   {
@@ -6376,6 +6390,27 @@ model VoiceChannelPhoneNumber {
   @@index([voiceChannelId])
   @@index([isActive])
   @@map("voice_channel_phone_numbers")
+}
+
+// A signed-in mobile app install that can ring for incoming calls. The app
+// registers its push binding with Twilio itself (identity mobile_<userId>);
+// this row only tells the platform whom it may dial. One row per install,
+// per workspace; logout deletes it.
+model VoiceAppDevice {
+  id               String   @id @default(cuid())
+  tenantId         String   @map("tenant_id")
+  userId           String   @map("user_id")
+  platform         String // "ios" | "android"
+  deviceId         String   @map("device_id")
+  createdAt        DateTime @default(now()) @map("created_at")
+  lastRegisteredAt DateTime @default(now()) @map("last_registered_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, userId, deviceId])
+  @@index([tenantId, userId])
+  @@map("voice_app_devices")
 }
 
 // Per-agent presence. MVP: tenant-wide broadcast. Schema admits future
@@ -8609,7 +8644,18 @@ model ProductIndex {
   currency      String?
   imageUrl      String?   @map("image_url")
   permalink     String?
+  /// The gallery after the main image (at most 4 https links): other sides of the item, for describing it.
+  imageUrls     Json?     @map("image_urls")
   variants      Json?
+  /// What the product's main photo shows (2026-12-14, Instagram plan P2), described once by the vision model in
+  /// services/ai: { type, colours[], cut, material, details[], textOnItem }. Re-described only when the image changes.
+  visualDesc      Json?     @map("visual_desc")
+  /// The same fields as plain words (Hebrew and English), for matching a customer's photo to candidates.
+  visualText      String?   @map("visual_text")
+  /// Which image was described (its URL and size), so an unchanged image is never described again.
+  visualImageHash String?   @map("visual_image_hash")
+  visualModel     String?   @map("visual_model")
+  visualAt        DateTime? @map("visual_at")
   copyHash      String?   @map("copy_hash")
   /// The last time a sync or a webhook confirmed this row.
   refreshedAt   DateTime? @map("refreshed_at")
@@ -8666,4 +8712,94 @@ model CannedReply {
   @@unique([tenantId, titleKey])
   @@index([tenantId])
   @@map("canned_replies")
+}
+
+/// The brand's own Instagram stories, posts and reels (2026-12-14, Instagram plan B1.5), read by a periodic job in
+/// services/ai: what a DM's "this one?" refers to, and what products the business confirms for each (P2). Only our
+/// own uploads links are kept, plus the permalink; never Meta's CDN link (it expires). One row per media per tenant.
+model InstagramContent {
+  id               String    @id @default(cuid())
+  tenantId         String    @map("tenant_id")
+  channelAccountId String    @map("channel_account_id")
+  mediaId          String    @map("media_id")
+  /// "story" | "post" | "reel"
+  kind             String
+  /// "image" | "video" | "carousel"
+  mediaType        String    @map("media_type")
+  /// Our uploads link; null when the download failed (downloadError says why).
+  mediaUrl         String?   @map("media_url")
+  thumbnailUrl     String?   @map("thumbnail_url")
+  downloadError    String?   @map("download_error")
+  permalink        String?
+  caption          String?
+  publishedAt      DateTime? @map("published_at")
+  /// A story's end of life (published + 24 h); null for posts and reels.
+  expiresAt        DateTime? @map("expires_at")
+  fetchedAt        DateTime  @default(now()) @map("fetched_at")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+
+  tenant         Tenant                  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  channelAccount ChannelAccount          @relation(fields: [channelAccountId], references: [id], onDelete: Cascade)
+  matches        InstagramContentMatch[]
+
+  @@unique([tenantId, mediaId])
+  @@index([tenantId, kind, publishedAt])
+  @@index([channelAccountId])
+  @@map("instagram_content")
+}
+
+/// A store product matched to one InstagramContent (P2): proposed by the vision match, confirmed or rejected by the
+/// business. A tenant can have several store connections, so a product is (source, ref).
+model InstagramContentMatch {
+  id               String    @id @default(cuid())
+  tenantId         String    @map("tenant_id")
+  contentId        String    @map("content_id")
+  /// "shopify" | "woocommerce" | ...
+  productSource    String    @map("product_source")
+  productRef       String    @map("product_ref")
+  title            String?
+  imageUrl         String?   @map("image_url")
+  /// "high" | "medium"
+  confidence       String
+  /// "proposed" | "confirmed" | "rejected"
+  status           String    @default("proposed")
+  decidedByUserId  String?   @map("decided_by_user_id")
+  decidedAt        DateTime? @map("decided_at")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+
+  tenant  Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  content InstagramContent @relation(fields: [contentId], references: [id], onDelete: Cascade)
+
+  @@unique([contentId, productSource, productRef])
+  @@index([tenantId, status])
+  @@map("instagram_content_matches")
+}
+
+/// Bought together (2026-12-14, Instagram plan item 1): which products this store's customers buy in the same order.
+/// Aggregates only, recounted daily by services/ai bought-together.service from the last 60 days of paid orders: no
+/// order ids, customers, amounts or single order dates. A tenant's store rows are replaced together. No foreign key, as
+/// product_index: storeKey is the store URL (WooCommerce) or "shopify:<shop domain>".
+model ProductPair {
+  id           String   @id @default(cuid())
+  tenantId     String   @map("tenant_id")
+  storeKey     String   @map("store_key")
+  productId    String   @map("product_id")
+  partnerId    String   @map("partner_id")
+  /// Orders with both products.
+  together     Int
+  /// Orders with productId.
+  anchorOrders Int      @map("anchor_orders")
+  /// together / anchorOrders.
+  confidence   Float
+  /// confidence / (the partner's share of all orders).
+  lift         Float
+  /// Orders read in this count.
+  ordersSeen   Int      @map("orders_seen")
+  computedAt   DateTime @map("computed_at")
+
+  @@unique([tenantId, storeKey, productId, partnerId])
+  @@index([tenantId, storeKey, productId])
+  @@map("product_pairs")
 }

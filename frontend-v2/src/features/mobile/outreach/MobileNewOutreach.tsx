@@ -18,7 +18,12 @@ import { usePermissions } from '@/permissions/permissions-context';
 import ui from '../mobile-ui.module.css';
 import styles from './mobile-new-outreach.module.css';
 import { callOutcomeKey, phoneOutcome, pickQuery, type CallOutcome } from './mobile-outreach';
-import { findPeople, newestConversationOf, type PickPerson } from './new-outreach-actions';
+import {
+  callLine,
+  findPeople,
+  newestConversationOf,
+  type PickPerson,
+} from './new-outreach-actions';
 
 /** How long the picker waits after the last keystroke before it searches. */
 const SEARCH_DELAY_MS = 300;
@@ -330,6 +335,24 @@ export function Confirm({
   const phone = useBrowserPhone();
   const [result, setResult] = useState<CallOutcome | null>(null);
   const [calling, startCalling] = useTransition();
+  /*
+   * A line to call from, read as the sheet opens (14.12): with none, "Call"
+   * is off and says why up front, as the web dialer does - never a tap that
+   * fails. `null` while reading and `unknown` when the read failed: the button
+   * stays, and a tap says what happened.
+   */
+  const [line, setLine] = useState<'ok' | 'none' | 'unknown' | null>(null);
+  useEffect(() => {
+    let live = true;
+    void callLine().then(
+      (state) => live && setLine(state),
+      () => live && setLine('unknown'),
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
+  const noLine = line === 'none';
   const sameAsNumber = name === to;
   const onCall =
     phone !== null &&
@@ -361,6 +384,16 @@ export function Confirm({
       <p className={styles.confirmBody}>
         {t('confirmBody')} <bdi dir="ltr">{to}</bdi>
       </p>
+      {noLine && !result ? (
+        <p
+          className={styles.notice}
+          role="status"
+          data-kind="problem"
+          data-testid="mobile-outreach-no-line"
+        >
+          {dialer('error.no_active_voice_channel')}
+        </p>
+      ) : null}
       {result ? (
         <p
           className={styles.notice}
@@ -383,7 +416,7 @@ export function Confirm({
             <button
               type="button"
               className={ui.primary}
-              disabled={calling || onCall}
+              disabled={calling || onCall || noLine}
               onClick={() => {
                 setResult(null);
                 startCalling(call);

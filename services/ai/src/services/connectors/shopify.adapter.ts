@@ -42,6 +42,7 @@
  * object (get_returns / get_return_reason), which has no REST equivalent.
  */
 
+import { boughtTogether, btLookupSize, withShare, kindPartners } from "../bought-together.service";
 import { registerAdapter, type ProviderAdapter, type ToolDefinition } from "./integration-framework";
 import { assertPublicUrl, shopifyApiVersion, checkShopifyResponseVersion } from "@chatcenter/shared";
 import { appForClientId } from "@chatcenter/shared/src/lib/shopify-custom-app";
@@ -451,7 +452,7 @@ const TOOLS: ToolDefinition[] = [
   // choice, and an accessory pushed before the main question is answered is
   // the behaviour the quality rules already forbid.
   t("complementary_products", "READ", "LOW",
-    "Products that go WITH one the customer has chosen: accessories, consumables, add-ons. Uses the merchant's own curated list when they have set one.",
+    "Products that go WITH one the customer has chosen: accessories, consumables, add-ons. Uses the merchant's own curated list when they have set one, else what this store's customers often bought with it (recommendation_source \"bought_together\", bought_together_share: the percent of those orders; you may say so in general words, never as a promise; 'bought_together_kind' is a product of a kind customers often buy with this kind, never claimed for this exact product).",
     "The customer has settled on a specific product (said they will take it, asked to buy it, or asked what else they need for it). Never call this while they are still choosing between products, and never as a way to list the catalogue.",
     { product_id: { type: "string", description: "The product the customer chose. Required - this is what the results complement." },
       limit: { type: "number", description: "Default 3." } },
@@ -1718,6 +1719,29 @@ const ShopifyAdapter: ProviderAdapter = {
           );
           if (curated.length > 0) {
             return curated.slice(0, want).map((p: any) => ({ ...p, recommendation_source: "merchant" }));
+          }
+        }
+
+        // ── 1b. What this store's customers bought with it (bought-together.service, daily aggregates). ──
+        if (callCtx?.tenantId) {
+          const together = await boughtTogether(String(callCtx.tenantId), `shopify:${shop}`, String(anchor.legacyResourceId ?? anchorId), btLookupSize(want)).catch(() => []);
+          if (together.length) {
+            const data = await shopifyGraphQL(ctx, PRODUCTS_BY_ID_QUERY, { ids: together.map((p) => `gid://shopify/Product/${encodeURIComponent(p.partnerId)}`) }).catch(() => null);
+            const share = new Map(together.map((p) => [p.partnerId, p.confidence]));
+            const byId = new Map(drop((data?.nodes || []).filter(Boolean).map(mapGraphQLProduct)).map((p: any) => [String(p.id), p]));
+            const bought = together.map((p) => byId.get(p.partnerId)).filter(Boolean).slice(0, want)
+              .map((p: any) => withShare({ ...p, recommendation_source: "bought_together" }, share.get(String(p.id))));
+            if (bought.length > 0) return bought;
+          }
+          // A product with no pairs of its own yet: products of the kinds customers buy with its kinds.
+          if (!together.length) {
+            const kindIds = await kindPartners(String(callCtx.tenantId), `shopify:${shop}`, String(anchor.legacyResourceId ?? anchorId), btLookupSize(want)).catch(() => []);
+            if (kindIds.length) {
+              const data = await shopifyGraphQL(ctx, PRODUCTS_BY_ID_QUERY, { ids: kindIds.map((x) => `gid://shopify/Product/${encodeURIComponent(x)}`) }).catch(() => null);
+              const byId = new Map(drop((data?.nodes || []).filter(Boolean).map(mapGraphQLProduct)).map((p: any) => [String(p.id), p]));
+              const kinds = kindIds.map((x) => byId.get(x)).filter(Boolean).slice(0, want).map((p: any) => ({ ...p, recommendation_source: "bought_together_kind" }));
+              if (kinds.length > 0) return kinds;
+            }
           }
         }
 

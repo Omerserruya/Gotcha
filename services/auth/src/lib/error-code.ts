@@ -24,6 +24,9 @@ export const ERROR_CODES_KNOWN = {
   // WhatsApp access lost (2026-11-22), written by the channel health worker (incoming-worker).
   WHATSAPP_ACCESS_REMOVED: "GOTCHA's access to this WhatsApp Business account was removed at Meta. Connect the number again.",
   WHATSAPP_NUMBER_UNREADABLE: "Meta refused two checks of this number in a row: it does not exist there or GOTCHA may not read it. Connect the number again.",
+  // Another workspace connected this account (2026-12-14, auth lib/channel-claim): it passed
+  // Meta's login for it, so it took the account over; this row keeps its history.
+  CHANNEL_TAKEN_OVER: "This account was connected by another GOTCHA workspace, so it was disconnected here.",
 } as const;
 export type KnownErrorCode = keyof typeof ERROR_CODES_KNOWN;
 

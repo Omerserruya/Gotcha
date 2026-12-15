@@ -16,6 +16,7 @@ import { IntegrationRail } from '@/features/capabilities/IntegrationRail';
 import { selectSystem } from '@/features/capabilities/select-system';
 import { SystemHead } from '@/features/capabilities/SystemHead';
 import { ShopifyConnectorNote } from '@/features/capabilities/ShopifyConnectorNote';
+import { MondayOrderStatus } from '@/features/capabilities/monday/MondayOrderStatus';
 import { loadShopifyConnector } from '@/features/billing/load-connector';
 import { connectorVerdict } from '@/api/contracts/shopify-connector';
 import styles from '@/features/capabilities/Capabilities.module.css';
@@ -106,6 +107,7 @@ export default async function Page({
   const integration = own === null ? chosen : null;
   const selected = own === null ? picked.selected : (params.system ?? null);
   const onShopify = integration?.slug === 'shopify';
+  const onMonday = integration?.slug === 'monday';
   /*
     The Shopify Connector's verdict - the Billing page's, from the same read -
     whenever Shopify is in the rail as connected, or open here. Its OAuth row
@@ -248,6 +250,10 @@ export default async function Page({
                   {onShopify && shopifyVerdict ? (
                     <ShopifyConnectorNote verdict={shopifyVerdict} />
                   ) : null}
+                  {/* Order status from Monday (item A): between the head and the actions. */}
+                  {onMonday && integration !== null && !needsReconnect(integration) ? (
+                    <MondayOrderStatus connected={isConnected(integration)} />
+                  ) : null}
                   <CapabilityScreen
                     capabilities={actions}
                     usage={usage}
@@ -255,6 +261,17 @@ export default async function Page({
                   />
                 </>
               )}
+              {/*
+              Monday with no head drawn: not connected (under its Connect card),
+              or connected with no actions listed. A refused token is the
+              Reconnect card's; the setup waits under it.
+            */}
+              {onMonday &&
+              integration !== null &&
+              !needsReconnect(integration) &&
+              (!isConnected(integration) || capabilities === null || capabilities.length === 0) ? (
+                <MondayOrderStatus connected={isConnected(integration)} />
+              ) : null}
               {/*
               Connected, not broken, and no head drawn (no actions to list):
               here, which is near the top when nothing is listed. Otherwise

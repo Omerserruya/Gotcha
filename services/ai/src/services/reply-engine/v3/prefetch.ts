@@ -13,6 +13,12 @@ export interface PrefetchDeps {
   /** The product in focus (the card's), read by its id: its own data answers "and is it see-through?". */
   focusProduct?: (() => Promise<any>) | null;
   orders: (() => Promise<any>) | null;
+  /**
+   * The store's products the knowledge just read names, read by id, leaving out the ids already read (2026-12-14,
+   * Smoovee turn 39102fbf: the knowledge named Christina for a Kenwood mixer, the search of the misspelled ask did not
+   * bring her, and the reply had no price to give).
+   */
+  namedIn?: ((text: string, have: Set<string>) => Promise<any[] | null>) | null;
 }
 export interface PrefetchResult { blocks: ContextBlock[]; sources: Map<string, V3Source>; ms: Record<string, number>; late: string[]; shown: Array<{ ref: string; title: string; url?: string | null; handle?: string | null }>; knowledge: Array<{ id: string; title: string; head: string }>;
   /** The product in focus as read this turn (shown's first), or null. */
@@ -22,6 +28,8 @@ export interface PrefetchResult { blocks: ContextBlock[]; sources: Map<string, V
 
 /** Each knowledge chunk alone. The context's sources are "### Source N: <title>[ (weak match ...)]\n<text>". */
 export const KNOWLEDGE_EACH = 2500;
+/** Products the knowledge names that join the turn (prefetch namedIn). */
+export const NAMED_MAX = 2;
 export const KNOWLEDGE_TOTAL = 16000;
 export function knowledgeSources(context: string): Array<{ title: string; text: string }> {
   const parts = String(context ?? "").split(/^### Source \d+: /m).slice(1);
@@ -151,11 +159,15 @@ export async function prefetch(i: { cues: Cues; query: string; timeoutMs: number
       kHeads.push({ id, title: k.title.slice(0, 40), head: k.text.replace(/\s+/g, " ").slice(0, 60) });
     });
   }
-  // The product in focus first, then the search's (the same product once).
+  // The product in focus first, then the products the knowledge names, then the search's (the same product once).
   // Up to three: a size or colour ask after a reply that showed several products reads each (engine.ts focusProduct).
   const focusItems = itemsOf(fp).slice(0, 3);
-  const seenIds = new Set(focusItems.map((p: any) => String(p?.id ?? "")));
-  [...focusItems, ...itemsOf(pr).filter((p: any) => !seenIds.has(String(p?.id ?? "")))].slice(0, 8).forEach((p: any, n: number) => {
+  const have = new Set([...focusItems, ...itemsOf(pr)].map((p: any) => String(p?.id ?? "")).filter(Boolean));
+  const named = typeof kn === "string" && kn.trim() && i.deps.namedIn
+    ? ((await timed("named", () => i.deps.namedIn!(kn, have))) ?? []).filter((p: any) => p?.id != null && !have.has(String(p.id))).slice(0, NAMED_MAX)
+    : [];
+  const seenIds = new Set([...focusItems, ...named].map((p: any) => String(p?.id ?? "")));
+  [...focusItems, ...named, ...itemsOf(pr).filter((p: any) => !seenIds.has(String(p?.id ?? "")))].slice(0, 8).forEach((p: any, n: number) => {
     const id = `P${n + 1}`;
     const text = JSON.stringify(compact(p));
     blocks.push({ id, title: `Product: ${strip(p?.name ?? p?.title ?? "")}`.slice(0, 120), text: text.slice(0, 3000) });

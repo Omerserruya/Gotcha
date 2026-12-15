@@ -37,6 +37,13 @@ const FIXED: Readonly<Record<string, readonly string[]>> = {
    * `no_number` when there is no number to continue on, `failed` otherwise.
    */
   continue_on_whatsapp: ['next', 'no_number', 'failed'],
+  /**
+   * The AI comment judge (Instagram plan P4, chatbot 9876728d9): one way on
+   * per outcome. `hide` is only ever proposed (the owner hides it in the
+   * Instagram app); `person` with no line on ends the run quietly - the
+   * route warns (`judge_person_unconnected`).
+   */
+  ai_comment_judge: ['none', 'public', 'public_dm', 'dm', 'hide', 'person'],
 };
 
 export interface Graph {
@@ -428,6 +435,8 @@ export function onlyThrough(graph: Graph, id: string): readonly string[] {
 
 export const NODE_W = 260;
 export const ROW_H = 168;
+/** A card's height when the layout assumes one; the room under it is ROW_H minus this. */
+export const ROW_CARD_H = 112;
 const GAP = 34;
 
 export interface Placed {
@@ -441,17 +450,39 @@ export interface Placed {
  * over its children. Positions stored on the nodes are not used - the
  * canvas draws the graph, not where someone once dragged it.
  */
-export function layout(graph: Graph): {
+/**
+ * Another canvas's own exits and first node (the skill flow editor, item B):
+ * the layout is the same, only what a node's exits are and where it starts.
+ */
+export interface CanvasRules {
+  readonly outputsOf?: (node: AutomationNode, graph: Graph) => readonly string[];
+  readonly start?: string;
+  /**
+   * ★★ A step's drawn height - its card AND the "+" chips of its free
+   * branches - when measured (dev 14.12: the judge's six branch chips ran
+   * three rows deep into the next step, whose line label hid one of them).
+   * A row is then as tall as its tallest step plus the usual room below;
+   * never shorter than ROW_H, so a canvas of plain steps is unchanged.
+   */
+  readonly heightOf?: (id: string) => number | undefined;
+}
+
+export function layout(
+  graph: Graph,
+  rules: CanvasRules = {},
+): {
   readonly at: ReadonlyMap<string, Placed>;
   readonly width: number;
   readonly height: number;
 } {
   const byId = new Map(graph.nodes.map((n) => [n.id, n]));
-  const trigger = graph.nodes.find((n) => n.type === TRIGGER_NODE) ?? graph.nodes[0];
+  const exits = rules.outputsOf ?? outputsOf;
+  const startType = rules.start ?? TRIGGER_NODE;
+  const trigger = graph.nodes.find((n) => n.type === startType) ?? graph.nodes[0];
   const children = new Map<string, string[]>();
   const placed = new Set<string>();
   const order = (node: AutomationNode) => {
-    const handles = outputsOf(node, graph);
+    const handles = exits(node, graph);
     return graph.edges
       .filter((e) => e.source === node.id)
       .sort(
@@ -496,14 +527,26 @@ export function layout(graph: Graph): {
       const xs = kids.map((k) => place(k, depth + 1));
       x = (xs[0]! + xs[xs.length - 1]!) / 2;
     }
-    at.set(id, { x, y: depth * ROW_H });
+    at.set(id, { x, y: depth });
     return x;
   };
   if (trigger) place(trigger.id, 0);
-  loose.forEach((id, i) => at.set(id, { x: i * (NODE_W + GAP), y: (deepest + 1) * ROW_H }));
+  loose.forEach((id, i) => at.set(id, { x: i * (NODE_W + GAP), y: deepest + 1 }));
   const columns = Math.max(slot, loose.length, 1);
   const rows = deepest + 1 + (loose.length > 0 ? 1 : 0);
-  return { at, width: columns * (NODE_W + GAP) - GAP, height: rows * ROW_H };
+  // Each row as tall as its tallest drawn step (see `heightOf`), then depths become tops.
+  const rowH = Array.from({ length: rows }, () => ROW_H);
+  for (const [id, { y: row }] of at) {
+    const drawn = rules.heightOf?.(id);
+    if (drawn && drawn > 0) rowH[row] = Math.max(rowH[row]!, drawn + (ROW_H - ROW_CARD_H));
+  }
+  const tops = rowH.map((_, row) => rowH.slice(0, row).reduce((sum, h) => sum + h, 0));
+  for (const [id, place] of at) at.set(id, { x: place.x, y: tops[place.y]! });
+  return {
+    at,
+    width: columns * (NODE_W + GAP) - GAP,
+    height: rowH.reduce((sum, h) => sum + h, 0),
+  };
 }
 
 /** How far apart, sideways, the lines of one step's branches to the same next step bow. */
@@ -518,7 +561,8 @@ export const FAN = 150;
  * (dev, 6c4b5459). Each line of such a group bows sideways by its own
  * offset, in the step's own branch order; a line alone keeps 0.
  */
-export function fanOf(graph: Graph): ReadonlyMap<AutomationEdge, number> {
+export function fanOf(graph: Graph, rules: CanvasRules = {}): ReadonlyMap<AutomationEdge, number> {
+  const exits = rules.outputsOf ?? outputsOf;
   const groups = new Map<string, AutomationEdge[]>();
   for (const edge of graph.edges) {
     const key = `${edge.source}\u0000${edge.target}`;
@@ -527,7 +571,7 @@ export function fanOf(graph: Graph): ReadonlyMap<AutomationEdge, number> {
   const offsets = new Map<AutomationEdge, number>();
   for (const group of groups.values()) {
     const node = graph.nodes.find((n) => n.id === group[0]!.source);
-    const handles = node ? outputsOf(node, graph) : [];
+    const handles = node ? exits(node, graph) : [];
     const rank = (e: AutomationEdge) => {
       const i = handles.indexOf(e.sourceHandle ?? 'next');
       return i === -1 ? handles.length : i;

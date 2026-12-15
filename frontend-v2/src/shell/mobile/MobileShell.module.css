@@ -178,4 +178,25 @@
     inset-inline: var(--space-8);
     max-inline-size: none;
   }
+
+  /*
+   * ★ The minimized call takes its own room (13.12, the call screen round):
+   *   the screen above it ends where the bar begins, so the list's last row
+   *   and, in a conversation, the composer are never under it. A screen with
+   *   no tabs (a conversation, an approval) puts the bar at the very foot,
+   *   under the composer, instead of over it.
+   */
+  .frame:has(~ :global(section[data-testid='phone-bar'])) .main {
+    padding-block-end: calc(var(--call-bar-room, 76px) + var(--space-8));
+  }
+
+  .frame:not(:has(.tabs)) ~ :global(section[data-testid='phone-bar']) {
+    inset-block-end: calc(env(safe-area-inset-bottom) + var(--space-8));
+  }
+
+  .frame:not(:has(.tabs)):has(~ :global(section[data-testid='phone-bar'])) .main {
+    padding-block-end: calc(
+      var(--call-bar-room, 76px) + env(safe-area-inset-bottom) + var(--space-8)
+    );
+  }
 }

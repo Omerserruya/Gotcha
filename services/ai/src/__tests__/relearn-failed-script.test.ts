@@ -96,7 +96,7 @@ const env = { ...process.env };
 beforeEach(() => {
   H.db.memories = []; H.openaiCalls = []; H.usage = []; H.logs = []; H.db.importStatus = "COMPLETED";
   process.env.OPENAI_API_KEY = "sk-test";
-  process.env.OPENAI_DEFAULT_MODEL = "gpt-5-mini";
+  process.env.OPENAI_DEFAULT_MODEL = "gpt-6.1-terra";
   delete process.env.OPENAI_BASE_URL;
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -112,10 +112,10 @@ describe("★ the script initialises the AI service itself, so the stage's calls
     expect(out).toEqual({ before: 9, after: { DONE: 10 } });
     expect(H.db.memories).toHaveLength(9);
     expect(H.openaiCalls).toHaveLength(9);
-    expect(H.openaiCalls.every((c) => c.model === "gpt-5-mini")).toBe(true);
+    expect(H.openaiCalls.every((c) => c.model === "gpt-6.1-terra")).toBe(true);
     // Metered and logged like every model call: the units count will see it.
     expect(H.usage).toHaveLength(9);
-    expect(H.logs[0]).toMatch(/^ai service initialised \(model gpt-5-mini/);
+    expect(H.logs[0]).toMatch(/^ai service initialised \(model gpt-6\.1-terra/);
   });
 
   it("dry run: initialised, counted, nothing reset, no model call", async () => {

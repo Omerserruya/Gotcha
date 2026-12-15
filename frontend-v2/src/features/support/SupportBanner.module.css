@@ -27,7 +27,7 @@
   .label {
     font-weight: var(--font-weight-semibold);
     text-transform: uppercase;
-    letter-spacing: 0.04em;
+    letter-spacing: calc(0.04em * var(--eyebrow-tracking));
   }
 
   .body {

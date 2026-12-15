@@ -52,7 +52,7 @@ const EXPECTED: Record<string, string> = {
 };
 
 const CASES: [string, any][] = [
-    ["mini no tools, default model, no caps", { tenantId: "t", messages: MSG }],
+    ["mini no tools, default model, no caps", { model: "gpt-5-mini", tenantId: "t", messages: MSG }],
     ["mini no tools, temp 0.7, 500, json", { tenantId: "t", model: "gpt-5-mini", messages: MSG, temperature: 0.7, maxTokens: 500, responseFormat: { type: "json_object" } }],
     ["mini tool call, the bot's shape", { tenantId: "t", model: "gpt-5-mini", messages: MSG, temperature: 0.7, maxTokens: 1024, tools: TOOLS, toolChoice: "auto", sessionId: "conv-1" }],
     ["mini tool call, forced tool, effort minimal", { tenantId: "t", model: "gpt-5-mini", messages: MSG, maxTokens: 1024, tools: TOOLS, toolChoice: { type: "function", function: { name: "search_products" } }, reasoningEffort: "minimal" }],
@@ -63,13 +63,15 @@ const CASES: [string, any][] = [
   ];
 const STREAMS: [string, any][] = [
     ["STREAM mini tools temp 0.4 (agent-runtime)", { tenantId: "t", model: "gpt-5-mini", messages: MSG, temperature: 0.4, maxTokens: 1024, tools: TOOLS }],
-    ["STREAM mini no tools, session (worker)", { tenantId: "t", messages: MSG, temperature: 0.5, maxTokens: 1024, sessionId: "s1" }],
+    ["STREAM mini no tools, session (worker)", { model: "gpt-5-mini", tenantId: "t", messages: MSG, temperature: 0.5, maxTokens: 1024, sessionId: "s1" }],
   ];
 
 beforeEach(() => {
   H.bodies = [];
   resetModelCaps();
   delete process.env.OPENAI_REASONING_EFFORT; delete process.env.OPENAI_REASONING_HEADROOM_TOKENS;
+  // gpt-5-mini is retired (2026-12-14), so initAIService refuses it as a default; the two "default model" cases
+  // name it explicitly, which keeps their wire snapshot.
   initAIService({ apiKey: "test", defaultModel: "gpt-5-mini" } as any);
 });
 

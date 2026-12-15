@@ -1,3 +1,4 @@
+import { productCardsPayload } from "./product-cards-template";
 import crypto from "crypto";
 import axios from "axios";
 import type {
@@ -7,9 +8,11 @@ import type {
   NormalizedStatusUpdate,
   NormalizedCommentEvent,
   ChannelCredentials,
+  IgContextRef,
 } from "./types";
 import { metaGraphBaseUrl } from "../lib/meta-graph-version";
 import { metaMessagingType, type OutboundSendOptions } from "./types";
+import { metaMessageContents, attachmentMessageId } from "./meta-attachments";
 
 const FB_API_URL = metaGraphBaseUrl(process.env.FACEBOOK_API_URL);
 // Unversioned: graph.instagram.com (Instagram Login) rejects version-prefixed paths.
@@ -60,15 +63,17 @@ export const instagramInboundAdapter: InboundAdapter = {
           : new Date(event.timestamp);
 
         if (event.message) {
-          messages.push({
-            externalMessageId: event.message.mid,
+          // One row per attachment (B0.2, 2026-12-14): see meta-attachments.ts.
+          const contents = metaMessageContents(event.message, extractInstagramContent, instagramAttachmentContent);
+          contents.forEach((content, i) => messages.push({
+            externalMessageId: attachmentMessageId(event.message.mid, i),
             channel: "INSTAGRAM",
             senderId,
             timestamp: ts,
-            content: extractInstagramContent(event.message),
+            content,
             // Meta's other channels put the quoted message on `reply_to.mid`.
             replyToExternalId: event.message.reply_to?.mid ? String(event.message.reply_to.mid) : undefined,
-          });
+          }));
         } else if (event.postback) {
           messages.push({
             externalMessageId: `ig_postback_${event.timestamp}_${senderId}`,
@@ -187,15 +192,35 @@ function extractInstagramContent(message: any): NormalizedInboundMessage["conten
     };
   }
 
-  // Text message
+  // Text message. A reply to the brand's story carries the story (B1.1, 2026-12-14): `reply_to.story {id, url}`.
   if (message.text) {
-    return { type: "text", text: message.text };
+    const story = message.reply_to?.story;
+    const igContext = story && (story.url || story.id) ? igRef("story_reply", { mediaId: story.id, url: story.url }) : undefined;
+    return { type: "text", text: message.text, ...(igContext ? { igContext } : {}) };
   }
 
-  // Attachments
-  if (message.attachments?.length) {
-    const attachment = message.attachments[0];
-    switch (attachment.type) {
+  // Attachments: the first one here; metaMessageContents reads every one through instagramAttachmentContent.
+  if (message.attachments?.length) return instagramAttachmentContent(message.attachments[0]);
+
+  return { type: "text", text: "[Unknown message]" };
+}
+
+/** A caption or title as text the model reads inside a placeholder: one line, no brackets or quotes, at most 300. */
+function cleanCaption(raw: unknown): string {
+  return String(raw ?? "").replace(/\s+/g, " ").replace(/[\[\]"]/g, "").trim().slice(0, 300);
+}
+
+/** The igContext of a DM, with only the fields the payload gave (https links only). */
+function igRef(kind: IgContextRef["kind"], f: { mediaId?: unknown; url?: unknown; caption?: string }): IgContextRef {
+  const url = typeof f.url === "string" && /^https:\/\//i.test(f.url) ? f.url : undefined;
+  const mediaId = f.mediaId != null && String(f.mediaId).trim() ? String(f.mediaId).trim().slice(0, 64) : undefined;
+  return { kind, ...(mediaId ? { mediaId } : {}), ...(url ? { url } : {}), ...(f.caption ? { caption: f.caption } : {}) };
+}
+
+/** One Instagram attachment as message content. */
+function instagramAttachmentContent(attachment: any): NormalizedInboundMessage["content"] {
+  {
+    switch (attachment?.type) {
       case "image":
         return { type: "image", mediaUrl: attachment.payload?.url, caption: "[Image]" };
       case "video":
@@ -211,23 +236,38 @@ function extractInstagramContent(message: any): NormalizedInboundMessage["conten
           caption: attachment.name || "[Document]",
           fileName: attachment.name,
         };
-      case "share":
-        return { type: "text", text: "[Shared post]" };
+      // A post the customer shared: its link and caption when Meta gives them (B1.1). The caption goes inside the
+      // placeholder, like a reel's, so it is read as the post's words, never as the customer's.
+      case "share": {
+        const caption = cleanCaption(attachment.payload?.title);
+        return {
+          type: "text",
+          text: caption ? `[Shared post: "${caption}"]` : "[Shared post]",
+          igContext: igRef("post_share", { mediaId: attachment.payload?.id ?? attachment.payload?.media_id, url: attachment.payload?.url, caption }),
+        };
+      }
       // A reel the customer shared (2026-11-29, prod One Of A Kind: "[ig_reel attachment]", asked about twice): its own
       // caption, when it has one, inside the placeholder, so it is read as the reel's words, never as the customer's.
       case "ig_reel":
       case "reel": {
-        const caption = String(attachment.payload?.title ?? "").replace(/\s+/g, " ").replace(/[\[\]"]/g, "").trim().slice(0, 300);
-        return { type: "text", text: caption ? `[Shared reel: "${caption}"]` : "[Shared reel]" };
+        const caption = cleanCaption(attachment.payload?.title);
+        return {
+          type: "text",
+          text: caption ? `[Shared reel: "${caption}"]` : "[Shared reel]",
+          igContext: igRef("reel_share", { mediaId: attachment.payload?.reel_video_id, url: attachment.payload?.url, caption }),
+        };
       }
       case "story_mention":
-        return { type: "text", text: "[Story mention]", storyMention: { url: attachment.payload?.url ?? null } };
+        return {
+          type: "text",
+          text: "[Story mention]",
+          storyMention: { url: attachment.payload?.url ?? null },
+          igContext: igRef("story_mention", { url: attachment.payload?.url }),
+        };
       default:
-        return { type: "text", text: `[${attachment.type} attachment]` };
+        return { type: "text", text: `[${attachment?.type} attachment]` };
     }
   }
-
-  return { type: "text", text: "[Unknown message]" };
 }
 
 // ─── Outbound Adapter ────────────────────────────────────────
@@ -302,6 +342,22 @@ export const instagramOutboundAdapter: OutboundAdapter = {
       return response.data?.message_id || null;
     } catch (err: any) {
       console.error("Instagram interactive send error:", err.response?.data || err.message);
+      return null;
+    }
+  },
+
+  async sendProductCards(credentials, _accountExternalId, recipientId, cards) {
+    const payload = productCardsPayload(cards);
+    if (!payload) return null;
+    try {
+      const response = await axios.post(
+        `${igBase(credentials)}/me/messages`,
+        { recipient: { id: recipientId }, message: { attachment: { type: "template", payload } } },
+        { headers: { Authorization: `Bearer ${credentials.accessToken}`, "Content-Type": "application/json" } },
+      );
+      return response.data?.message_id || null;
+    } catch (err: any) {
+      console.error("Instagram product cards send error:", err.response?.data || err.message);
       return null;
     }
   },

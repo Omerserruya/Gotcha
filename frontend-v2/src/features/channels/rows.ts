@@ -207,7 +207,13 @@ export function buildChannelRows(
     (c) =>
       !(
         c.connectionStatus === 'DISCONNECTED' &&
-        (RECONNECT_BY_CONNECTING as readonly ChannelType[]).includes(c.channel)
+        (RECONNECT_BY_CONNECTING as readonly ChannelType[]).includes(c.channel) &&
+        /*
+         * ★★ Except one another workspace took over (auth b79cb0352, 14.12):
+         * DISCONNECTED too, but the owner is owed WHY its messages stopped -
+         * so it stays, saying "connected in another workspace".
+         */
+        platformErrorReason(c.lastError, c.lastErrorCode) !== 'channel_taken_over'
       ),
   );
   const connected: ConnectedRow[] = live.map((channel) => ({
@@ -299,7 +305,12 @@ export function buildChannelRows(
    * `WEBCHAT` now too: the widget's row is always there, and its Install tab
    * is where the code is made.
    */
-  const already = new Set<ChannelType>(live.map((c) => c.channel));
+  // A row another workspace took over is said, not counted: its Connect is still offered.
+  const already = new Set<ChannelType>(
+    live
+      .filter((c) => platformErrorReason(c.lastError, c.lastErrorCode) !== 'channel_taken_over')
+      .map((c) => c.channel),
+  );
   if (voice.length > 0) already.add('VOICE');
 
   const offerable: readonly ChannelType[] = voiceOffered

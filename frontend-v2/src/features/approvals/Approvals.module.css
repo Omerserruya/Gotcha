@@ -193,7 +193,7 @@
     margin: 0;
     font-size: 10px;
     font-weight: var(--font-weight-medium);
-    font-family: var(--font-mono);
+    font-family: var(--font-eyebrow);
     letter-spacing: var(--letter-spacing-eyebrow-rail);
     text-transform: uppercase;
     color: var(--text-subtle);
@@ -751,7 +751,7 @@
     margin: 0;
     font-size: 10px;
     font-weight: var(--font-weight-medium);
-    font-family: var(--font-mono);
+    font-family: var(--font-eyebrow);
     letter-spacing: var(--letter-spacing-eyebrow-rail);
     text-transform: uppercase;
     color: var(--text-subtle);
@@ -1023,7 +1023,7 @@
 
   .handledEyebrow {
     margin: 0;
-    font-family: var(--font-mono);
+    font-family: var(--font-eyebrow);
     font-size: 10px;
     font-weight: var(--font-weight-medium);
     letter-spacing: 2px;

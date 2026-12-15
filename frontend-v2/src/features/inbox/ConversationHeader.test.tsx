@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { commerceContextSchema } from '@/api/contracts/customer-orders';
 import { conversationRowSchema } from '@/api/contracts/inbox';
 import channels from '@/i18n/messages/en/channels.json';
+import customers from '@/i18n/messages/en/customers.json';
 import inbox from '@/i18n/messages/en/inbox.json';
 
 import { OrdersChip } from './ConversationDetail';
@@ -26,8 +27,8 @@ import { initials } from './initials';
  */
 
 vi.mock('next-intl/server', () => ({
-  getTranslations: async (namespace: 'inbox' | 'channels') =>
-    createTranslator({ locale: 'en', messages: { inbox, channels }, namespace }),
+  getTranslations: async (namespace: 'inbox' | 'channels' | 'customers') =>
+    createTranslator({ locale: 'en', messages: { inbox, channels, customers }, namespace }),
 }));
 
 const NOW = new Date('2026-09-27T12:00:00.000Z');
@@ -77,6 +78,32 @@ describe('★★ who this is, on what channel, and how long they have waited', (
   it('★ a name: the handle stays in the facts', async () => {
     await show();
     expect(screen.getByTestId('conversation-facts')).toHaveTextContent('+972525401686');
+  });
+
+  it('★★ a website visitor: never the session id, in the heading or the facts (dev walk 2, 14.12)', async () => {
+    for (const channel of ['WEBCHAT', 'SHOPIFY_LIVE_CHAT']) {
+      const { unmount } = await show({
+        customerName: null,
+        customerExternalId: 'sess_2fca81b0e9',
+        channel,
+      });
+      expect(screen.getByTestId('conversation-header').textContent).not.toMatch(/sess_/);
+      expect(screen.getByTestId('conversation-who')).toHaveTextContent(
+        channel === 'WEBCHAT' ? 'Website visitor' : customers.list.generic.SHOPIFY_LIVE_CHAT,
+      );
+      unmount();
+    }
+  });
+
+  it('★★ Backend’s old "Visitor from <host>" is no name: the visitor word, and no "VF"', async () => {
+    await show({
+      customerName: 'Visitor from 127.0.0.1',
+      customerExternalId: 'sess_2fca81b0e9',
+      channel: 'WEBCHAT',
+    });
+    const header = screen.getByTestId('conversation-header');
+    expect(header.textContent).not.toMatch(/Visitor from|sess_|VF/);
+    expect(screen.getByTestId('conversation-who')).toHaveTextContent('Website visitor');
   });
 
   it('★ neither a name nor a handle: "Someone", the same word as the list', async () => {

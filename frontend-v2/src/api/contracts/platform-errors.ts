@@ -29,6 +29,12 @@ export const PLATFORM_ERROR_CODES = {
    */
   WHATSAPP_ACCESS_REMOVED: 'whatsapp_access_removed',
   WHATSAPP_NUMBER_UNREADABLE: 'whatsapp_number_unreadable',
+  /*
+   * auth b79cb0352 (14.12): another workspace connected this account since,
+   * and took it over - on THIS (the old) workspace's row. Its messages go
+   * there now. Not "not receiving": connecting again would take it back.
+   */
+  CHANNEL_TAKEN_OVER: 'channel_taken_over',
 } as const;
 export type PlatformErrorReason =
   (typeof PLATFORM_ERROR_CODES)[keyof typeof PLATFORM_ERROR_CODES] | 'unknown';

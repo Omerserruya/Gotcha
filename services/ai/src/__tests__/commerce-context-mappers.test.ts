@@ -91,7 +91,7 @@ describe("exact order data + admin URL (test 10)", () => {
     expect(card.adminUrl).toBe("https://urban-supply.myshopify.com/admin/orders/5001");
   });
   it("item title is verbatim; image is null (Shopify line items omit it)", () => {
-    expect(card.items[0]).toEqual({ title: "Nike Cryptokicks", quantity: 1, imageUrl: null });
+    expect(card.items[0]).toEqual({ title: "Nike Cryptokicks", quantity: 1, imageUrl: null, productId: null });
   });
 });
 
@@ -250,5 +250,13 @@ describe("order-state rules match what Shopify will actually accept", () => {
   it("keeps refund available on a fulfilled order", () => {
     // Fulfilment blocks cancellation, not refunding.
     expect(card({ fulfillment_status: "fulfilled", fulfillments: [{ id: 9 }] }).eligibility.refundable).toBe(true);
+  });
+});
+
+describe("★ F4.1: every order item and detail line carries the store's product id", () => {
+  it("Shopify: product_id as a string on items and detail lines; null when absent", () => {
+    const card = mapOrderCard({ ...ORDER, line_items: [{ id: 1, title: "Hat", quantity: 1, price: "10", product_id: 7234567890 }, { id: 2, title: "Gone", quantity: 1, price: "5", product_id: null }] }, "s.myshopify.com", true, "en");
+    expect(card.items.map((i: any) => i.productId)).toEqual(["7234567890"]); // the card shows its first item
+    expect(card.detail!.lineItems.map((l: any) => l.productId)).toEqual(["7234567890", null]);
   });
 });

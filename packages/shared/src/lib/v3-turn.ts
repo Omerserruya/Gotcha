@@ -394,6 +394,8 @@ export interface V3TurnJob {
   retries?: number;
   /** Tries so far while the ai service was not reached (transport failure); a person takes it after the last. */
   unreachable?: number;
+  /** Follow-ups left by cancelled turns in a row (incoming-worker v3-turn.worker). */
+  followUps?: number;
   startSkillId?: string | null;
 }
 

@@ -37,7 +37,7 @@ import { offerCrossSellAfterCart } from "../services/woo-chat-turn.service";
 import { similarForWebchat, similarResponse } from "../services/similar-items.service";
 import { recordCartAdd, recordCartFailure, wooLinePrice } from "../services/commerce-measure/cart";
 import { tagLinkForConversation } from "../services/commerce-measure/egress";
-import { mintWebchatDraft, draftChannelAccount, createDraftConversation, visitorNameFromOrigin } from "../services/webchat-draft.service";
+import { mintWebchatDraft, draftChannelAccount, createDraftConversation, visitorNameFromOrigin, rememberDraftName, draftName } from "../services/webchat-draft.service";
 
 const router = Router();
 
@@ -362,9 +362,11 @@ async function visitorConversationOrCreate(conversationId: string, token: unknow
   if (found) return found;
   const channelAccountId = draftChannelAccount(conversationId, token);
   if (!channelAccountId) return null;
+  // The name the visitor gave at /init (sanitized there), else none.
+  const given = await draftName(conversationId);
   const made = await withCrossTenantAccess(() => createDraftConversation(prisma, {
     id: conversationId, token: String(token), channelAccountId,
-    customerName: visitorNameFromOrigin(req.get("origin")),
+    customerName: given ?? visitorNameFromOrigin(req.get("origin")),
   }));
   return made ? visitorConversation(conversationId, token) : null;
 }
@@ -444,7 +446,7 @@ async function recordVisitorText(conv: any, raw: unknown, source: string): Promi
   const written = await withCrossTenantAccess(() => prisma.message.create({
     data: {
       tenantId: conv.tenantId, conversationId: conv.id, channel: "WEBCHAT", direction: "INBOUND",
-      body: text, messageType: "text", status: "DELIVERED", senderName: conv.customerName || "Visitor",
+      body: text, messageType: "text", status: "DELIVERED", senderName: conv.customerName || null, // no English placeholder (2026-12-14)
       metadata: { source },
     },
   }));
@@ -820,6 +822,7 @@ router.post("/init", initLimiter, async (req: Request, res: Response) => {
     // by the visitor's first message under this same id (webchat-draft).
     const draft = conversation ? null : mintWebchatDraft(channelAccount.id);
     if (draft) {
+      await rememberDraftName(draft.id, sanitizeVisitorName(visitorName) || null);
       res.json({ data: { sessionId: draft.id, visitorId: finalVisitorId, sessionToken: draft.token, isHandedOver: false } });
       return;
     }
@@ -828,16 +831,9 @@ router.post("/init", initLimiter, async (req: Request, res: Response) => {
       // Generate a readable visitor name. Anonymous input - sanitize and
       // cap length so this string can never carry prompt-injection into
       // the bot turn that will later quote `conversation.customerName`.
-      let displayName = sanitizeVisitorName(visitorName) || "Website Visitor";
-      if (!visitorName && pageUrl) {
-        try {
-          const safePageUrl = sanitizeUntrusted(pageUrl, { wrap: false, maxLength: MAX_PAGE_URL });
-          const hostname = new URL(safePageUrl).hostname.replace("www.", "");
-          // Hostnames cannot legitimately contain spaces or control chars
-          // by this point - but slice as defence in depth.
-          displayName = `Visitor from ${hostname.slice(0, MAX_VISITOR_NAME)}`;
-        } catch {}
-      }
+      // A name only when the visitor gave one (sanitized, capped: it can be quoted into the bot turn). No English
+      // placeholder: a nameless visitor is labelled by the screen, in the reader's language (2026-12-14).
+      const displayName: string | null = sanitizeVisitorName(visitorName) || null;
 
       conversation = await prisma.conversation.create({
         data: {
@@ -960,7 +956,8 @@ router.post("/message", messageLimiter, async (req: Request, res: Response) => {
         normalizedMessage: {
           externalMessageId,
           senderId: conversation.customerExternalId || visitorId || "visitor",
-          senderDisplayName: conversation.customerName || "Visitor",
+          // No English placeholder: a nameless visitor stays nameless (the worker keeps null; 2026-12-14).
+          senderDisplayName: conversation.customerName || undefined,
           timestamp: new Date().toISOString(),
           contentType: image ? "image" : "text",
           body: image ? safeBody.trim() || IMAGE_PLACEHOLDER : safeBody,

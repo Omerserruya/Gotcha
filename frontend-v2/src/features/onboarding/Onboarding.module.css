@@ -349,7 +349,7 @@
   .wordmark {
     font-size: 15px;
     font-weight: 600;
-    letter-spacing: 0.3em;
+    letter-spacing: calc(0.3em * var(--eyebrow-tracking));
     text-transform: uppercase;
     color: var(--text-primary);
   }
@@ -875,9 +875,9 @@
   }
 
   .eyebrow {
-    font-family: var(--font-mono);
+    font-family: var(--font-eyebrow);
     font-size: 9.5px;
-    letter-spacing: 0.18em;
+    letter-spacing: calc(0.18em * var(--eyebrow-tracking));
     text-transform: uppercase;
     color: var(--text-subtle);
   }

@@ -28,7 +28,7 @@ import { useAssistantThread } from '@/features/home/use-assistant-thread';
 import { Link } from '@/i18n/navigation';
 import { appPath } from '@/lib/base-path';
 import { typedDir } from '@/lib/typed-dir';
-import { usePurchaseLinksAllowed } from '@/shell/mobile/web-only';
+import { usePurchaseLinksAllowed } from '@/lib/web-only';
 
 import ui from '../mobile-ui.module.css';
 import styles from './mobile-ask.module.css';

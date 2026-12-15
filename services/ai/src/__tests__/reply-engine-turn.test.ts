@@ -161,7 +161,12 @@ vi.mock("../services/knowledge.service", () => ({
   lexicalKnowledge: async (_t: string, q: string) => (h.lexicalFor ? h.lexicalFor(q) : h.lexical), mergeKnowledge: (v: any[], l: any[]) => [...v, ...l],
   knowledgeLimit: () => 5, documentAddress: async () => h.docAddress,
 }));
-vi.mock("../services/skill-runtime.service", () => ({ loadSkillContext: async () => ({ candidates: [] }), skillApprovalReason: () => null }));
+// The real decision, with no candidates and no writes: v3 records skill runs through skill-runs.ts (b243c3a14).
+vi.mock("../services/skill-runtime.service", async (importOriginal) => ({
+  ...(await importOriginal<any>()),
+  loadSkillContext: async () => ({ candidates: [] }), skillApprovalReason: () => null,
+  applySkillDecision: async () => null, settleSkillRun: async () => undefined,
+}));
 vi.mock("../services/connectors/crm-adapter-resolver", () => ({ getCrmAdapter: vi.fn() }));
 vi.mock("../services/crm-prefetch.service", () => ({ invalidateCrmPrefetch: vi.fn() }));
 vi.mock("../services/ai-bot.service", () => ({ customToolDefinitions: async () => [], billingPauseSummary: () => "paused" }));

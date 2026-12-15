@@ -8,6 +8,7 @@ import { Link } from '@/i18n/navigation';
 
 import { readRun, readRuns } from './automation-actions';
 import styles from './Builder.module.css';
+import { JudgeRunStep } from './JudgeRunStep';
 import { reachOf, runReason, stepReason, stepSkipped } from './run-reasons';
 
 const BRANCHES = [
@@ -26,6 +27,13 @@ const BRANCHES = [
   'other',
   'yes',
   'no',
+  // The AI comment judge's outcomes (P4).
+  'none',
+  'public',
+  'public_dm',
+  'dm',
+  'hide',
+  'person',
 ] as const;
 
 /**
@@ -34,7 +42,14 @@ const BRANCHES = [
  * it says "No runs yet". A run in a conversation this person may not see is
  * not listed (the route hides it).
  */
-export function RunLog({ automationId }: { readonly automationId: string }) {
+export function RunLog({
+  automationId,
+  canJudge = false,
+}: {
+  readonly automationId: string;
+  /** P4: may approve or reject a comment judge's proposal (owner or admin). */
+  readonly canJudge?: boolean;
+}) {
   const t = useTranslations('automations');
   const format = useFormatter();
   const [page, setPage] = useState<
@@ -181,6 +196,14 @@ export function RunLog({ automationId }: { readonly automationId: string }) {
                         }`
                       : ''}
                   </span>
+                  {step.nodeType === 'ai_comment_judge' ? (
+                    <JudgeRunStep
+                      runId={open.id}
+                      step={step}
+                      canJudge={canJudge}
+                      onRun={(run) => setOpen(run)}
+                    />
+                  ) : null}
                 </li>
               );
             })}

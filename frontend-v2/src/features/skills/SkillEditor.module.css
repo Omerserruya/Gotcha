@@ -201,10 +201,10 @@
 
   .eyebrow {
     margin: 0;
-    font-family: var(--font-mono);
+    font-family: var(--font-eyebrow);
     font-size: 9.5px;
     font-weight: 500;
-    letter-spacing: 0.18em;
+    letter-spacing: calc(0.18em * var(--eyebrow-tracking));
     text-transform: uppercase;
     color: var(--text-subtle);
   }
@@ -366,6 +366,23 @@
     font-weight: 500;
   }
 
+  /* Item B: a run with node states is a toggle that draws it on the flow. */
+  button.runStatus {
+    padding: 0;
+    border: 0;
+    border-block-end: var(--border-width-thin) dashed currentcolor;
+    background: none;
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: inherit;
+    cursor: pointer;
+  }
+
+  button.runStatus[aria-pressed='true'] {
+    border-block-end-style: solid;
+  }
+
   .runStatus[data-status='failed'] {
     color: var(--intent-urgent-text);
   }
@@ -410,5 +427,45 @@
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
+  }
+
+  /*
+   * Phone width (item B, walk 10.12): the bar wrapped nothing and was 560px
+   * wide at 390, Save drawn off screen. It wraps; the columns stack.
+   */
+  @media (width <= 48rem) {
+    .editor {
+      min-inline-size: 0;
+    }
+
+    .bar {
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 14px 16px;
+    }
+
+    .crumbs {
+      flex-wrap: wrap;
+      flex-basis: 100%;
+    }
+
+    .actions {
+      flex-wrap: wrap;
+    }
+
+    .columns {
+      flex-direction: column;
+      align-items: stretch;
+      padding: 16px;
+    }
+
+    .side {
+      inline-size: auto;
+    }
+
+    /* A flow is edited on a computer: at phone width the editor only reads (Supervisor, 10.12). */
+    .editor[data-flow] .phoneHidden {
+      display: none;
+    }
   }
 }

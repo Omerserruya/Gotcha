@@ -33,6 +33,7 @@ import {
   refundChip,
   cancelledChip,
   money,
+  productIdOf,
   type Locale,
   type CommerceAgentPermissions,
 } from "./commerce-context.service";
@@ -105,6 +106,7 @@ export function mapWooOrderCard(o: any, storeUrl: string, locale: Locale, matche
     title: String(li?.name ?? ""),
     quantity: Number(li?.quantity) || 1,
     imageUrl: imageOf(li),
+    productId: productIdOf(li),
   }));
   const shownQty = items.reduce((n, i) => n + i.quantity, 0);
   const totalQty = lines.reduce((n, li) => n + (Number(li?.quantity) || 1), 0);
@@ -113,6 +115,7 @@ export function mapWooOrderCard(o: any, storeUrl: string, locale: Locale, matche
   const detail: OrderDetail = {
     lineItems: lines.map((li) => ({
       lineItemId: String(li?.id ?? ""),
+      productId: productIdOf(li),
       title: String(li?.name ?? ""),
       sku: li?.sku ? String(li.sku) : undefined,
       quantity: Number(li?.quantity) || 1,

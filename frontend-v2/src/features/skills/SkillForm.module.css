@@ -26,10 +26,10 @@
 
   .eyebrow {
     margin: 0;
-    font-family: var(--font-mono);
+    font-family: var(--font-eyebrow);
     font-size: 9.5px;
     font-weight: 500;
-    letter-spacing: 0.18em;
+    letter-spacing: calc(0.18em * var(--eyebrow-tracking));
     text-transform: uppercase;
     color: var(--text-subtle);
   }
@@ -38,6 +38,11 @@
     display: grid;
     grid-template-columns: minmax(0, 1.2fr) minmax(0, 1.6fr) minmax(0, 0.8fr);
     gap: 10px;
+  }
+
+  /* The flow editor's Details: a 380px side, one field a row (Supervisor, 10.12). */
+  .form[data-narrow] .identity {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .field {

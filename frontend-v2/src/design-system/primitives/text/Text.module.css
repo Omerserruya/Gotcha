@@ -92,7 +92,7 @@
    * with the heading under it, and it is everywhere in this design.
    */
   .eyebrow {
-    font-family: var(--font-mono);
+    font-family: var(--font-eyebrow);
     font-size: var(--font-size-eyebrow);
     font-weight: var(--font-weight-medium);
     letter-spacing: var(--letter-spacing-eyebrow);

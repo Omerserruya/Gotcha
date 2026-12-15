@@ -10,9 +10,12 @@ import { loadTemplates } from '@/features/outreach/load-templates';
 import { TaskCards } from '@/features/outreach/TaskCards';
 import { Link } from '@/i18n/navigation';
 import { Drawer } from '@/shell/Drawer';
+import { CAMPAIGNS_ROLE_GATE } from '@/features/outreach/campaigns-gate';
 import { loadOutreach } from '@/features/outreach/load-outreach';
 import { InFlightList, MonthStrip } from '@/features/outreach/OutreachLists';
 import styles from '@/features/outreach/Outreach.module.css';
+import { passesRoleGate } from '@/permissions/backend-role';
+import { loadPermissions } from '@/shell/load-permissions';
 import { PageContainer } from '@/shell/PageContainer';
 import { pageMetadata } from '@/shell/page-metadata';
 import { ltr } from '@/lib/bidi';
@@ -71,12 +74,26 @@ export default async function Page({
   const tch = await getTranslations('channels');
   const params = await searchParams;
   const creating = params.create === 'campaign';
-  const [{ inFlight, finished, unavailable }, channelData, templateData] = await Promise.all([
-    loadOutreach(),
-    loadChannels(),
-    // The drawer's templates, only when it is open.
-    creating ? loadTemplates() : Promise.resolve(null),
-  ]);
+  /*
+   * ★★ CAMPAIGNS ARE ADMINS' (14.12). /api/broadcasts answers only its role
+   * gate, and this page is in the nav for anyone who may call: a person it
+   * would refuse is never sent to ask, and is never told a read failed. The
+   * page keeps its title; templates and calls, beside it, are theirs.
+   */
+  const { roleKey } = await loadPermissions();
+  const notCampaigns = (
+    <PageContainer layout="screen" title={t('screenTitle')} description={t('description')}>
+      {null}
+    </PageContainer>
+  );
+  if (passesRoleGate(CAMPAIGNS_ROLE_GATE, roleKey) === false) return notCampaigns;
+  const [{ inFlight, finished, unavailable, forbidden }, channelData, templateData] =
+    await Promise.all([
+      loadOutreach(),
+      loadChannels(),
+      // The drawer's templates, only when it is open.
+      creating ? loadTemplates() : Promise.resolve(null),
+    ]);
   const wanted = params.campaign;
 
   /*
@@ -132,6 +149,7 @@ export default async function Page({
     </Drawer>
   ) : null;
 
+  if (forbidden) return notCampaigns;
   if (unavailable || inFlight === null || finished === null) {
     return (
       <PageContainer

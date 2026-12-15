@@ -144,6 +144,12 @@ describe('★★ /checkout - the emailed link, and the product’s fallback', ()
     });
   });
 
+  it('★ nothing, closed for a card: the card screen, never unavailable', async () => {
+    loadMine.mockResolvedValue({ kind: 'cardRequired' });
+    await expect(open(Entry as Page)).rejects.toThrow('REDIRECT');
+    expect(redirectedTo()?.href).toBe('/checkout/payment-required');
+  });
+
   it('nothing, and none open: unavailable', async () => {
     loadMine.mockResolvedValue({ kind: 'none' });
     await open(Entry as Page);

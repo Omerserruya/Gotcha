@@ -137,7 +137,7 @@
     margin: 0;
     padding: 11px 18px;
     background-color: var(--table-head-surface);
-    font-family: var(--font-mono);
+    font-family: var(--font-eyebrow);
     font-size: var(--font-size-eyebrow);
     font-weight: var(--font-weight-medium);
     letter-spacing: var(--letter-spacing-eyebrow-rail);
@@ -380,7 +380,7 @@
     justify-content: space-between;
     margin: 0;
     padding: 0 var(--space-10) var(--space-8);
-    font-family: var(--font-mono);
+    font-family: var(--font-eyebrow);
     font-size: var(--font-size-eyebrow);
     font-weight: var(--font-weight-medium);
     letter-spacing: var(--letter-spacing-eyebrow-rail);

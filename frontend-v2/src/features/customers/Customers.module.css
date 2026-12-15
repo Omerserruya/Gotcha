@@ -1200,7 +1200,7 @@
     margin: 0 0 var(--space-10);
     font-size: 9px;
     font-weight: var(--font-weight-medium);
-    font-family: var(--font-mono);
+    font-family: var(--font-eyebrow);
     letter-spacing: var(--letter-spacing-eyebrow-rail);
     text-transform: uppercase;
     color: var(--text-subtle);
@@ -1839,6 +1839,13 @@
     color: var(--text-subtle);
   }
 
+  /* F4.1: the quiet line under a product - the qty's size and colour. */
+  .ordersTab .orderTogether {
+    display: block;
+    font-size: 11.5px;
+    color: var(--text-subtle);
+  }
+
   .ordersTab .orderItemPrice {
     flex: none;
     font-size: 12.5px;
@@ -2342,7 +2349,7 @@
 
   .reachEyebrow {
     margin: 0;
-    font-family: var(--font-mono);
+    font-family: var(--font-eyebrow);
     font-size: 9px;
     font-weight: var(--font-weight-medium);
     letter-spacing: 1.62px;
@@ -2577,5 +2584,111 @@
     font: inherit;
     color: var(--frame-text-muted);
     cursor: pointer;
+  }
+
+  /*
+   * What happened after a conversation (13.12): small and quiet inside the
+   * card, under its foot. A hairline above, 12px lines, the spine's chips.
+   */
+  .after {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    margin-block-start: var(--space-4);
+    padding-block-start: var(--space-8);
+    border-block-start: 1px solid var(--border-default);
+  }
+
+  .afterList {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .afterLine {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px 7px;
+    min-inline-size: 0;
+    font-size: 12px;
+    color: var(--intent-neutral-text);
+  }
+
+  .afterLine[data-status='running'] .afterText {
+    color: var(--text-subtle);
+  }
+
+  .afterIcon {
+    flex: none;
+    display: inline-grid;
+    place-items: center;
+    inline-size: 18px;
+    block-size: 18px;
+    border-radius: 5px;
+    background-color: var(--panel-inset);
+    color: var(--text-subtle);
+  }
+
+  .afterLogo {
+    inline-size: 12px;
+    block-size: 12px;
+    object-fit: contain;
+  }
+
+  .afterText {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .afterSummary {
+    min-inline-size: 0;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    color: var(--text-primary);
+  }
+
+  .afterLine:has(.afterSummary) {
+    align-items: flex-start;
+  }
+
+  .afterLive {
+    flex: none;
+    font-size: 10.5px;
+    color: var(--text-subtle);
+  }
+
+  .after .spineChip {
+    text-decoration: none;
+  }
+
+  .afterMore > summary {
+    inline-size: fit-content;
+    font-size: 11px;
+    color: var(--text-subtle);
+    cursor: pointer;
+  }
+
+  .afterMore > summary:focus-visible,
+  .after a.spineChip:focus-visible {
+    outline: var(--border-width-thick) solid var(--border-focus);
+    outline-offset: 2px;
+  }
+
+  .afterMore[open] > summary {
+    margin-block-end: 5px;
+  }
+
+  .afterUnread {
+    margin: var(--space-8) 0 0;
+    font-size: 11.5px;
+    color: var(--text-subtle);
   }
 }

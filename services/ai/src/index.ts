@@ -6,6 +6,8 @@ import aiAssistRoutes from "./routes/ai-assist";
 import knowledgeRoutes from "./routes/knowledge";
 import cannedRepliesRoutes from "./routes/canned-replies";
 import productsIndexRoutes from "./routes/products-index";
+import instagramContentRoutes, { internalRouter as instagramContentInternalRoutes } from "./routes/instagram-content";
+import commentJudgeInternalRoutes from "./routes/comment-judge";
 import knowledgeIngestRoutes from "./routes/knowledge-ingest";
 import knowledgeOauthRoutes from "./routes/knowledge-oauth";
 import productVideosInternalRoutes from "./routes/product-videos-internal";
@@ -23,6 +25,7 @@ import customApiAdminRoutes from "./routes/custom-api-admin";
 import mcpServerRoutes from "./routes/mcp-servers";
 import customDbAdminRoutes from "./routes/custom-db-admin";
 import connectorsAdminRoutes from "./routes/connectors-admin";
+import mondayOrderStatusRoutes from "./routes/monday-order-status";
 import agentScoreRoutes from "./routes/agent-scores";
 import aiAgentRoutes from "./routes/ai-agents";
 import agentSkillRoutes from "./routes/agent-skills";
@@ -112,9 +115,9 @@ if (process.env.OPENAI_API_KEY) {
   setProvider(new OpenAIProvider(
     process.env.OPENAI_API_KEY,
     process.env.OPENAI_BASE_URL || undefined,
-    process.env.OPENAI_DEFAULT_MODEL || undefined,
+    getDefaultModel(),
   ));
-  console.log("AI provider: OpenAI initialized (model: %s)", process.env.OPENAI_DEFAULT_MODEL || getDefaultModel());
+  console.log("AI provider: OpenAI initialized (model: %s)", getDefaultModel());
 } else {
   console.warn("AI provider: No OPENAI_API_KEY set - using stub provider");
 }
@@ -135,10 +138,15 @@ app.use("/api", internalVoiceLearnRoutes);
 app.use("/api", internalRelevanceRoutes);
 app.use("/api/ai-assist", aiAssistRoutes);
 app.use("/api/knowledge-bases", knowledgeRoutes);
+// Before /api/products: the brand's Instagram content and its matched products (Instagram plan P2, F2.1).
+app.use("/api/products/instagram-content", instagramContentRoutes);
 app.use("/api/products", productsIndexRoutes);
 app.use("/api", knowledgeIngestRoutes);
 app.use("/api/knowledge", knowledgeOauthRoutes);
 app.use("/api/internal/videos", productVideosInternalRoutes);
+app.use("/api/internal/instagram-content", instagramContentInternalRoutes);
+// The comment judge (P4): outside /api, so the gateway never routes to it (Backend-Team 12-14).
+app.use("/internal/comment-judge", commentJudgeInternalRoutes);
 app.use("/api/system-chat", systemChatRoutes);
 app.use("/api/tools", toolRoutes);
 // CRM OAuth (Zoho) must mount BEFORE integrationRoutes - the latter applies
@@ -151,6 +159,8 @@ app.use("/api/integrations", calendarOauthRoutes);
 // WooCommerce key-generation flow - the store POSTs to an unauthenticated
 // callback, so it too must mount before integrationRoutes.
 app.use("/api/integrations", woocommerceOauthRoutes);
+// Monday order-status setup: its own gates, before integrationRoutes' router-level one.
+app.use("/api/integrations", mondayOrderStatusRoutes);
 app.use("/api/integrations", integrationRoutes);
 app.use("/api/scheduler", schedulerAdminRoutes);
 app.use("/api", funnelAdminRoutes);
@@ -300,6 +310,14 @@ startKnowledgeSyncScheduler();
 // with PRODUCT_INDEX_SEARCH on. See services/product-index-sync.service.ts.
 import { startProductIndexScheduler } from "./services/product-index-sync.service";
 startProductIndexScheduler();
+// Product photos described once for matching a customer's picture (Instagram plan P2). VISUAL_DESCRIBE=off turns it off.
+import { startVisualDescribeScheduler } from "./services/visual-match.service";
+startVisualDescribeScheduler().catch((err) => console.error("[visual-describe] failed to start:", err?.message));
+import { startBoughtTogetherScheduler } from "./services/bought-together.service";
+startBoughtTogetherScheduler().catch((err) => console.error("[bought-together] failed to start:", err?.message));
+// A feature that went quiet (2026-12-14): daily at noon, a feature with calls yesterday and none today is reported.
+import { startFeatureSilenceScheduler } from "./services/feature-silence.service";
+startFeatureSilenceScheduler().catch((err) => console.error("[feature-silence] failed to start:", err?.message));
 // Relevance labels for every conversation of every tenant unless RELEVANCE_CLASSIFY_EXCLUDE names it ("*" = none).
 import { startRelevanceWorker } from "./workers/relevance/worker";
 startRelevanceWorker();

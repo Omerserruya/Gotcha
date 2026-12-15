@@ -15,6 +15,7 @@ import { validateTwilioSignature } from "../../ws/twilio-frames";
 import type {
   AttachMediaStreamInput,
   ClientAccessToken,
+  MobilePlatform,
   DialConferenceParticipantInput,
   OutboundConferenceTwimlInput,
   ValidateInboundSignatureInput,
@@ -31,6 +32,8 @@ export interface TwilioProviderCredentials {
   apiKeySecret: string;
   twimlAppSid: string;
   callerId: string;
+  /** Twilio Push Credential sids (sids only), per mobile platform. */
+  pushCredentialSids?: { ios?: string | null; android?: string | null };
 }
 
 export interface TwilioProviderOptions {
@@ -66,7 +69,12 @@ export class TwilioProvider implements VoiceProvider {
     return this.creds.callerId || null;
   }
 
-  mintClientAccessToken(input: { agentIdentity: string; ttlSeconds?: number }): ClientAccessToken {
+  pushCredentialSidFor(platform: MobilePlatform): string | null {
+    const sid = this.creds.pushCredentialSids?.[platform];
+    return sid ? sid : null;
+  }
+
+  mintClientAccessToken(input: { agentIdentity: string; ttlSeconds?: number; pushCredentialSid?: string }): ClientAccessToken {
     if (!this.isClientConfigured) {
       throw new Error(
         "twilio_client_not_configured: minting access tokens requires accountSid, apiKeySid, apiKeySecret, twimlAppSid",
@@ -84,7 +92,8 @@ export class TwilioProvider implements VoiceProvider {
     );
     const voiceGrant = new VoiceGrant({
       outgoingApplicationSid: this.creds.twimlAppSid,
-      incomingAllow: false,
+      incomingAllow: Boolean(input.pushCredentialSid),
+      ...(input.pushCredentialSid ? { pushCredentialSid: input.pushCredentialSid } : {}),
     });
     token.addGrant(voiceGrant);
 

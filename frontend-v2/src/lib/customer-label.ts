@@ -19,6 +19,50 @@ const PHONE_CHANNELS = new Set(['WHATSAPP', 'VOICE', 'SMS']);
 
 const PHONE = /^\+?\d{8,15}$/;
 
+/**
+ * Channels whose external id is OUR key for the visitor - a website chat's
+ * widget session ("sess_…") - not a way to reach anyone. Never shown: a
+ * nameless website visitor is unnamed, not their session id (Backend
+ * a666f8f9e, 14.12: an anonymous visitor is now stored with no name).
+ */
+const SESSION_ID_CHANNELS = new Set(['WEBCHAT', 'SHOPIFY_LIVE_CHAT']);
+
+/**
+ * ★★ BACKEND'S OLD WORDS FOR NOBODY, STORED AS A NAME (Supervisor, 14.12).
+ * Before a666f8f9e a nameless widget visitor was saved as "Visitor from
+ * <host>" (and some rows as "Website Visitor"). Those rows stay - prod too,
+ * and rewriting them is a data write - so the screen reads them as no name:
+ * the contracts drop them (`customerNameSchema`), and the visitor word says it.
+ */
+const PLACEHOLDER_NAMES = [/^visitor from\s/i, /^website visitor$/i];
+
+export function isPlaceholderName(name: string | null | undefined): boolean {
+  const value = name?.trim() ?? '';
+  return value !== '' && PLACEHOLDER_NAMES.some((pattern) => pattern.test(value));
+}
+
+/** The name as stored, or `null` for Backend's placeholder. Not trimmed: the stored text, as is. */
+export function realName<T extends string | null | undefined>(name: T): T | null {
+  return isPlaceholderName(name) ? null : name;
+}
+
+/** An external id to show, or `null`: a website or store chat's id is our session key, never shown. */
+export function shownExternalId(
+  channel: string | null | undefined,
+  id: string | null | undefined,
+): string | null {
+  if (visitorChannel(channel)) return null;
+  return id?.trim() ? id : null;
+}
+
+/** A website or store chat: a nameless person there is a visitor, said in the screen's words. */
+export function visitorChannel(
+  channel: string | null | undefined,
+): 'WEBCHAT' | 'SHOPIFY_LIVE_CHAT' | null {
+  const upper = channel?.toUpperCase();
+  return upper === 'WEBCHAT' || upper === 'SHOPIFY_LIVE_CHAT' ? upper : null;
+}
+
 function isPhoneChannel(channel: string | null | undefined): boolean {
   return !!channel && PHONE_CHANNELS.has(channel.toUpperCase());
 }
@@ -63,7 +107,8 @@ export function customerLabel(row: Labelled): CustomerLabel | null {
   if (name && !(isPhoneChannel(row.channel) && PHONE.test(name))) {
     return { kind: 'name', name };
   }
-  const handle = row.customerExternalId?.trim() || name;
+  const sessionKey = !!row.channel && SESSION_ID_CHANNELS.has(row.channel.toUpperCase());
+  const handle = (sessionKey ? '' : row.customerExternalId?.trim()) || name;
   return handle ? { kind: 'handle', handle: phoneForReading(row.channel, handle) } : null;
 }
 
@@ -72,4 +117,19 @@ export function customerLabelText(row: Labelled): string | null {
   const label = customerLabel(row);
   if (label === null) return null;
   return label.kind === 'name' ? label.name : label.handle;
+}
+
+/**
+ * The word for nobody named (14.12, Supervisor): a website or store-chat
+ * visitor is "Website visitor" - the customer list's own approved word -
+ * and anyone else is `someone`. Backend stores an anonymous visitor with no
+ * name, so this is what most website chats read.
+ */
+export function unnamedFor(
+  channel: string | null | undefined,
+  someone: string,
+  customers: (key: string) => string,
+): string {
+  const visitor = visitorChannel(channel);
+  return visitor ? customers(`list.generic.${visitor}`) : someone;
 }

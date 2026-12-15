@@ -20,7 +20,7 @@
  * else, and stops after a round that learned nothing.
  */
 import { prisma, historicalIntelligenceQueue, withHistoricalRecords } from "@chatcenter/shared";
-import { initAIService, getDefaultModel } from "../services/ai.service";
+import { initAIService, getDefaultModel, getMicroModel } from "../services/ai.service";
 import * as stage from "../services/historical-intelligence/customer-learning.stage";
 
 export const IMPORT_ID = "cmweqwb6y00ipkdj30mmzm9rt";
@@ -50,7 +50,7 @@ export async function relearn(opts: { apply: boolean; log?: (s: string) => void 
   if (!("FACT_CATEGORIES" in stage) || !("cutAtWord" in stage)) stop("the memory fix is not in this container's code");
 
   initAsTheAiProcess();
-  log(`ai service initialised (model ${getDefaultModel()}, micro ${process.env.OPENAI_MICRO_MODEL || "gpt-5-nano"})`);
+  log(`ai service initialised (model ${getDefaultModel()}, micro ${getMicroModel()})`);
 
   const imp = await prisma.historicalImport.findFirst({ where: { id: IMPORT_ID }, select: { tenantId: true, status: true } });
   if (!imp) stop("import not found");

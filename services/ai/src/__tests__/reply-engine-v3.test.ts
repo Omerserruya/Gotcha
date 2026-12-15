@@ -3,7 +3,7 @@
  * switch, the cues ("היי" fetches nothing), one call by default, the router, the budget, the verifier (one re-ask,
  * then a hand-over; nothing deleted), the done-action rule, the card, the abort until the first side effect.
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const H = vi.hoisted(() => ({
   history: [] as any[],
@@ -40,7 +40,7 @@ vi.mock("../services/reply-engine/skills", async (orig) => ({ ...((await orig())
 vi.mock("../services/connectors/integration-framework", () => ({ executeAdapterTool: vi.fn(), registerAdapter: vi.fn() }));
 
 import { personDecides } from "../services/reply-engine/v3/owner-rule-check";
-import { runV3Turn, STORE_DECIDES, withoutCardTalk, isFragment, withoutNotKnown, passesOn, wrongScript, withoutStrayLetter, ownerRuleNotMet, variantAnswered, selfPromise, repeatsPrevious, resolvableHandoff, resolveInstruction, commitsOnClaim, maskPhones, bindingMissingFact, styleOnlyFailure, maskPersonal, allowedHandoffReason, standaloneQuery, factHandoff, V3_FOLLOW_UP_MS, SHIPPING_ASK, SHIPPING_NOTE, repeatsRecent, SHARED_MEDIA_NOTE, shippingFollowUp, asksAgain, namedAcrossScripts } from "../services/reply-engine/v3/engine";
+import { runV3Turn, STORE_DECIDES, withoutCardTalk, isFragment, withoutNotKnown, passesOn, wrongScript, withoutStrayLetter, ownerRuleNotMet, variantAnswered, selfPromise, repeatsPrevious, resolvableHandoff, resolveInstruction, commitsOnClaim, maskPhones, bindingMissingFact, styleOnlyFailure, maskPersonal, allowedHandoffReason, standaloneQuery, factHandoff, V3_FOLLOW_UP_MS, SHIPPING_ASK, SHIPPING_NOTE, repeatsRecent, SHARED_MEDIA_NOTE, IG_CONTEXT_NOTES, shippingFollowUp, asksAgain, namedAcrossScripts } from "../services/reply-engine/v3/engine";
 import { v3Enabled } from "../services/reply-engine/v3/flags";
 import { keywordCues, taskType, smallTalk, CUE_PHRASES, embeddingCues, resetCueCache } from "../services/reply-engine/v3/cues";
 import { verifyTurn, sizesAreTheCustomers } from "../services/reply-engine/v3/verify";
@@ -64,7 +64,9 @@ function deps(responses: any[], extra: any = {}) {
   const runTools = vi.fn(async (_env: any, calls: any[]) => calls.map((c) => ({ callId: c.id, tool: c.function.name, args: {}, decision: "allow", content: /cancel/.test(c.function.name) ? "{\"ok\":true,\"status\":\"cancelled\"}" : "{\"status\":\"processing\"}", ms: 5, outcome: "ok" })));
   const markSideEffect = vi.fn(async () => {});
   const audit = vi.fn(async () => ({ id: "au1" }));
-  return { generate, knowledge, adapter, runTools, markSideEffect, audit, embed: vi.fn(async (xs: string[]) => xs.map((x) => (Object.values(CUE_PHRASES).flat().includes(x) ? [1, 0] : [0, 1]))), now: () => Date.now(), ...extra };
+  // The picture match (P2) answers "none" unless a test gives its own: the real one reads the DB and the model.
+  const visual = { match: vi.fn(async () => ({ confidence: "none", products: [], reason: "test", described: null, candidates: 0, usage: { calls: 0, inputTokens: 0, outputTokens: 0, ms: 0 } })), confirmed: vi.fn(async () => []) };
+  return { generate, knowledge, adapter, runTools, markSideEffect, audit, visual, embed: vi.fn(async (xs: string[]) => xs.map((x) => (Object.values(CUE_PHRASES).flat().includes(x) ? [1, 0] : [0, 1]))), now: () => Date.now(), ...extra };
 }
 const IN = { tenantId: "t1", conversationId: "c1", aiAgentId: "a1", turnId: "turn1" };
 const say = (body: string) => { H.history = [{ direction: "INBOUND", body, createdAt: new Date() }]; return { ...IN, incomingMessage: body }; };
@@ -117,7 +119,7 @@ describe("cues and the router", () => {
     const r = await runV3Turn(say("היי"), d);
     expect(r.reply).toBe("היי, איך אפשר לעזור?");
     expect(d.generate).toHaveBeenCalledTimes(1);
-    expect((d.generate.mock.calls[0] as any)[0].model).toBe("gpt-5-nano");
+    expect((d.generate.mock.calls[0] as any)[0].model).toBe("gpt-6-luna"); // gpt-5-nano retired 2026-12-11
     expect(d.knowledge).not.toHaveBeenCalled();
     expect(d.adapter).not.toHaveBeenCalled();
     expect(r.trace).toMatchObject({ engine: "v3", router: "micro", taskType: "simple", outcome: "answered" });
@@ -1997,6 +1999,22 @@ describe("★ the customer's photo reaches the model (2026-11-27, item D)", () =
     expect((r.trace as any).imagesEarlier).toBe(1);
     expect(JSON.stringify((d.generate.mock.calls[0] as any)[0].messages)).toMatch(/\[ATTACHED img1\]/);
   });
+  it("★ a new photo is the turn's only photo: the previous turn's photo does not come along (2026-12-14, test org A2)", async () => {
+    const images = vi.fn(async (_t: string, rows: any[]) => rows.map(() => ({ type: "image_url", image_url: { url: "data:image/png;base64,AAAA", detail: "auto" } })));
+    const d = deps([respond({ reply: "זה ג'קט אלורי בז'.", claims: [] })], { knowledge: vi.fn(async () => ""), businessLanguage: async () => "he", images: images as any });
+    const t = Date.now();
+    H.history = [
+      { id: "img1", direction: "INBOUND", body: "מה הגקט הזה", messageType: "image", mediaUrl: "/api/uploads/0f8fad5b-d9cb-469f-a165-70867728950e.jpg", createdAt: new Date(t - 120_000) },
+      { id: "out1", direction: "OUTBOUND", body: "זה בלייזר סלינה בז'.", createdAt: new Date(t - 110_000) },
+      { id: "img2", direction: "INBOUND", body: "מזהה את זה?", messageType: "image", mediaUrl: "/api/uploads/1a2b3c4d-d9cb-469f-a165-70867728950e.jpg", createdAt: new Date(t) },
+    ];
+    const r = await runV3Turn({ ...IN, incomingMessage: "מזהה את זה?" }, d);
+    expect((images.mock.calls[0] as any)[1].map((m: any) => m.id)).toEqual(["img2"]);
+    expect((r.trace as any).imagesEarlier).toBeUndefined();
+    const sent = JSON.stringify((d.generate.mock.calls[0] as any)[0].messages);
+    expect(sent).toMatch(/\[ATTACHED img2\]/);
+    expect(sent).not.toMatch(/\[ATTACHED img1\]/);
+  });
   it("★ a photo that did not reach the model is logged with its reason and keeps \"cannot see\"", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const d = deps([respond({ reply: "לא הצלחתי לפתוח את התמונה, אפשר לשלוח שוב?", claims: [] })], { knowledge: vi.fn(async () => ""), businessLanguage: async () => "he", images: vi.fn(async () => ({ parts: [], attached: [], failed: [{ id: "img1", reason: "status", detail: "404" }] })) as any });
@@ -3077,6 +3095,337 @@ describe("★ a shared reel: what can be read is read, and it is asked about onc
   });
 });
 
+describe("★ Instagram context: the story or post she means is seen, and said only when it is (2026-12-14, B1.4)", () => {
+  const ctxOf = (d: any) => JSON.stringify((d.generate.mock.calls[0] as any[])[0].messages);
+  const IMG = "/api/uploads/0f8fad5b-d9cb-469f-a165-70867728950e.jpg";
+  const part = { type: "image_url", image_url: { url: "data:image/png;base64,AAAA", detail: "auto" } };
+  it("★ a reply to the brand's story with its picture attached: the story note, not \"you cannot see it\"", async () => {
+    H.stores = [];
+    const d = deps([respond({ reply: "כן, השמלה מהסטורי קיימת גם בשחור.", claims: [] })], { knowledge: vi.fn(async () => ""), businessLanguage: async () => "he", images: vi.fn(async () => ({ parts: [part], attached: ["s1"], failed: [] })) as any });
+    H.history = [{ id: "s1", direction: "INBOUND", body: "יש את זה בשחור?", messageType: "text", mediaUrl: IMG, metadata: { igContext: { kind: "story_reply", mediaType: "image", mediaUrl: IMG } }, createdAt: new Date() }];
+    await runV3Turn({ ...IN, incomingMessage: "יש את זה בשחור?" }, d);
+    expect(ctxOf(d)).toContain("is a reply to one of the business's Instagram stories");
+    expect(ctxOf(d)).not.toContain("You cannot watch it");
+  });
+  it("★ a shared post whose picture did not attach keeps the shared-media note and claims no picture", async () => {
+    H.stores = [];
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const d = deps([respond({ reply: "מה תרצי לדעת על הפוסט?", claims: [] })], { knowledge: vi.fn(async () => ""), businessLanguage: async () => "he", images: vi.fn(async () => ({ parts: [], attached: [], failed: [{ id: "p1", reason: "status" }] })) as any });
+    H.history = [{ id: "p1", direction: "INBOUND", body: "[Shared post]", messageType: "text", mediaUrl: IMG, metadata: { igContext: { kind: "post_share", mediaType: "image", mediaUrl: IMG } }, createdAt: new Date() }];
+    await runV3Turn({ ...IN, incomingMessage: "[Shared post]" }, d);
+    expect(ctxOf(d)).toContain("You cannot watch it");
+    for (const note of Object.values(IG_CONTEXT_NOTES)) expect(ctxOf(d)).not.toContain(note.split("\n")[1].slice(0, 40));
+    warn.mockRestore();
+  });
+  it("a story reply whose image failed: no note claiming a picture", async () => {
+    H.stores = [];
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const d = deps([respond({ reply: "לאיזה פריט את מתכוונת?", claims: [] })], { knowledge: vi.fn(async () => ""), businessLanguage: async () => "he", images: vi.fn(async () => ({ parts: [], attached: [], failed: [{ id: "s1", reason: "status" }] })) as any });
+    H.history = [{ id: "s1", direction: "INBOUND", body: "כמה זה?", messageType: "text", mediaUrl: IMG, metadata: { igContext: { kind: "story_reply", mediaType: "image", mediaUrl: IMG } }, createdAt: new Date() }];
+    await runV3Turn({ ...IN, incomingMessage: "כמה זה?" }, d);
+    expect(ctxOf(d)).not.toContain(IG_CONTEXT_NOTES.story_reply.split("\n")[1].slice(0, 40));
+    warn.mockRestore();
+  });
+});
+
+describe("★ which store product is in her picture: a fixed note, only when there is a picture (2026-12-14, P2)", () => {
+  const ctxOf = (d: any) => JSON.stringify((d.generate.mock.calls[0] as any[])[0].messages);
+  // Matching runs only for tenants with product cards on (Supervisor 12-14).
+  beforeEach(() => { process.env.MESSAGING_CARDS = "on"; delete process.env.MESSAGING_CARDS_TENANTS; });
+  afterEach(() => { delete process.env.MESSAGING_CARDS; delete process.env.MESSAGING_CARDS_TENANTS; });
+  const IMG = "/api/uploads/0f8fad5b-d9cb-469f-a165-70867728950e.jpg";
+  const part = { type: "image_url", image_url: { url: "data:image/png;base64,AAAA", detail: "auto" } };
+  const photoTurn = (visual: any, reply = "זו השמלה שלנו, באיזו מידה?") => {
+    H.stores = [];
+    const d = deps([respond({ reply, claims: [] })], { knowledge: vi.fn(async () => ""), businessLanguage: async () => "he", images: vi.fn(async () => ({ parts: [part], attached: ["i1"], failed: [] })) as any, visual } as any);
+    H.history = [{ id: "i1", direction: "INBOUND", body: "", messageType: "image", mediaUrl: IMG, metadata: {}, createdAt: new Date() }];
+    return d;
+  };
+  const result = (confidence: string, ids: Array<[string, string]>) => ({ confidence, products: ids.map(([productId, title]) => ({ productId, storeKey: "s", title, imageUrl: null, permalink: null, score: 1 })), reason: "", described: null, candidates: 3, usage: { calls: 3, inputTokens: 0, outputTokens: 0, ms: 0 } });
+
+  it("★ high: the product's catalogue title and id, and no price or stock in the note", async () => {
+    const match = vi.fn(async () => result("high", [["p7", "Linen midi dress"]]));
+    const d = photoTurn({ match });
+    await runV3Turn({ ...IN, incomingMessage: "יש את זה?" }, d);
+    expect(match).toHaveBeenCalledTimes(1);
+    expect((match.mock.calls[0] as any)[1]).toMatchObject({ url: IMG, cacheKey: "msg:i1" });
+    expect(ctxOf(d)).toContain('The picture shows this store product: \\"Linen midi dress\\" (product id p7)');
+    expect(ctxOf(d)).toContain("never from this note");
+  });
+  it("★ a real turn (its rows loaded by id) matches her own photo (2026-12-14, test org A2: no match ever ran)", async () => {
+    const match = vi.fn(async () => result("high", [["2544", "בלייזר סלינה בז'"]]));
+    const d = photoTurn({ match });
+    const prismaMod: any = await import("@chatcenter/shared");
+    const findMany = prismaMod.prisma.message.findMany;
+    findMany.mockClear();
+    const r = await runV3Turn({ ...IN, incomingMessage: "מה הגקט הזה", inboundIds: ["i1"] }, d);
+    const byId = findMany.mock.calls.map((c: any) => c[0]).find((q: any) => q?.where?.id?.in);
+    expect(byId.select).toMatchObject({ direction: true, mediaUrl: true, messageType: true });
+    expect(match).toHaveBeenCalledTimes(1);
+    expect((r.trace as any).visualMatch).toMatchObject({ confidence: "high", products: ["2544"] });
+  });
+  it("★ medium (look-alikes, Omer 12-14): all of them offered as options, none singled out, never in stock before she chooses", async () => {
+    const d = photoTurn({ match: vi.fn(async () => result("medium", [["p1", "Black dress"], ["p2", "White dress"]])) });
+    await runV3Turn({ ...IN, incomingMessage: "יש את זה?" }, d);
+    expect(ctxOf(d)).toContain("which look alike");
+    expect(ctxOf(d)).toContain("(product id p1)");
+    expect(ctxOf(d)).toContain("(product id p2)");
+    expect(ctxOf(d)).toContain("Offer all of them to the customer as options");
+    expect(ctxOf(d)).toContain("Do not single one out");
+  });
+  const look = (parts: Array<[string, "high" | "medium", Array<[string, string]>]>) => {
+    const r: any = result("medium", parts.map(([, , ps]) => ps[0]));
+    r.look = parts.map(([item, confidence, ps]) => ({ item, confidence, products: result("medium", ps).products, reason: "" }));
+    return r;
+  };
+  const cardsOf = (send: any) => (send.mock.calls[0] as any)[0].products.map((x: any) => x.productId);
+  it("★ a look (Omer 12-14): every item named and carded, high items first, each product once", async () => {
+    const m = look([["pants", "medium", [["31", "מכנס רחב"], ["32", "מכנס ישר"]]], ["blazer", "high", [["21", "בלייזר סלינה"]]], ["shirt", "high", [["11", "חולצת פשתן"]]]]);
+    const d = photoTurn({ match: vi.fn(async () => m) }, "איזה לוק יפה!");
+    const sendShopifyProducts = vi.fn(async () => ({ ok: true }));
+    (d as any).productTurn = vi.fn(async () => ({ sendShopifyProducts }));
+    const r = await runV3Turn({ ...IN, incomingMessage: "יש לכם את זה?" }, d);
+    expect(ctxOf(d)).toContain("a look with several items");
+    expect(ctxOf(d)).toContain('- blazer: the store product \\"בלייזר סלינה\\" (product id 21)');
+    expect(ctxOf(d)).toContain("- pants: possibly");
+    expect(r.reply).toBe("איזה לוק יפה!\n• בלייזר סלינה\n• חולצת פשתן\n• מכנס רחב");
+    expect((r.trace as any).picturePicks).toEqual({ source: "look", n: 3 });
+    expect(cardsOf(sendShopifyProducts)).toEqual(["21", "11", "31"]);
+  });
+  it("a look the reply already names: nothing added, the cards still come", async () => {
+    const said = "זה בלייזר סלינה עם חולצת פשתן";
+    const m = look([["blazer", "high", [["21", "בלייזר סלינה"]]], ["shirt", "high", [["11", "חולצת פשתן"]]]]);
+    const d = photoTurn({ match: vi.fn(async () => m) }, said);
+    const sendShopifyProducts = vi.fn(async () => ({ ok: true }));
+    (d as any).productTurn = vi.fn(async () => ({ sendShopifyProducts }));
+    const r = await runV3Turn({ ...IN, incomingMessage: "יש לכם את זה?" }, d);
+    expect(r.reply).toBe(said);
+    expect((r.trace as any).mediumNamesAdded).toBeUndefined();
+    expect(cardsOf(sendShopifyProducts).sort()).toEqual(["11", "21"]);
+  });
+  it("a look carries at most four cards; a medium match stays at three", async () => {
+    const m = look([["a", "high", [["1", "מוצר אחד"]]], ["b", "high", [["2", "מוצר שתיים"]]], ["c", "high", [["3", "מוצר שלוש"]]], ["d", "high", [["4", "מוצר ארבע"]]], ["e", "high", [["5", "מוצר חמש"]]]]);
+    const d1 = photoTurn({ match: vi.fn(async () => m) }, "יפה!");
+    const s1 = vi.fn(async () => ({ ok: true }));
+    (d1 as any).productTurn = vi.fn(async () => ({ sendShopifyProducts: s1 }));
+    await runV3Turn({ ...IN, incomingMessage: "יש לכם את זה?" }, d1);
+    expect(cardsOf(s1)).toEqual(["1", "2", "3", "4"]);
+    const d2 = photoTurn({ match: vi.fn(async () => result("medium", [["1", "מוצר אחד"], ["2", "מוצר שתיים"], ["3", "מוצר שלוש"], ["4", "מוצר ארבע"]])) }, "יפה!");
+    const s2 = vi.fn(async () => ({ ok: true }));
+    (d2 as any).productTurn = vi.fn(async () => ({ sendShopifyProducts: s2 }));
+    const r2 = await runV3Turn({ ...IN, incomingMessage: "יש לכם את זה?" }, d2);
+    expect(cardsOf(s2)).toEqual(["1", "2", "3"]);
+    expect((r2.trace as any).picturePicks).toEqual({ source: "medium", n: 3 });
+  });
+  it("no look and no medium: no picture picks, the reply unchanged", async () => {
+    const d = photoTurn({ match: vi.fn(async () => result("none", [])) }, "מה שם הפריט?");
+    const r = await runV3Turn({ ...IN, incomingMessage: "יש לכם את זה?" }, d);
+    expect(r.reply).toBe("מה שם הפריט?");
+    expect((r.trace as any).picturePicks).toBeUndefined();
+  });
+  it("★ medium answered with a bare \"which one?\": the names are added and both are carded (2026-12-14, out-2557)", async () => {
+    const d = photoTurn({ match: vi.fn(async () => result("medium", [["2793", "שמלת לילך שחורה"], ["2557", "שמלת ארינה שחורה"]])) }, "לאיזה מהם התכוונת?");
+    const sendShopifyProducts = vi.fn(async () => ({ ok: true }));
+    (d as any).productTurn = vi.fn(async () => ({ sendShopifyProducts }));
+    const r = await runV3Turn({ ...IN, incomingMessage: "יש את זה?" }, d);
+    expect(r.reply).toBe("לאיזה מהם התכוונת?\n• שמלת לילך שחורה\n• שמלת ארינה שחורה");
+    expect((r.trace as any).mediumNamesAdded).toEqual(["2793", "2557"]);
+    expect((sendShopifyProducts.mock.calls[0] as any)[0].products).toEqual([{ productId: "2793" }, { productId: "2557" }]);
+  });
+  it("medium answered by name: the text stays as written, the cards still come", async () => {
+    const said = "זו שמלת לילך שחורה או שמלת ארינה שחורה?";
+    const d = photoTurn({ match: vi.fn(async () => result("medium", [["2793", "שמלת לילך שחורה"], ["2557", "שמלת ארינה שחורה"]])) }, said);
+    const sendShopifyProducts = vi.fn(async () => ({ ok: true }));
+    (d as any).productTurn = vi.fn(async () => ({ sendShopifyProducts }));
+    const r = await runV3Turn({ ...IN, incomingMessage: "יש את זה?" }, d);
+    expect(r.reply).toBe(said);
+    expect((r.trace as any).mediumNamesAdded).toBeUndefined();
+    expect((sendShopifyProducts.mock.calls[0] as any)[0].products.map((x: any) => x.productId).sort()).toEqual(["2557", "2793"]);
+  });
+  it("high adds nothing: no names list", async () => {
+    const d = photoTurn({ match: vi.fn(async () => result("high", [["p7", "Linen midi dress"]])) }, "באיזו מידה?");
+    const r = await runV3Turn({ ...IN, incomingMessage: "יש את זה?" }, d);
+    expect(r.reply).toBe("באיזו מידה?");
+  });
+  it("★ high on a store product: it is read by id and its stock is a source (2026-12-14, ec0e14cc handed over for no stock data)", async () => {
+    const match = vi.fn(async () => result("high", [["2544", "בלייזר סלינה בז׳"]]));
+    const adapter = vi.fn(async (a: any) => a.toolFunctionName === "woocommerce.get_product" && a.args.product_id === "2544"
+      ? { ok: true, result: { id: 2544, name: "בלייזר סלינה בז׳", price: "270", stock_status: "instock" } }
+      : { ok: true, result: [] });
+    const d = photoTurn({ match });
+    (d as any).adapter = adapter;
+    H.stores = [{ integration: { slug: "woocommerce" } }];
+    await runV3Turn({ ...IN, incomingMessage: "יש לכם את זה?" }, d);
+    expect(adapter.mock.calls.some((c: any) => c[0].toolFunctionName === "woocommerce.get_product" && c[0].args.product_id === "2544")).toBe(true);
+    expect(ctxOf(d)).toContain("[M1] Product: בלייזר סלינה בז׳ (the product in the customer's picture)");
+    expect(ctxOf(d)).toContain("instock");
+  });
+  it("★ the same on a Shopify store: shopify.get_product by id, [M1] with its stock", async () => {
+    const match = vi.fn(async () => result("high", [["7712345678", "Wool coat"]]));
+    const adapter = vi.fn(async (a: any) => a.toolFunctionName === "shopify.get_product" && a.args.product_id === "7712345678"
+      ? { ok: true, result: { id: "7712345678", title: "Wool coat", handle: "wool-coat", price: "480.00", available: true, inventory: 4 } }
+      : { ok: true, result: [] });
+    const d = photoTurn({ match });
+    (d as any).adapter = adapter;
+    H.stores = [{ integration: { slug: "shopify" } }];
+    await runV3Turn({ ...IN, incomingMessage: "יש לכם את זה?" }, d);
+    expect(adapter.mock.calls.some((c: any) => c[0].toolFunctionName === "shopify.get_product")).toBe(true);
+    expect(ctxOf(d)).toContain("[M1] Product: Wool coat (the product in the customer's picture)");
+    expect(ctxOf(d)).toContain("480.00");
+  });
+  it("a store that cannot read a product by id reads nothing; the note stays", async () => {
+    const adapter = vi.fn(async () => ({ ok: true, result: [] }));
+    const d = photoTurn({ match: vi.fn(async () => result("high", [["9", "Linen dress"]])) });
+    (d as any).adapter = adapter;
+    H.stores = [{ integration: { slug: "baldar" } }];
+    await runV3Turn({ ...IN, incomingMessage: "יש לכם את זה?" }, d);
+    expect(adapter.mock.calls.some((c: any) => /get_product|get_item/.test(c[0].toolFunctionName))).toBe(false);
+    expect(ctxOf(d)).toContain("The picture shows this store product");
+  });
+  it("a possible (not high) match reads nothing", async () => {
+    const adapter = vi.fn(async () => ({ ok: true, result: [] }));
+    const d = photoTurn({ match: vi.fn(async () => result("possible", [["2544", "a"], ["2545", "b"]])) });
+    (d as any).adapter = adapter;
+    H.stores = [{ integration: { slug: "woocommerce" } }];
+    await runV3Turn({ ...IN, incomingMessage: "יש לכם את זה?" }, d);
+    expect(adapter.mock.calls.some((c: any) => c[0].toolFunctionName === "woocommerce.get_product")).toBe(false);
+    expect(ctxOf(d)).not.toContain("[M1]");
+  });
+  it("none in time: no product named; the finding only when a comparison ran, never for a failure (Supervisor 12-14)", async () => {
+    const d = photoTurn({ match: vi.fn(async () => ({ ...result("none", []), reason: "None of the candidates is the same product." })) });
+    await runV3Turn({ ...IN, incomingMessage: "יש את זה?" }, d);
+    expect(ctxOf(d)).not.toContain("The picture shows this store product");
+    expect(ctxOf(d)).toContain("checked against the store's catalogue");
+    for (const reason of ["image_unreadable", "no_catalogue", "error: socket hang up"]) {
+      const d2 = photoTurn({ match: vi.fn(async () => ({ ...result("none", []), reason })) });
+      await runV3Turn({ ...IN, incomingMessage: "יש את זה?" }, d2);
+      expect(ctxOf(d2)).not.toContain("found no close match for the picture");
+    }
+  });
+  // Not found, two drafts: a picture turn answered with a description only gets ONE round to ask (2026-12-14, st-not-1917).
+  const notFoundTurn = (replies: string[]) => {
+    H.stores = [];
+    const d = deps(replies.map((reply, i) => respond({ reply, claims: [] }, i ? `r${i + 1}` : undefined)), { knowledge: vi.fn(async () => ""), businessLanguage: async () => "he", images: vi.fn(async () => ({ parts: [part], attached: ["i1"], failed: [] })) as any, visual: { match: vi.fn(async () => ({ ...result("none", []), reason: "None of the candidates is the same product." })) } } as any);
+    H.history = [{ id: "i1", direction: "INBOUND", body: "", messageType: "image", mediaUrl: IMG, metadata: {}, createdAt: new Date() }];
+    return d;
+  };
+  it("★ not found, a reply that only describes the picture: ONE round, and the draft that asks goes (st-not-1917)", async () => {
+    const d = notFoundTurn(["בתמונה נראה סט שחור של טופ ספורט וטייץ.", "בתמונה נראה סט שחור של טופ ספורט וטייץ. איך קוראים לפריט, או שיש לך קישור אליו?"]);
+    const r = await runV3Turn({ ...IN, incomingMessage: "" }, d);
+    expect(d.generate).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify((d.generate.mock.calls[1] as any)[0].messages.at(-1))).toContain("ask her for the item's name or a link");
+    expect(r.reply).toBe("בתמונה נראה סט שחור של טופ ספורט וטייץ. איך קוראים לפריט, או שיש לך קישור אליו?");
+    expect((r.trace as any).pictureAskRound).toEqual({ ok: true });
+  });
+  it("not found, a reply that already asks: no round", async () => {
+    const d = notFoundTurn(["בתמונה נראה סט שחור. יש לך את שם הפריט או קישור?"]);
+    const r = await runV3Turn({ ...IN, incomingMessage: "" }, d);
+    expect(d.generate).toHaveBeenCalledTimes(1);
+    expect((r.trace as any).pictureAskRound).toBeUndefined();
+  });
+  it("the round's draft still asks nothing: the first reply stands, marked", async () => {
+    const d = notFoundTurn(["בתמונה נראה סט שחור של טופ ספורט.", "בתמונה נראה סט שחור של טופ ספורט עם כתפיות."]);
+    const r = await runV3Turn({ ...IN, incomingMessage: "" }, d);
+    expect(r.reply).toBe("בתמונה נראה סט שחור של טופ ספורט.");
+    expect((r.trace as any).pictureAskRound).toEqual({ ok: false });
+  });
+  it("a high match never gets the round", async () => {
+    const d = photoTurn({ match: vi.fn(async () => result("high", [["p7", "Linen midi dress"]])) }, "זו שמלת לינן מידי.");
+    const r = await runV3Turn({ ...IN, incomingMessage: "" }, d);
+    expect((r.trace as any).pictureAskRound).toBeUndefined();
+  });
+  it("★ a late match: no product named, the late note, and the reply waits no longer than the cap", async () => {
+    process.env.VISUAL_MATCH_WAIT_MS = "60";
+    try {
+      const d = photoTurn({ match: vi.fn(() => new Promise(() => {})) });
+      const t0 = Date.now();
+      await runV3Turn({ ...IN, incomingMessage: "יש את זה?" }, d);
+      expect(Date.now() - t0).toBeLessThan(2000);
+      expect(ctxOf(d)).not.toContain("The picture shows this store product");
+      expect(ctxOf(d)).toContain("the store's photo check did not finish in time");
+    } finally { delete process.env.VISUAL_MATCH_WAIT_MS; }
+  });
+  it("★ a tenant without product cards (switch unset, or not in the list): never matched, no note", async () => {
+    for (const set of [() => { delete process.env.MESSAGING_CARDS; }, () => { process.env.MESSAGING_CARDS_TENANTS = "someone-else"; }]) {
+      set();
+      const match = vi.fn(async () => result("high", [["p7", "Linen midi dress"]]));
+      const d = photoTurn({ match });
+      await runV3Turn({ ...IN, incomingMessage: "יש את זה?" }, d);
+      expect(match).not.toHaveBeenCalled();
+      expect(ctxOf(d)).not.toContain("The picture shows this store product");
+      process.env.MESSAGING_CARDS = "on"; delete process.env.MESSAGING_CARDS_TENANTS;
+    }
+  });
+  describe("★ the wait runs from her message; a late match neither claims nor denies (Supervisor 12-14, set 1)", () => {
+    afterEach(() => { delete process.env.VISUAL_MATCH_WAIT_MS; });
+    const slow = (ms: number, r: any) => vi.fn(() => new Promise((res) => setTimeout(() => res(r), ms)));
+    it("her message came most of the wait ago: only the rest is waited, then the late note", async () => {
+      process.env.VISUAL_MATCH_WAIT_MS = "400";
+      const match = slow(250, result("high", [["p7", "Linen midi dress"]]));
+      const d = photoTurn({ match });
+      H.history[0].createdAt = new Date(Date.now() - 350);
+      const r = await runV3Turn({ ...IN, incomingMessage: "יש את זה?" }, d);
+      expect((r.trace as any).visualMatch).toMatchObject({ late: true });
+      expect((r.trace as any).visualMatch.fromInboundMs).toBeGreaterThanOrEqual(300);
+      expect(ctxOf(d)).toContain("the store's photo check did not finish in time");
+      expect(ctxOf(d)).toContain("Do not say whether this item is or is not sold here");
+      expect(ctxOf(d)).not.toContain("Linen midi dress");
+    });
+    it("a replay of an old message waits from now, not from its old time", async () => {
+      process.env.VISUAL_MATCH_WAIT_MS = "400";
+      const match = slow(100, result("high", [["p7", "Linen midi dress"]]));
+      const d = photoTurn({ match });
+      H.history[0].createdAt = new Date("2026-01-01T10:00:00Z");
+      const r = await runV3Turn({ ...IN, incomingMessage: "יש את זה?", replay: { asOf: new Date("2026-01-01T10:00:05Z") } }, d);
+      expect((r.trace as any).visualMatch).toMatchObject({ confidence: "high", products: ["p7"], fromInboundMs: 0 });
+    });
+    it("a live turn whose message came long ago still waits a little (a fifth, at most 3 s)", async () => {
+      process.env.VISUAL_MATCH_WAIT_MS = "500";
+      const match = slow(40, result("high", [["p7", "Linen midi dress"]]));
+      const d = photoTurn({ match });
+      H.history[0].createdAt = new Date(Date.now() - 60_000);
+      const r = await runV3Turn({ ...IN, incomingMessage: "יש את זה?" }, d);
+      expect((r.trace as any).visualMatch).toMatchObject({ confidence: "high" });
+    });
+    it("in time and none: the not-found note, which still never claims it is not sold (a none can be a shortlist miss)", async () => {
+      const d = photoTurn({ match: vi.fn(async () => ({ ...result("none", []), reason: "None of the candidates has the cream hoodie in the picture." })) });
+      await runV3Turn({ ...IN, incomingMessage: "יש את זה?" }, d);
+      expect(ctxOf(d)).toContain("found no close match for the picture. Do NOT say it is or is not sold here");
+    });
+    it("a question a turn later is about her photo: the earlier photo is matched (its late result is cached by message id)", async () => {
+      const match = vi.fn(async () => result("high", [["p7", "Linen midi dress"]]));
+      const d = photoTurn({ match });
+      H.history = [
+        { id: "i1", direction: "INBOUND", body: "", messageType: "image", mediaUrl: IMG, metadata: {}, createdAt: new Date(Date.now() - 30_000) },
+        { id: "o1", direction: "OUTBOUND", body: "...", messageType: "text", createdAt: new Date(Date.now() - 20_000) },
+        { id: "t2", direction: "INBOUND", body: "וכמה הוא עולה?", messageType: "text", createdAt: new Date() },
+      ];
+      const r = await runV3Turn({ ...IN, incomingMessage: "וכמה הוא עולה?" }, d);
+      expect((match.mock.calls[0] as any)[1]).toMatchObject({ cacheKey: "msg:i1" });
+      expect((r.trace as any).visualMatch).toMatchObject({ confidence: "high", products: ["p7"] });
+    });
+  });
+  it("★ no picture in the turn: never called", async () => {
+    H.stores = [];
+    const match = vi.fn();
+    const d = deps([respond({ reply: "כן", claims: [] })], { knowledge: vi.fn(async () => ""), businessLanguage: async () => "he", visual: { match } } as any);
+    H.history = [{ id: "t1", direction: "INBOUND", body: "יש משלוח?", messageType: "text", createdAt: new Date() }];
+    await runV3Turn({ ...IN, incomingMessage: "יש משלוח?" }, d);
+    expect(match).not.toHaveBeenCalled();
+  });
+  it("★ the story she replies to, confirmed by the owner: that product, no model call", async () => {
+    H.stores = [];
+    const match = vi.fn();
+    const confirmed = vi.fn(async () => [{ productId: "p9", title: "Cloud hoodie" }]);
+    const d = deps([respond({ reply: "כן!", claims: [] })], { knowledge: vi.fn(async () => ""), businessLanguage: async () => "he", images: vi.fn(async () => ({ parts: [part], attached: ["s1"], failed: [] })) as any, visual: { match, confirmed } } as any);
+    H.history = [{ id: "s1", direction: "INBOUND", body: "יש במידה M?", messageType: "text", mediaUrl: IMG, metadata: { igContext: { kind: "story_reply", mediaId: "st9", mediaType: "image", mediaUrl: IMG } }, createdAt: new Date() }];
+    await runV3Turn({ ...IN, incomingMessage: "יש במידה M?" }, d);
+    expect(confirmed).toHaveBeenCalledWith(IN.tenantId, "st9");
+    expect(match).not.toHaveBeenCalled();
+    expect(ctxOf(d)).toContain("(product id p9)");
+  });
+});
+
 describe("★ the NE'A two-turn sequence, as the prod replay ran it (2026-11-29: turn 2 still handed over)", () => {
   const ctxOf = (d: any) => JSON.stringify((d.generate.mock.calls[0] as any[])[0].messages);
   const RATES = "Zone: ישראל (IL)\n- משלוח עד הבית: cost 30\n- משלוח חינם: free, for orders from 399";
@@ -3616,6 +3965,10 @@ describe("★ Smoovee replay round (2026-12-01): hedges on the final reply, dash
     const { normaliseOutbound } = await import("../services/reply-engine/v3/engine");
     expect(normaliseOutbound("לא צריך לפתוח את האריזה - אפשר לשלוח תמונה")).toBe("לא צריך לפתוח את האריזה, אפשר לשלוח תמונה");
     expect(normaliseOutbound("3 - 7 ימי עסקים")).toBe("3 - 7 ימי עסקים");
+    // An unspaced em/en dash between words (2026-12-14, omer1): a comma, not a glued hyphen; digit ranges stay.
+    expect(normaliseOutbound("לא זוהה פריט תואם מהתמונה\u2014אפשר לשלוח קישור?")).toBe("לא זוהה פריט תואם מהתמונה, אפשר לשלוח קישור?");
+    expect(normaliseOutbound("1\u20135 ימי עסקים")).toBe("1-5 ימי עסקים");
+    expect(normaliseOutbound("תל-אביב")).toBe("תל-אביב");
     expect(normaliseOutbound("3–7 ימי עסקים")).toBe("3-7 ימי עסקים");
   });
   it("\"אתה מדבר\" is a gendered address", async () => {
@@ -3715,6 +4068,16 @@ describe("owner-price: which rules hold prices, and which prices", () => {
     expect(ownerPriceBans({ rules: ["don't quote prices before I approve"], handover: [], never: [] })).toHaveLength(1);
     expect(ownerPriceBans({ rules: ["תמיד לציין מחיר משלוח"], handover: [], never: [] })).toEqual([]);
     expect(ownerPriceBans({ rules: ["לדבר בלשון נקבה"], handover: [], never: [] })).toEqual([]);
+    // AMITTA (2026-12-14): a negation elsewhere in the rule is not a ban; the negation must govern the price word.
+    const amitta = ["את צ׳ארמי, הבוטית של עמיתה. לא עמית ולא אדם. גוף ראשון, לשון נקבה. בתשובה הראשונה בשיחה מציגים את עצמך בחצי משפט (היי, אני צ׳ארמי, הבוטית של עמיתה 🩵) ובאותה הודעה עונים על מה שכתבה. אם רק אמרה שלום, שואלים במה לעזור. את ״נציגה״ מזכירים רק כשאין לך תשובה.", "לקוחה רוצה עזרה לבחור או לראות צ׳ארם? אם כבר סיפרה על עצמה או על מי שמקבלת, לא שואלים שוב: מציעים 4-5 צ׳ארמים בשם, לכל אחד קישור למוצר וכמה מילים למה. לא סיפרה כלום? שאלה אחת. לא שולחים אותה לחפש לבד, ולא כותבים ״מחפשת לך״ או ״מצאתי״ בלי התוצאה באותה הודעה.", "מגיבים קודם למה שהיא כתבה עכשיו. קישור רק כשהוא עונה על מה שביקשה, ואותו קישור לא נשלח פעמיים, חוץ מכשמבקשת לראות צ׳ארם (בקישור יש תמונות). את המתנה (מ-5 צ׳ארמים הצמיד במתנה) מזכירים פעם אחת, כשמדברים על מחיר, כמות או סל. תשובה יכולה להיגמר בלי קישור ובלי שאלה.", "הכלי שפותח צ׳ארמים נקרא תמיד ״כפית ההרכבה״, אף פעם לא ״מפתח״. בשאלה על הרכבה שולחים את הסרטון https://theamitta.com/pages/how-it-works", "מחיר של מוצר זו לא הבטחה על כסף, עונים עליו לבד: צ׳ארם ₪40, 5 צ׳ארמים ₪200 והצמיד במתנה, צ׳ארם אישי ₪80, מתאם Apple Watch ₪80 בלי הרצועה. לא מבטיחים כסף על הזמנה: החזר, זיכוי, פיצוי, קוד הנחה, ביטול או צ׳ארם במתנה. עליהם: ״אני מעבירה לנציגה מהצוות שתחזור אלייך״.", "לא אומרים לעולם: שם חברת המשלוחים, מספר מעקב, מאיפה המוצרים מגיעים, ״ללא ניקל״, ״ימי ניסיון״, סוג פלדה, מותגי תכשיטים מתחרים, יום הגעה מדויק, איסוף עצמי או ימי אריזה. כן אומרים: Apple Watch, ו-7 עד 14 ימי עסקים.", "כותבים כמו בוואטסאפ עם חברה, לא כמו מודעה: קצר, פשוט ולעניין. לא פותחים במחמאה כללית. אימוג׳י אחד לכל היותר, לא בכל הודעה ולא אותו אחד פעמיים ברצף. ״סל״ ולא ״עגלה״. בלי מקפים ארוכים ובלי שפה של מערכת, כמו ״מאומתות״ או ״לפי ההנחיות״.", "שאלו כמה דברים בהודעה אחת? עונים על כל אחד. על שאלת כן או לא עונים קודם ישר, ואז מסבירים. לא מוסיפים הסתייגות שלא כתובה בידע. לקוחה התאכזבה (״באסה״, ״חבל״, ״לא משנה״)? לא נפרדים: נותנים חלופה אחת ומציעים שעמית תחזור אליה.", "מים ומקלחת: הצמיד והצ׳ארמים הרגילים עמידים במים, אפשר להתקלח איתם. תליונים, שרשראות ביטחון ושעונים לא נכנסים למים. מידה: כל צ׳ארם 1 ס״מ, בצמיד 18 חוליות ועוד 5 הצ׳ארמים, מתאים לכל יד ומגדילים או מקטינים בהוספה או הסרה. על אלה עונים לבד, לא מעבירים."];
+    expect(ownerPriceBans({ rules: amitta, handover: [], never: [] })).toEqual([]);
+    expect(ownerPriceBans({ rules: [amitta[2]], handover: [], never: [] }), "link negated, price later").toEqual([]);
+    expect(ownerPriceBans({ rules: [amitta[4]], handover: [], never: [] }), "answers prices itself").toEqual([]);
+    expect(ownerPriceBans({ rules: ["על מחירים עונים לבד"], handover: [], never: [] })).toEqual([]);
+    expect(ownerPriceBans({ rules: ["מחירים לא נותנים בצ׳אט"], handover: [], never: [] })).toHaveLength(1);
+    expect(ownerPriceBans({ rules: ["Prices must not be given in the chat"], handover: [], never: [] })).toHaveLength(1);
+    expect(ownerPriceBans({ rules: ["קישור לא שולחים פעמיים, כשמדברים על מחיר מזכירים את המתנה"], handover: [], never: [] })).toEqual([]);
+    expect(ownerPriceBans({ rules: ["עונים לבד על שאלות מידה. לא לתת מחיר התקנה"], handover: [], never: [] })[0]?.topics).toEqual(["תקנ"]);
     // About inventing a price, not giving one: the grounding rules hold it, nothing is banned.
     for (const r of ["לא להמציא מחירים", "לא לתת מחיר שלא מופיע באתר", "never guess a price", "מחירים רק לפי המחירון באתר, לא לנחש"]) expect(ownerPriceBans({ rules: [r], handover: [], never: [] }), r).toEqual([]);
     expect(ownerPriceBans({ rules: [], handover: ["לקוח מבקש הצעת מחיר"], never: ["מחירי סיטונאות"] }).map((b) => [b.source, b.number ?? null])).toEqual([["never", null], ["handover", 1]]);
@@ -3753,6 +4116,29 @@ describe("★ any owner rule beats the knowledge and the catalogue (2026-12-02, 
     const sent = judge.mock.calls[0][0];
     expect(sent.rules.map((x: any) => x.id)).toEqual(["R1"]);
     expect(sent.incoming).toBe("כמה עולה התקנה?");
+  });
+
+  it("★ the judge starts on the first draft; the reply it judged is the reply sent (Supervisor 12-14, ~3 s after verify)", async () => {
+    const judge = judgeSays([]);
+    const r = await run({ customGuardrails: ["אסור להציע הנחות או קופונים ללקוחות"] }, "המשלוח יוצא תוך שלושה ימי עסקים.", "מתי זה יגיע?", judge);
+    expect(judge).toHaveBeenCalledTimes(1);
+    expect(judge.mock.calls[0][0].reply).toBe(r.reply);
+    expect((r.trace as any).ownerRuleCheck).toMatchObject({ ok: true, early: true });
+  });
+
+  it("★ a draft the checks changed is judged again: the early verdict never stands for another reply", async () => {
+    H.agent = { customGuardrails: ["לא לדבר על עץ"] };
+    // The first draft breaks the rule; the re-asked one does not. Reusing the first verdict would cut the sent reply.
+    const judge = vi.fn(async (i: any) => (/עץ/.test(i.reply) ? { broken: [{ rule: i.rules[0], sentences: [i.reply.trim()], needsPerson: false }] } : { broken: [] }));
+    const d = deps([
+      respond({ reply: "הוא עשוי מעץ מלא.", claims: [{ kind: "material", value: "עץ", sourceId: "P1" }] }),
+      respond({ reply: "הבסיס עשוי מפרספקס שקוף.", claims: [{ kind: "material", value: "פרספקס", sourceId: "P1" }] }, "r2"),
+    ], { ruleCheck: judge });
+    const r = await runV3Turn(say("המשטח עשוי מעץ?"), d);
+    H.agent = {};
+    expect(r.reply).toBe("הבסיס עשוי מפרספקס שקוף.");
+    expect(judge.mock.calls.map((c: any) => c[0].reply)).toEqual(["הוא עשוי מעץ מלא.", "הבסיס עשוי מפרספקס שקוף."]);
+    expect((r.trace as any).ownerRuleCheck).toMatchObject({ ok: true, early: false });
   });
 
   it("Alea with digits: the price check holds it first and the judge is not asked", async () => {
@@ -4257,5 +4643,53 @@ describe("★ hand-over mode \"none\" (2026-12-09, Omer: the owner turned off \"
     expect(noPersonReply(HAND, "he")).toBe(NONE);
     expect(noPersonReply(null, "en")).toBe("There's no live agent on this chat, but I'm here and happy to help as much as I can.");
     expect(noPersonReply("יש אחריות לשנה. העברתי את הבירור לצוות.", "he")).toBe(`יש אחריות לשנה.\n${NONE}`);
+  });
+});
+
+describe("★ an owner_rule hand-over is the business's decision (2026-12-14, GOTCHA Demo ce46cf4d: a dead end)", () => {
+  const KNOW = "### Source 1: מדיניות\nבצ׳אט באתר אין אימות זהות, ולכן פרטי הזמנה לא נמסרים בצ׳אט באתר ועוברים לנציגה";
+  const RULE = "owner_rule: בירור סטטוס הזמנה באתר דורש העברה לנציגה לאחר איסוף מספר הזמנה ושם מלא";
+  it("the helpers: an owner_rule reason, and still collecting only on the first ask", async () => {
+    const { isOwnerRuleHandoff, stillCollecting } = await import("../services/reply-engine/v3/engine");
+    expect(isOwnerRuleHandoff(RULE)).toBe(true);
+    expect(isOwnerRuleHandoff("owner rule 3: she gave the contact details")).toBe(true);
+    expect(isOwnerRuleHandoff("missing_fact: gloss durability")).toBe(false);
+    expect(isOwnerRuleHandoff(null)).toBe(false);
+    expect(stillCollecting("מה השם המלא שלך?", "")).toBe(true);
+    expect(stillCollecting("מה השם המלא שלך?", "מה מספר ההזמנה?")).toBe(false);
+    expect(stillCollecting("תודה, יש לי את הפרטים.", "")).toBe(false);
+  });
+  it("beside a grounded reply the owner's hand-over stands (it was dropped as an answer)", async () => {
+    H.history = [
+      { direction: "INBOUND", body: "היי, מה הסטטוס של הזמנה 1002?", createdAt: new Date() },
+      { direction: "OUTBOUND", body: "כדי לשמור על הפרטיות, מה השם המלא שלך?", createdAt: new Date() },
+      { direction: "INBOUND", body: "יוסי לוי", createdAt: new Date() },
+    ];
+    const d = deps([respond({ reply: "תודה, יש לי את מספר ההזמנה ואת השם המלא. בצ׳אט באתר אין אימות זהות, ולכן פרטי הזמנה לא נמסרים בצ׳אט באתר.", handoff: RULE, claims: [] })], { knowledge: vi.fn(async () => KNOW) });
+    const r = await runV3Turn({ ...IN, incomingMessage: "יוסי לוי" }, d);
+    expect(r.handoff).not.toBeNull();
+    expect((r.trace as any).handoffDroppedForAnswer).toBeUndefined();
+    expect((r.trace as any).ownerRuleHandoffKept).toBe(true);
+  });
+  it("beside the first question for the rule's details the question goes first, the hand-over later", async () => {
+    const r = await runV3Turn(say("היי, מה הסטטוס של הזמנה 1002?"), deps([respond({ reply: "כדי לשמור על הפרטיות, מה השם המלא שמופיע בהזמנה?", handoff: RULE })], { knowledge: vi.fn(async () => "") }));
+    expect(r.handoff).toBeNull();
+    expect((r.trace as any).handoffDroppedForQuestion).toBe(RULE);
+  });
+  it("asked once already: a second question does not drop the owner's hand-over", async () => {
+    H.history = [
+      { direction: "INBOUND", body: "היי, מה הסטטוס של הזמנה 1002?", createdAt: new Date() },
+      { direction: "OUTBOUND", body: "מה השם המלא שמופיע בהזמנה?", createdAt: new Date() },
+      { direction: "INBOUND", body: "למה צריך את זה?", createdAt: new Date() },
+    ];
+    const r = await runV3Turn({ ...IN, incomingMessage: "למה צריך את זה?" }, deps([respond({ reply: "זה לשמירה על הפרטיות. מה השם המלא?", handoff: RULE })], { knowledge: vi.fn(async () => "") }));
+    expect(r.handoff).not.toBeNull();
+    expect((r.trace as any).handoffDroppedForQuestion).toBeUndefined();
+  });
+  it("any other hand-over beside a grounded answer is still dropped, as before", async () => {
+    const d = deps([respond({ reply: "הטינט עמיד לאורך כל היום ולא נמרח. על עמידות הגלוס לא מצוין.", handoff: "gloss durability", claims: [] })], { knowledge: vi.fn(async () => "### Source 1: טינט\nהטינט עמיד לאורך כל היום ולא נמרח") });
+    const r = await runV3Turn(say("האם המוצרים עמידים?"), d);
+    expect(r.handoff).toBeNull();
+    expect((r.trace as any).ownerRuleHandoffKept).toBeUndefined();
   });
 });

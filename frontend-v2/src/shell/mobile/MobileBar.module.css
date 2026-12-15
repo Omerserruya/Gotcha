@@ -50,7 +50,7 @@
     font-size: 21px;
     font-weight: var(--font-weight-bold);
     line-height: 1;
-    letter-spacing: var(--letter-spacing-eyebrow-rail);
+    letter-spacing: 0.18em; /* The Latin wordmark: spaced in every language, not an eyebrow. */
     color: var(--mobile-ink);
   }
 

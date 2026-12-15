@@ -81,7 +81,17 @@ export type StatusChip = z.infer<typeof statusChipSchema>;
 
 /* ── One order ───────────────────────────────────────────────────────────── */
 
+/** A store product id as Shopify (numeric) or WooCommerce sends it: always a string here, `null` when absent or odd. */
+const storeProductId = z
+  .union([z.string(), z.number()])
+  .transform((id) => String(id).trim() || null)
+  .nullish()
+  .catch(null)
+  .default(null);
+
 export const orderItemSchema = z.object({
+  /** The store's own product id (F4.1 asked Backend for it 14.12). Absent on older answers: then no bought-together. */
+  productId: storeProductId,
   title: z.string().default(''),
   quantity: z.number().default(0),
   imageUrl: z.string().nullish().default(null),
@@ -108,6 +118,8 @@ export const orderDetailSchema = z.object({
     .array(
       z.object({
         lineItemId: z.string(),
+        /** The store's own product id (F4.1 asked Backend for it 14.12). Absent on older answers: then no bought-together. */
+        productId: storeProductId,
         title: z.string().default(''),
         variantTitle: z.string().nullish().default(null),
         quantity: z.number().default(0),

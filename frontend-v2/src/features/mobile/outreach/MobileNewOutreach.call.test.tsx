@@ -13,6 +13,12 @@ import mobile from '@/i18n/messages/he/mobile.json';
  */
 const startCall = vi.hoisted(() => vi.fn());
 vi.mock('@/features/calls/actions', () => ({ startCall }));
+const callLine = vi.hoisted(() => vi.fn());
+vi.mock('./new-outreach-actions', () => ({
+  callLine,
+  findPeople: vi.fn(),
+  newestConversationOf: vi.fn(),
+}));
 
 type Phone = {
   state: { phase: string };
@@ -45,6 +51,8 @@ const press = () => userEvent.click(screen.getByTestId('mobile-outreach-call'));
 describe('the phone call confirmation', () => {
   beforeEach(() => {
     startCall.mockReset();
+    callLine.mockReset();
+    callLine.mockResolvedValue('ok');
     phoneRef.current = { state: { phase: 'idle' }, place: vi.fn(async () => ({ ok: true })) };
   });
 
@@ -93,5 +101,40 @@ describe('the phone call confirmation', () => {
     phoneRef.current = { state: { phase: 'active' }, place: vi.fn() };
     renderConfirm();
     expect(screen.getByTestId('mobile-outreach-call')).toBeDisabled();
+  });
+});
+
+describe('★★ no line to call from: said as the sheet opens, Call off (Supervisor, 14.12)', () => {
+  beforeEach(() => {
+    startCall.mockReset();
+    callLine.mockReset();
+    phoneRef.current = { state: { phase: 'idle' }, place: vi.fn(async () => ({ ok: true })) };
+  });
+
+  it('★★ none: the reason up front and Call disabled - no tap that fails', async () => {
+    callLine.mockResolvedValue('none');
+    renderConfirm();
+    expect(await screen.findByTestId('mobile-outreach-no-line')).toHaveTextContent(
+      calls.dialer.error.no_active_voice_channel,
+    );
+    expect(screen.getByTestId('mobile-outreach-call')).toBeDisabled();
+    expect(startCall).not.toHaveBeenCalled();
+  });
+
+  it('★ a line: nothing said, Call on', async () => {
+    callLine.mockResolvedValue('ok');
+    renderConfirm();
+    await waitFor(() => expect(callLine).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId('mobile-outreach-no-line')).toBeNull();
+    expect(screen.getByTestId('mobile-outreach-call')).toBeEnabled();
+  });
+
+  it('★ the read failed: Call stays on, and the tap says what happened', async () => {
+    callLine.mockResolvedValue('unknown');
+    startCall.mockResolvedValue({ ok: false, error: 'no_active_voice_channel' });
+    renderConfirm();
+    await waitFor(() => expect(callLine).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId('mobile-outreach-no-line')).toBeNull();
+    expect(screen.getByTestId('mobile-outreach-call')).toBeEnabled();
   });
 });

@@ -21,6 +21,8 @@ const H = vi.hoisted(() => ({
     agentToolPermission: [] as any[],
   },
   governable: [] as any[],
+  connected: ["shopify"] as string[],
+  requests: [] as any[],
   // The integration catalog is global (not per tenant).
   catalog: [
     { slug: "woocommerce", name: "WooCommerce", tools: [{ slug: "get_order", name: "Get Order" }, { slug: "list_products", name: "List Products" }] },
@@ -136,7 +138,14 @@ vi.mock("@chatcenter/shared", async (importOriginal) => {
           // The employee's allowlist of systems (the shared grant filter).
           && (!a.where.tenantTool?.tenantIntegration?.integration?.slug?.in || a.where.tenantTool.tenantIntegration.integration.slug.in.includes(p.tenantTool?.tenantIntegration?.integration?.slug))),
       },
-      tenantIntegration: { count: async () => 0 },
+      tenantIntegration: {
+        count: async () => 0,
+        // Connected systems (the flow check's integration rule).
+        findMany: async (a: any) => (a?.where?.status === "CONNECTED" ? H.connected.map((slug) => ({ integration: { slug } })) : []),
+      },
+      toolExecutionRequest: {
+        findMany: async (a: any) => H.requests.filter((r) => r.tenantId === a.where.tenantId && a.where.conversationId.in.includes(r.conversationId) && r.proposedAt >= a.where.proposedAt.gte),
+      },
       integrationCatalog: {
         findMany: async (a: any = {}) => H.catalog
           .filter((c) => !a.where?.slug?.in || a.where.slug.in.includes(c.slug))
@@ -372,5 +381,117 @@ describe("★ the fit check uses the bot's own tool rule", () => {
     expect((await request(app).post("/api/ai-agents/maya/skills/fit").send({ skillId: id })).body.data.fits).toBe(false);
     H.db.agentToolPermission[0].tenantTool.catalogTool.allowedModes = ["AUTO"];
     expect((await request(app).post("/api/ai-agents/maya/skills/fit").send({ skillId: id })).body.data).toMatchObject({ fits: true, handsOverAtStep: null });
+  });
+});
+
+describe("★ the flow editor (phase 1)", () => {
+  const flow = (o: any = {}) => ({
+    nodes: [
+      { id: "start", type: "skill_start", position: { x: 0, y: 0 }, data: {} },
+      { id: "find", type: "intent", position: { x: 0, y: 1 }, data: { integration: "shopify", instruction: "Find the order", extract: [{ key: "order_number", label: "Order number" }] } },
+      { id: "tell", type: "message", position: { x: 0, y: 2 }, data: { text: "Your order {{order_number}}" } },
+      { id: "ho", type: "handover", position: { x: 1, y: 2 }, data: { note: "" } },
+      { id: "end", type: "end", position: { x: 0, y: 3 }, data: { outcome: "resolved" } },
+    ],
+    edges: [
+      { source: "start", target: "find", sourceHandle: "next" },
+      { source: "find", target: "tell", sourceHandle: "found" },
+      { source: "find", target: "ho", sourceHandle: "not_found" },
+      { source: "tell", target: "end", sourceHandle: "next" },
+    ],
+    ...o,
+  });
+
+  it("★ a linear skill reads as a converted flow, and nothing is written", async () => {
+    const id = (await request(app).post("/api/business-skills").send(skillBody())).body.data.id;
+    const r = await request(app).get(`/api/business-skills/${id}`);
+    expect(r.body.data.converted).toBe(true);
+    expect(r.body.data.limits).toEqual({ steps: 20 });
+    expect(r.body.data.graph.nodes.map((n: any) => n.type)).toEqual(["skill_start", "intent", "intent", "message", "end"]);
+    expect(H.db.businessSkill.find((s) => s.id === id).graph ?? null).toBeNull();
+  });
+
+  it("★ validate: errors and warnings in the automations' shape, never a write", async () => {
+    const id = (await request(app).post("/api/business-skills").send(skillBody())).body.data.id;
+    const bad = flow();
+    bad.nodes[1].data.integration = "monday"; // not connected
+    bad.nodes[2].data.text = "Hi {{nobody}}";
+    const r = await request(app).post(`/api/business-skills/${id}/validate`).send({ graph: bad });
+    expect(r.status).toBe(200);
+    expect(r.body.limits).toEqual({ steps: 20 });
+    expect(r.body.errors.map((e: any) => `${e.code}:${e.nodeId}`)).toEqual(expect.arrayContaining(["integration_not_allowed:find", "field_without_source:tell"]));
+    expect(r.body.errors[0]).toMatchObject({ severity: "error", message: expect.any(String) });
+    const ok = await request(app).post(`/api/business-skills/${id}/validate`).send({ graph: flow() });
+    expect(ok.body.errors).toEqual([]);
+    expect(H.db.businessSkill.find((s) => s.id === id).graph ?? null).toBeNull();
+  });
+
+  it("★ saving a flow bumps the version, records where it took effect, keeps the linear steps; problems save as a draft, only switching on is refused", async () => {
+    const id = (await request(app).post("/api/business-skills").send(skillBody())).body.data.id;
+    const steps = H.db.businessSkill.find((s) => s.id === id).steps;
+    // Shape corruption (no start) refuses every save.
+    const corrupt = await request(app).put(`/api/business-skills/${id}`).send({ graph: flow({ nodes: flow().nodes.slice(1), edges: [] }) });
+    expect(corrupt.status).toBe(422);
+    expect(corrupt.body.errors.map((e: any) => e.code)).toContain("start_missing");
+    // A flow with problems SAVES as a draft (Omer's spec point 4), with the problems in the answer.
+    const r = await request(app).put(`/api/business-skills/${id}`).send({ graph: flow({ edges: [] }), steps: [{ kind: "message", title: "ignored" }] });
+    expect(r.status).toBe(200);
+    expect(r.body.data).toMatchObject({ version: 2, status: "draft" });
+    expect(r.body.data.check.errors.map((e: any) => e.code)).toContain("exit_unconnected");
+    const row = H.db.businessSkill.find((s) => s.id === id);
+    expect(row.graph.sinceVersion).toBe(2);
+    expect(row.steps).toEqual(steps); // the version a run opened before the flow finishes on
+    // Switching it on while the saved flow has errors is refused, with them; the same save with the flow refused too.
+    const on = await request(app).put(`/api/business-skills/${id}`).send({ status: "active" });
+    expect(on.status).toBe(422);
+    expect(on.body).toMatchObject({ code: "INVALID_SKILL", field: "status" });
+    expect(on.body.errors.map((e: any) => e.code)).toContain("exit_unconnected");
+    expect((await request(app).put(`/api/business-skills/${id}`).send({ status: "active", graph: flow({ edges: [] }) })).status).toBe(422);
+    // Fixed: saves and switches on; warnings never block.
+    // The not-found exit unwired (and the hand-over unreachable): warnings only.
+    const warned = flow({ edges: flow().edges.filter((e: any) => e.sourceHandle !== "not_found") });
+    const fixed = await request(app).put(`/api/business-skills/${id}`).send({ status: "active", graph: warned });
+    expect(fixed.status).toBe(200);
+    expect(fixed.body.data).toMatchObject({ version: 3, status: "active" });
+    expect(fixed.body.data.check.errors).toEqual([]);
+    expect(fixed.body.data.check.warnings.map((w: any) => w.code)).toEqual(expect.arrayContaining(["exit_unconnected", "unreachable_node"]));
+    expect(H.db.businessSkill.find((s) => s.id === id).graph.sinceVersion).toBe(2);
+    // A live skill is never switched off by a save: a broken flow is refused and the live version keeps running.
+    const broke = await request(app).put(`/api/business-skills/${id}`).send({ graph: flow({ edges: [] }) });
+    expect(broke.status).toBe(422);
+    expect(broke.body.errors.map((e: any) => e.code)).toContain("exit_unconnected");
+    const liveRow = H.db.businessSkill.find((s) => s.id === id);
+    expect(liveRow).toMatchObject({ status: "active", version: 3 });
+    expect(liveRow.graph.edges.length).toBe(3);
+    // Switching it to draft in the same save is the owner's explicit choice: it saves, with the problems.
+    const off = await request(app).put(`/api/business-skills/${id}`).send({ status: "draft", graph: flow({ edges: [] }) });
+    expect(off.status).toBe(200);
+    expect(off.body.data).toMatchObject({ status: "draft", version: 4 });
+    expect(off.body.data.check.errors.length).toBeGreaterThan(0);
+    expect((await request(app).get(`/api/business-skills/${id}`)).body.data.converted).toBe(false);
+    expect((await request(app).put(`/api/business-skills/${id}`).send({ graph: null })).status).toBe(422);
+    // Creating a skill switched on with a broken flow is refused; created as a draft it saves.
+    const created = await request(app).post("/api/business-skills").send(skillBody({ status: "active", graph: flow({ edges: [] }) }));
+    expect(created.status).toBe(422);
+    const draft = await request(app).post("/api/business-skills").send(skillBody({ graph: flow({ edges: [] }) }));
+    expect(draft.status).toBe(201);
+    expect(draft.body.data.status).toBe("draft");
+  });
+
+  it("★ runs: a run on the current flow gets node states from real tool rows; a linear run gets nodes: null", async () => {
+    const id = (await request(app).post("/api/business-skills").send(skillBody())).body.data.id;
+    await request(app).put(`/api/business-skills/${id}`).send({ graph: flow() });
+    const t0 = new Date(Date.UTC(2026, 11, 10, 9, 0));
+    H.db.skillRun.push(
+      { id: "r_graph", tenantId: "T", skillId: id, conversationId: "c_sales", aiAgentId: "maya", skillVersion: 2, mode: "on", status: "active", trace: [], startedAt: t0, endedAt: null },
+      { id: "r_line", tenantId: "T", skillId: id, conversationId: "c_support", aiAgentId: "maya", skillVersion: 1, mode: "on", status: "active", trace: [], startedAt: new Date(+t0 - 1000), endedAt: null },
+    );
+    H.requests = [{ tenantId: "T", conversationId: "c_sales", tool: "shopify.order_lookup", status: "completed", proposedAt: new Date(+t0 + 60_000) }];
+    const r = await request(app).get(`/api/business-skills/${id}/runs`);
+    const g = r.body.data.find((x: any) => x.id === "r_graph");
+    const l = r.body.data.find((x: any) => x.id === "r_line");
+    expect(g.flow).toBe("graph");
+    expect(Object.fromEntries(g.nodes.map((n: any) => [n.nodeId, n.status]))).toEqual({ start: "done", find: "done", tell: "not_reached", end: "not_reached", ho: "not_reached" });
+    expect(l).toMatchObject({ flow: "steps", nodes: null });
   });
 });

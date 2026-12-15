@@ -2,7 +2,10 @@ import { getTranslations } from 'next-intl/server';
 
 import { Builder } from '@/features/automations/Builder';
 import styles from '@/features/automations/Builder.module.css';
+import { JUDGE_ROLE_GATE } from '@/features/automations/judge-gate';
 import { loadBuilder, loadCatalog } from '@/features/automations/load-automations';
+import { passesRoleGate } from '@/permissions/backend-role';
+import { loadPermissions } from '@/shell/load-permissions';
 import { PageContainer } from '@/shell/PageContainer';
 import { pageMetadata } from '@/shell/page-metadata';
 
@@ -14,7 +17,11 @@ export default async function Page({
 }) {
   const t = await getTranslations('automations');
   const { id } = await params;
-  const [read, catalog] = await Promise.all([loadBuilder(id), loadCatalog({ automationId: id })]);
+  const [read, catalog, { roleKey }] = await Promise.all([
+    loadBuilder(id),
+    loadCatalog({ automationId: id }),
+    loadPermissions(),
+  ]);
 
   return (
     <PageContainer layout="screen" flush>
@@ -23,6 +30,8 @@ export default async function Page({
           automation={read.automation}
           catalog={catalog}
           stats={read.stats}
+          // A role we cannot name is offered the buttons; the route's 403 is then said.
+          canJudge={passesRoleGate(JUDGE_ROLE_GATE, roleKey) !== false}
           webhook={read.webhook}
           choices={{
             employees: read.employees,

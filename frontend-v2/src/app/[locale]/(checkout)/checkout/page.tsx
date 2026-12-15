@@ -1,5 +1,6 @@
 import { CheckoutOpen } from '@/features/checkout/CheckoutOpen';
 import { CheckoutUnavailable } from '@/features/checkout/CheckoutUnavailable';
+import { readOtherWorkspaces } from '@/tenant/read-other-workspaces';
 import type { CheckoutQuery } from '@/features/checkout/checkout-for';
 import { checkoutPagePath, pageForStatus, referenceFrom } from '@/features/checkout/checkout-pages';
 import { loadCheckout, loadMine } from '@/features/checkout/load-checkout';
@@ -48,7 +49,7 @@ export default async function Page({
         locale,
       });
     }
-    return <CheckoutUnavailable />;
+    return <CheckoutUnavailable workspaces={await readOtherWorkspaces()} />;
   }
 
   const mine = await loadMine();
@@ -59,7 +60,14 @@ export default async function Page({
     });
   }
   if (mine.kind === 'expired') redirect({ href: checkoutPagePath('expired'), locale });
-  return <CheckoutUnavailable />;
+  /*
+    ★ CLOSED FOR A CARD IS NOT "UNAVAILABLE" (2026-12-14). The payment gate
+    sends an unpaid workspace here when it knows no reference - which is
+    always the case for a self sign-up the card sweep closed: it owes a card,
+    not a checkout. Its way back is the card screen on payment-required.
+  */
+  if (mine.kind === 'cardRequired') redirect({ href: checkoutPagePath('payment-required'), locale });
+  return <CheckoutUnavailable workspaces={await readOtherWorkspaces()} />;
 }
 
 export const generateMetadata = pageMetadata('tabTitle', 'checkout');

@@ -18,7 +18,8 @@ export type OrderGate =
   | { kind: "none"; why?: string }
   | { kind: "reply"; line: "sent" | "wrong" | "spent"; why: string }
   | { kind: "handoff"; line: "capped"; why: string }
-  | { kind: "verified"; scope: string };
+  /** `again`: the code was confirmed on an earlier turn and typed again; the order stays open, nothing is said about it. */
+  | { kind: "verified"; scope: string; again?: boolean };
 
 export interface OrderGateDeps {
   latest: typeof latestOrderChallengeFor;
@@ -39,7 +40,7 @@ export function orderRefIn(text: string): string | null {
 }
 
 function scopeParts(scope: string): { provider: OrderProvider; ref: string } | null {
-  const m = /^order:(shopify|woocommerce):(.+)$/.exec(scope);
+  const m = /^order:(shopify|woocommerce|monday):(.+)$/.exec(scope);
   return m ? { provider: m[1] as OrderProvider, ref: m[2] } : null;
 }
 
@@ -56,7 +57,6 @@ export async function orderVerifyGate(i: {
 }, deps: OrderGateDeps): Promise<OrderGate> {
   if (!i.enabled) return { kind: "none", why: "off" };
   if (PHONE_PROVING_CHANNELS.has(String(i.channel ?? "").toUpperCase())) return { kind: "none", why: "channel_proves_identity" };
-  if (!i.storePlatform) return { kind: "none", why: "no_store" };
   const text = String(i.incoming ?? "");
   const challenge = await deps.latest(i.tenantId, i.conversationId);
   const part = challenge ? scopeParts(challenge.scope) : null;
@@ -70,13 +70,20 @@ export async function orderVerifyGate(i: {
       return { kind: "reply", line: r, why: `code_${r}` };
     }
     if (challenge.state === "spent") return { kind: "reply", line: "spent", why: "code_spent" };
+    // Already verified (2026-12-14, AMITTA c814e46b: the customer typed the code again after it was confirmed, the
+    // gate read it as an order number, opened a challenge for "order 111148" and looped on "a code was sent"). A
+    // code against this hour's challenge is a code in every state, never an order number.
+    if (challenge.state === "verified") return { kind: "verified", scope: challenge.scope, again: true };
   }
 
   // "Yes" to "send a new code?": the same order again.
   const askedNew = i.lastOut.trim() === ORDER_VERIFY_LINES.spent.he || i.lastOut.trim() === ORDER_VERIFY_LINES.spent.en;
   if (askedNew && part && YES.test(text)) return open(i, part, deps);
 
-  // An order number, not yet verified here: a challenge, and the neutral line.
+  // An order number, not yet verified here: a challenge, and the neutral line. Only for a store: an order on
+  // the business's own boards (Monday order status) is challenged by its tool, which knows the boards. The code
+  // and "yes" checks above serve those challenges too.
+  if (!i.storePlatform) return { kind: "none", why: "no_store" };
   const ref = orderRefIn(text);
   if (!ref) return { kind: "none", why: "no_order_ref" };
   const want = { provider: i.storePlatform, ref };

@@ -4,8 +4,11 @@ import { getFormatter, getTranslations } from 'next-intl/server';
 import { SEARCH_MAX } from '@/api/contracts/products';
 import { loadProducts } from '@/features/products/load-products';
 import { ProductsScreen } from '@/features/products/ProductsScreen';
+import { Link } from '@/i18n/navigation';
 import { PageContainer } from '@/shell/PageContainer';
 import { pageMetadata } from '@/shell/page-metadata';
+
+import styles from '@/features/products/Products.module.css';
 
 export const generateMetadata = pageMetadata('studio.products');
 
@@ -39,7 +42,21 @@ export default async function Page({
         })
       : null;
   return (
-    <PageContainer layout="screen" title={t('title')} description={t('description')}>
+    <PageContainer
+      layout="screen"
+      title={t('title')}
+      description={t('description')}
+      actions={
+        // F2.1: the posts customers wrote about, and the products matched to them.
+        <Link
+          href="/studio/products/instagram"
+          className={styles.igBack}
+          data-testid="products-instagram"
+        >
+          {t('fromInstagram')}
+        </Link>
+      }
+    >
       <ProductsScreen read={read} q={q} cursor={cursor} updated={updated} />
     </PageContainer>
   );

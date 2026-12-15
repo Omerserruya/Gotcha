@@ -9,7 +9,7 @@ import { isApiError } from '@/api/client/api-error';
 import { browserApi } from '@/api/client/browser-api';
 import { quoteOf } from '@/api/contracts/message-kind';
 import { inboxEndpoints } from '@/api/endpoints/registry';
-import { customerLabelText } from '@/lib/customer-label';
+import { customerLabelText, realName, unnamedFor } from '@/lib/customer-label';
 import { usePathname, useRouter } from '@/i18n/navigation';
 import { firstLine } from '@/lib/inbound-alerts/decide';
 import { personName } from '@/lib/shopper-name';
@@ -20,7 +20,7 @@ import { openPhoneConversation, wantsBanner, type BannerGlance } from './inbound
 import styles from './MobileShell.module.css';
 
 const rowSchema = z.object({
-  customerName: z.string().nullable().catch(null).default(null),
+  customerName: z.string().nullable().catch(null).default(null).transform(realName),
   customerExternalId: z.string().nullable().catch(null).default(null),
   /** For the handle's format: a phone reads "052-123-4567" (customer-label.ts). */
   channel: z.string().nullable().catch(null).default(null),
@@ -47,15 +47,16 @@ interface Banner {
 export function MobileInboundBanner({ meId }: { readonly meId: string | null }) {
   const tin = useTranslations('inbox');
   const common = useTranslations('common');
+  const customers = useTranslations('customers');
   const router = useRouter();
   const pathname = usePathname();
   const [banner, setBanner] = useState<Banner | null>(null);
   const heard = useRef(new Set<string>());
   const where = useRef(pathname);
-  const words = useRef({ tin, common });
+  const words = useRef({ tin, common, customers });
   useEffect(() => {
     where.current = pathname;
-    words.current = { tin, common };
+    words.current = { tin, common, customers };
   });
 
   // Gone by itself after a while; a new one restarts the wait.
@@ -77,6 +78,7 @@ export function MobileInboundBanner({ meId }: { readonly meId: string | null }) 
         void (async () => {
           let glance: BannerGlance = { access: 'failed', assignedAgentId: null };
           let name: string | null = null;
+          let channel: string | null = null;
           try {
             const row = await browserApi.get({
               endpoint: inboxEndpoints.conversation(event.conversationId),
@@ -84,6 +86,7 @@ export function MobileInboundBanner({ meId }: { readonly meId: string | null }) 
             });
             glance = { access: 'visible', assignedAgentId: row.assignedAgentId };
             name = customerLabelText(row);
+            channel = row.channel;
           } catch (cause) {
             if (isApiError(cause) && (cause.status === 403 || cause.status === 404)) {
               glance = { access: 'refused', assignedAgentId: null };
@@ -97,11 +100,13 @@ export function MobileInboundBanner({ meId }: { readonly meId: string | null }) 
             meId,
           });
           if (!show) return;
-          const { tin: t, common: c } = words.current;
+          const { tin: t, common: c, customers: cu } = words.current;
           setBanner({
             conversationId: event.conversationId,
             messageId: event.messageId,
-            title: personName(name, (k) => c(`person.${k}`)) ?? t('queue.unnamed'),
+            title:
+              personName(name, (k) => c(`person.${k}`)) ??
+              unnamedFor(channel, t('queue.unnamed'), cu),
             body: 'text' in said ? firstLine(said.text) : t(`stream.quote.kind.${said.kind}`),
           });
         })();

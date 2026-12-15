@@ -70,6 +70,8 @@ interface ByoChannelRow {
     accountSid: string | null;
     apiKeySid: string | null;
     twimlAppSid: string | null;
+    iosPushCredentialSid?: string | null;
+    androidPushCredentialSid?: string | null;
     phoneNumbers: { e164: string; isActive: boolean }[];
   } | null;
 }
@@ -109,6 +111,10 @@ function buildProviderFromRow(row: ByoChannelRow, logger: Logger): VoiceProvider
       apiKeySecret: creds.apiKeySecret ?? "",
       twimlAppSid: row.voiceChannel.twimlAppSid ?? "",
       callerId: activePhone?.e164 ?? "",
+      pushCredentialSids: {
+        ios: row.voiceChannel.iosPushCredentialSid ?? null,
+        android: row.voiceChannel.androidPushCredentialSid ?? null,
+      },
     },
     authType: row.authType,
     logger,

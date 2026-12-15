@@ -17,6 +17,8 @@ const H = vi.hoisted(() => ({
   extract: {} as Record<string, any>,
   sync: "updated" as string,
   tenants: [] as Array<{ id: string; status: string; defaultLocale: string }>,
+  agents: [] as Array<{ id: string; tenantId: string; status: string }>,
+  links: [] as Array<{ aiAgentId: string; knowledgeBaseId: string }>,
 }));
 
 vi.mock("@chatcenter/shared", async (importOriginal) => {
@@ -39,6 +41,17 @@ vi.mock("@chatcenter/shared", async (importOriginal) => {
       },
       integrationCatalog: { findMany: async ({ where }: any) => H.catalog.filter((c) => where.slug.in.includes(c.slug)) },
       tenantIntegration: { findMany: async () => H.connected },
+      aIAgent: { findMany: async ({ where }: any) => H.agents.filter((a) => a.tenantId === where.tenantId && a.status === where.status).map((a) => ({ id: a.id })) },
+      aIAgentKnowledge: {
+        createMany: async ({ data, skipDuplicates }: any) => {
+          let count = 0;
+          for (const l of data) {
+            if (skipDuplicates && H.links.some((x) => x.aiAgentId === l.aiAgentId && x.knowledgeBaseId === l.knowledgeBaseId)) continue;
+            H.links.push(l); count++;
+          }
+          return { count };
+        },
+      },
       tenant: {
         updateMany: async ({ where, data }: any) => {
           let count = 0;
@@ -54,7 +67,9 @@ vi.mock("@chatcenter/shared", async (importOriginal) => {
   };
 });
 
-import { learnStages, pagesFor, siteLanguage } from "../services/onboarding-discover/learn";
+import { learnStages, pagesFor, siteLanguage, unreadPages, pageDoc, PAGE_DOCS_MAX } from "../services/onboarding-discover/learn";
+import { kindOf } from "../services/onboarding-discover/sitemap";
+import { extractInternalLinks, mainContentText } from "../services/site-crawl.service";
 import { readLearned, editLearned, faqId, learnFromFile } from "../services/onboarding-discover/learned";
 import type { AiCall } from "../services/onboarding-discover/learn";
 
@@ -120,6 +135,7 @@ beforeEach(() => {
     { id: "c-hub", slug: "hubspot", name: "HubSpot", authType: "OAUTH2" },
   ];
   H.connected = [];
+  H.agents = []; H.links = [];
 });
 
 describe("the learn stages", () => {
@@ -170,6 +186,31 @@ describe("the learn stages", () => {
     expect(H.disc.status).toBe("COMPLETE");
   });
 
+  it("★ the website knowledge reaches the employees already hired: every active one, once (2026-12-14, B)", async () => {
+    H.agents = [
+      { id: "noa", tenantId: "T", status: "ACTIVE" },
+      { id: "draft", tenantId: "T", status: "DRAFT" },
+      { id: "other", tenantId: "OTHER", status: "ACTIVE" },
+    ];
+    H.links = [{ aiAgentId: "noa", knowledgeBaseId: "kb-own" }];
+    await learnStages({ ai })(ctx().ctx as any);
+    const kb = H.kbs[0].id;
+    expect(H.links).toEqual([{ aiAgentId: "noa", knowledgeBaseId: "kb-own" }, { aiAgentId: "noa", knowledgeBaseId: kb }]);
+    // A rescan attaches nothing twice.
+    await learnStages({ ai })(ctx().ctx as any);
+    expect(H.links.filter((l) => l.knowledgeBaseId === kb)).toHaveLength(1);
+  });
+
+  it("a scan that wrote nothing attaches nothing", async () => {
+    H.agents = [{ id: "noa", tenantId: "T", status: "ACTIVE" }];
+    H.extract = { policies: "down", faq: "down", profile: { kind: "profile", profile: { name: "Shop" } }, brand: "down" } as any;
+    const { ctx: c } = ctx({ harvest: { platform: null, products: null, policyUrls: [] } });
+    // The ai refuses every document write.
+    const refusing: AiCall = async (t, m, path, body) => (/\/documents/.test(path) ? { ok: false, status: 403, body: {} } : ai(t, m, path, body));
+    await learnStages({ ai: refusing })(c as any).catch(() => undefined);
+    expect(H.links).toEqual([]);
+  });
+
   it("a rescan replaces each document in place: never a second copy to quote", async () => {
     await learnStages({ ai })(ctx().ctx as any);
     const first = H.docs.map((d) => d.id).sort();
@@ -218,6 +259,61 @@ describe("the learn stages", () => {
       { slug: "shopify", name: "Shopify", reason: "platform", connect: { kind: "oauth" }, connected: false },
       { slug: "klaviyo", name: "Klaviyo", reason: "detected_on_site", evidenceUrl: `${O}/pages/about`, connect: { kind: "key" }, connected: true },
     ]);
+  });
+});
+
+describe("★ pages no extraction reads become knowledge (2026-12-14, the size guide)", () => {
+  const SIZE = { url: `${O}/size-guide`, kind: "page" as const, title: "מדריך מידות", html: "",
+    text: "מדריך מידות\nP מתאימה למידות 34-38\nOS מתאימה למידות 36-42\nOS+ מתאימה למידות 40-46\nאיך מודדים: מודדים את היקף החזה והמותניים." };
+
+  it("a size guide the scan read is written whole, under its own key; a rescan replaces it in place", async () => {
+    const c = ctx({ pages: [...PAGES, SIZE] }).ctx;
+    await learnStages({ ai })(c as any);
+    const doc = H.docs.find((d) => d.metadata.dedupeKey === "page:/size-guide");
+    expect(doc.content).toContain("OS+ מתאימה למידות 40-46");
+    expect(doc.title).toBe("מדריך מידות");
+    await learnStages({ ai })(ctx({ pages: [...PAGES, SIZE] }).ctx as any);
+    expect(H.docs.filter((d) => d.metadata.dedupeKey === "page:/size-guide")).toHaveLength(1);
+  });
+
+  it("never the home page, a product, or a page an extraction already read; never a near-empty page", () => {
+    const thin = { url: `${O}/thanks`, kind: "other" as const, title: "תודה", text: "תודה!", html: "" };
+    expect(unreadPages([...PAGES, SIZE, thin] as any).map((p) => p.url)).toEqual([`${O}/size-guide`]);
+    const many = Array.from({ length: 9 }, (_, n) => ({ ...SIZE, url: `${O}/guide-${n}` }));
+    expect(unreadPages([PAGES[0], ...many] as any)).toHaveLength(PAGE_DOCS_MAX);
+  });
+
+  it("★ only the page's own content: the menu, header and footer every page repeats are left out", () => {
+    const html = `<html><body><header><nav>חולצות מכנסיים שמלות</nav></header><main><h1>מדריך מידות</h1><h2>מידות אחידות</h2><p>מידה P מתאימה למידות 32-34</p><p>מידה OS מתאימה למידות 36-40</p><p>מידה OS+ מתאימה למידות 40-46</p></main><footer>משלוח חינם בקנייה מעל 300 ש"ח · © 2026</footer></body></html>`;
+    const d = pageDoc({ ...SIZE, text: "חולצות מכנסיים שמלות " + SIZE.text + " משלוח חינם בקנייה מעל 300", html } as any);
+    expect(d.content).toContain("מידה OS+ מתאימה למידות 40-46");
+    expect(d.content).not.toContain("חולצות מכנסיים");
+    expect(d.content).not.toContain("משלוח חינם");
+  });
+
+  it("no <main>: <article>, else the body without header, nav, footer, aside and their roles", () => {
+    expect(mainContentText(`<body><nav>menu words</nav><article><p>${"x ".repeat(5)}the article body</p></article><footer>foot</footer></body>`)).toBe("x x x x x the article body");
+    const body = mainContentText(`<body><div role="navigation">menu</div><header>top</header><div><p>the guide itself</p></div><aside>side</aside><footer>foot</footer></body>`);
+    expect(body).toBe("the guide itself");
+  });
+
+  it("a page whose main content reads too little keeps its whole text", () => {
+    const d = pageDoc({ ...SIZE, html: "<body><main>short</main></body>" } as any);
+    expect(d.content).toContain("OS+ מתאימה למידות 40-46");
+  });
+
+  it("the document keeps the page's lines and its address", () => {
+    const d = pageDoc(SIZE as any);
+    expect(d.key).toBe("page:/size-guide");
+    expect(d.content.split("\n")).toEqual(expect.arrayContaining(["OS מתאימה למידות 36-42", `${O}/size-guide`]));
+  });
+
+  it("a size guide is planned as a page, and a footer link to it is followed on a site with no sitemap", () => {
+    expect(kindOf(`${O}/size-guide/`)).toBe("page");
+    expect(kindOf(`${O}/מדריך-מידות`)).toBe("page");
+    expect(kindOf(`${O}/product/size-tee`)).toBe("product");
+    const html = `<nav>${Array.from({ length: 30 }, (_, n) => `<a href="/product-category/c${n}">c${n}</a>`).join("")}</nav><footer><a href="/size-guide/">מדריך מידות</a><a href="/about">אודות</a></footer>`;
+    expect(extractInternalLinks(html, O, 40)).toEqual(expect.arrayContaining([`${O}/size-guide/`]));
   });
 });
 

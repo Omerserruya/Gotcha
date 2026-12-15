@@ -9,12 +9,13 @@ import { Link } from '@/i18n/navigation';
 
 import type { CustomerDetail } from './load-customer';
 import styles from './Customers.module.css';
-import { displayHandle } from './phone';
+import { displayHandle, isShownHandle } from './phone';
 import { UserText } from '@/design-system/primitives/text/UserText';
 import { PersonName } from './PersonName';
 import { LinkedAccounts } from './LinkedAccounts';
 import type { IdentityLinks } from '@/api/contracts/identity';
 import { storedShopper } from '@/lib/shopper-name';
+import { unnamedFor } from '@/features/inbox/CustomerWho';
 
 /**
  * 04b - a person with a history, not a record.
@@ -134,7 +135,11 @@ export async function CustomerHeader({
 }) {
   const t = await getTranslations('customers');
   const contact = detail.timeline?.contact ?? null;
-  const name = contact?.displayName ?? contact?.externalId ?? null;
+  // A website visitor's id is our session key, never a name to show (14.12): unnamed instead.
+  const name =
+    contact?.displayName ??
+    (contact && isShownHandle(contact.channel) ? contact.externalId : null) ??
+    null;
   const facts = await customerFacts(detail);
   const summary = detail.brief?.summary?.trim() || null;
 
@@ -146,7 +151,9 @@ export async function CustomerHeader({
       <div className={styles.cardWho}>
         <CustomersCrumb label={t('card.crumb')} />
         {/* A name, or a handle standing in for one: isolated, so a phone reads left to right. */}
-        <h1 className={styles.cardName}>{name ? <PersonName name={name} /> : t('list.unnamed')}</h1>
+        <h1 className={styles.cardName}>
+          {name ? <PersonName name={name} /> : unnamedFor(contact?.channel, t('list.unnamed'), t)}
+        </h1>
         <p className={styles.cardFacts}>{facts.length > 0 ? facts.join(' · ') : '-'}</p>
         {/* The one place in the product that is serif italic: the character summary. */}
         <p
@@ -262,6 +269,7 @@ export async function timelineRows(
   const t = await getTranslations('customers');
   const toolWords = await toolWordsOf();
   const channels = await getTranslations('channels');
+  const inbox = await getTranslations('inbox');
   const format = await getFormatter();
   const events = detail.timeline?.events ?? [];
 
@@ -312,9 +320,17 @@ export async function timelineRows(
           key: `h-${event.id}`,
           at: event.createdAt,
           tone: 'handover',
-          title: event.handover.to
-            ? t('card.handedTo', { to: event.handover.to })
-            : t('card.handover'),
+          /*
+            ★★ `to` is Backend's handler (ai_agent | flow | human), never words:
+            "הועבר ל־human" was it, raw (dev walk 2, 14.12). Each has an
+            approved line; anything else is the bare "Handed over".
+          */
+          title:
+            event.handover.to === 'human'
+              ? t('card.after.kind.handover')
+              : event.handover.to === 'ai_agent'
+                ? inbox('stream.system.returned_to_ai')
+                : t('card.handover'),
           line: channelName(event.channel, channels),
         });
       }
@@ -501,9 +517,11 @@ export async function CustomerSide({
               <div key={`${handle.channel}-${handle.externalId}`}>
                 <dt>{channelName(handle.channel, channels) ?? handle.channel}</dt>
                 {/* A phone in a Hebrew page lays out backwards unless it is its own island. */}
-                <dd>
-                  <bdi dir="ltr">{displayHandle(handle.channel, handle.externalId)}</bdi>
-                </dd>
+                {isShownHandle(handle.channel) ? (
+                  <dd>
+                    <bdi dir="ltr">{displayHandle(handle.channel, handle.externalId)}</bdi>
+                  </dd>
+                ) : null}
               </div>
             ))}
           </dl>

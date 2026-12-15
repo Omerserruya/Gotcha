@@ -91,6 +91,12 @@ beforeEach(() => {
 });
 
 describe("WooCommerce", () => {
+  it("★ F4.1: items and detail lines carry the Woo product_id as a string", async () => {
+    const r = await get();
+    const two = r.body.orders.find((o: any) => o.orderNumber === "#2");
+    expect(two.items.map((i: any) => i.productId)).toEqual(["77"]);
+    expect(two.detail.lineItems.map((l: any) => l.productId)).toEqual(["77"]);
+  });
   it("★ only exact email/phone matches, newest first, each saying HOW it matched", async () => {
     const r = await get();
     expect(r.status).toBe(200);

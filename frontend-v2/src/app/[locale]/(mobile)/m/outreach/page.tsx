@@ -1,6 +1,7 @@
 import { getTranslations } from 'next-intl/server';
 
 import type { Campaign } from '@/api/contracts/outreach';
+import { CAMPAIGNS_ROLE_GATE } from '@/features/outreach/campaigns-gate';
 import { loadOutreach } from '@/features/outreach/load-outreach';
 import {
   MobileCampaignChips,
@@ -10,6 +11,8 @@ import { groupOf, parseGroup } from '@/features/mobile/outreach/mobile-outreach'
 import { MobileNewOutreach } from '@/features/mobile/outreach/MobileNewOutreach';
 import ui from '@/features/mobile/mobile-ui.module.css';
 import { OnWebsite } from '@/features/mobile/OnWebsite';
+import { passesRoleGate } from '@/permissions/backend-role';
+import { loadPermissions } from '@/shell/load-permissions';
 import { MobileBar } from '@/shell/mobile/MobileBar';
 import { pageMetadata } from '@/shell/page-metadata';
 
@@ -40,7 +43,19 @@ export default async function Page({
   const t = await getTranslations('mobile');
   const to = await getTranslations('outreach');
   const show = parseGroup((await searchParams).show);
-  const { inFlight, finished, unavailable } = await loadOutreach();
+  /*
+   * ★★ CAMPAIGNS ARE ADMINS' (14.12). The tab is for anyone who may call, and
+   * /api/broadcasts answers only its role gate: a person it would refuse is
+   * never sent to ask, and sees what is theirs here - one person to call or
+   * write to. A refusal we did not see coming (a role we could not name)
+   * lands the same way, never as "could not read".
+   */
+  const { roleKey } = await loadPermissions();
+  if (passesRoleGate(CAMPAIGNS_ROLE_GATE, roleKey) === false) {
+    return <OneToOne title={t('outreach.title')} />;
+  }
+  const { inFlight, finished, unavailable, forbidden } = await loadOutreach();
+  if (forbidden) return <OneToOne title={t('outreach.title')} />;
   const website = (
     <p className={ui.foot}>
       <OnWebsite path="/outreach" label={t('outreach.website')} className={ui.footLink} />
@@ -106,6 +121,17 @@ export default async function Page({
         )}
         {website}
       </div>
+      <MobileNewOutreach />
+    </div>
+  );
+}
+
+/** Campaigns are not this person's: the screen is the new-outreach sheet alone. */
+function OneToOne({ title }: { readonly title: string }) {
+  return (
+    <div className={ui.screen} data-testid="mobile-outreach" data-campaigns="none">
+      <MobileBar title={title} />
+      <div className={ui.scroll} />
       <MobileNewOutreach />
     </div>
   );

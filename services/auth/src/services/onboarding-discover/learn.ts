@@ -14,6 +14,7 @@
  */
 import { prisma, getInternalServiceKey, normalizeDiscoveryTechnology } from "@chatcenter/shared";
 import type { LearnContext, ReadPage } from "./pipeline";
+import { mainContentText } from "../site-crawl.service";
 import type { ProductsSummary } from "./harvest";
 import { extractBrandCandidates, prefillWidgetFromScan } from "../widget-brand-extract";
 
@@ -175,6 +176,36 @@ export const tr = (lang: string) => T[lang === "he" ? "he" : "en"]!;
 
 export interface KnowledgeDoc { key: string; title: string; content: string; sourceUrl: string | null }
 
+/** Pages no extraction reads (a size guide, a care or buying guide): each its own document, the page's words whole. */
+export const PAGE_DOCS_MAX = 6;
+const PAGE_DOC_CHARS = 8000;
+const PAGE_DOC_MIN_CHARS = 80;
+
+/**
+ * The pages read that no extraction took (2026-12-14, test org: /size-guide/ was read twice and its OS/OS+ ranges were
+ * in no document, so "OS או OS+?" had nothing to answer from). Every page that is not the home page, a product, a
+ * collection or a blog post and that the policies, FAQ and profile extractions did not read, with enough text to say
+ * something. Its own words, never a summary: a size table loses nothing.
+ */
+export function unreadPages(pages: ReadPage[]): ReadPage[] {
+  const taken = new Set((["policies", "faq", "profile"] as const).flatMap((k) => pagesFor(k, pages).map((p) => p.url)));
+  const home = pages[0]?.url;
+  return pages
+    .filter((p) => p.url !== home && !taken.has(p.url) && !["product", "collection", "blog"].includes(p.kind))
+    .filter((p) => (p.text ?? "").replace(/\s+/g, " ").trim().length >= PAGE_DOC_MIN_CHARS)
+    .slice(0, PAGE_DOCS_MAX);
+}
+
+export function pageDoc(p: ReadPage): KnowledgeDoc {
+  let path = p.url;
+  try { path = decodeURIComponent(new URL(p.url).pathname).replace(/\/$/, "") || "/"; } catch { /* the url as is */ }
+  const title = (p.title ?? "").trim() || path;
+  // The page's own content, never the menu and footer every page repeats; the whole text when that reads too little.
+  const main = p.html ? mainContentText(p.html) : "";
+  const text = String(main.length >= PAGE_DOC_MIN_CHARS ? main : p.text ?? "").replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim().slice(0, PAGE_DOC_CHARS);
+  return { key: `page:${path}`, title: title.slice(0, 200), content: `${title}\n${p.url}\n\n${text}`, sourceUrl: p.url };
+}
+
 export function policyDoc(p: any, lang: string): KnowledgeDoc {
   const t = tr(lang);
   const lines = [p.summary];
@@ -270,6 +301,22 @@ export async function ensureWebsiteKb(tenantId: string): Promise<string> {
     select: { id: true },
   });
   return kb.id;
+}
+
+/**
+ * The website base, attached to the workspace's active employees (2026-12-14, Supervisor B: the test org's scan
+ * wrote 7 documents into a new "Website knowledge" base while its employee, hired before, listed only its own empty
+ * base). Retrieval already reads a tenant-wide base for everyone; the attachment is what the employee's knowledge
+ * page, its readiness and its activation rule count. Idempotent; returns how many links it added.
+ */
+export async function attachWebsiteKb(tenantId: string, kbId: string, db: any = prisma): Promise<number> {
+  const agents = await db.aIAgent.findMany({ where: { tenantId, status: "ACTIVE" }, select: { id: true } });
+  if (!agents.length) return 0;
+  const r = await db.aIAgentKnowledge.createMany({
+    data: agents.map((a: { id: string }) => ({ aiAgentId: a.id, knowledgeBaseId: kbId })),
+    skipDuplicates: true,
+  });
+  return r?.count ?? 0;
 }
 
 /**
@@ -432,6 +479,9 @@ export function learnStages(deps: LearnDeps = {}) {
       }));
     }
 
+    // ── pages no extraction read: their own words (2026-12-14, the size guide) ──
+    for (const p of unreadPages(pages)) await write(pageDoc(p));
+
     // ── technology + the row's lifecycle, so legacy readers see a finished scan ──
     await mergeDiscovery(tenantId, (d) => ({
       // The language the documents were written in; an edit writes in it too.
@@ -446,6 +496,14 @@ export function learnStages(deps: LearnDeps = {}) {
       scanPhase: "done",
       scannedAt: new Date(),
     }));
+
+    // ── the knowledge, on the employees already hired (2026-12-14) ──
+    // A scan or a rescan that wrote documents: every active employee gets the base. Never fails the run.
+    if (kbId && documents > 0) {
+      await attachWebsiteKb(tenantId, kbId)
+        .then((n) => { if (n) console.log(`[discover] ${tenantId}: website knowledge attached to ${n} employee(s)`); })
+        .catch((err: any) => console.warn(`[discover] ${tenantId}: website knowledge not attached:`, err?.message ?? err));
+    }
 
     // ── the website widget, designed from the site (2026-11-11) ──
     // Before the run is done, so the chat is ready by the Channels step. It

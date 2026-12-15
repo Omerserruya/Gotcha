@@ -35,6 +35,7 @@ import {
 import styles from './Builder.module.css';
 import { assigneePreview } from './assignee-words';
 import { PostPicker } from './PostPicker';
+import { JudgeSection } from './JudgeSection';
 import { ChannelTypeTiles } from './ChannelTypeTiles';
 import { TriggerChannelList, type ChannelAccountRow } from './TriggerChannelList';
 import {
@@ -56,6 +57,13 @@ import {
   withFirstMessage,
   withPerson,
 } from './handover-section';
+import {
+  JUDGE_VARIABLES,
+  REPLY_INSTRUCTIONS_MAX,
+  REPLY_TARGET_WORDS,
+  REPLY_TARGETS,
+  replyInOf,
+} from './reply-target';
 
 /** The route's limits (`LIMITS`): enforced here, where they are typed. */
 const LIMITS = { buttons: 3, buttonTitle: 20, listOptions: 10, listTitle: 24 } as const;
@@ -639,10 +647,15 @@ function Message({
   value,
   onChange,
   variables,
+  label,
+  testid = 'inspector-text',
 }: {
   readonly value: string;
   readonly onChange: (text: string) => void;
   readonly variables: readonly string[];
+  /** The field's own words; "Message" when not given. */
+  readonly label?: string;
+  readonly testid?: string;
 }) {
   const t = useTranslations('automations');
   const box = useRef<HTMLTextAreaElement>(null);
@@ -661,7 +674,7 @@ function Message({
     onChange(value.slice(0, start) + token + value.slice(end));
   };
   return (
-    <Field label={t('inspector.message')}>
+    <Field label={label ?? t('inspector.message')}>
       <textarea
         ref={box}
         value={value}
@@ -669,7 +682,7 @@ function Message({
         maxLength={4096}
         onChange={(e) => onChange(e.target.value)}
         dir="auto"
-        data-testid="inspector-text"
+        data-testid={testid}
       />
       {variables.length > 0 ? (
         <span className={styles.variables}>
@@ -708,6 +721,10 @@ function StepFields({
   const t = useTranslations('automations');
   const locale = useLocale();
   const d = node.data;
+  // A reply step in a flow with a judge is offered the judge's texts too.
+  const replyVariables = graph?.nodes.some((n) => n.type === 'ai_comment_judge')
+    ? [...variables, ...JUDGE_VARIABLES.filter((v) => !variables.includes(v))]
+    : variables;
   switch (node.type) {
     case 'send_message_text':
       return (
@@ -1088,6 +1105,38 @@ function StepFields({
         </>
       );
     }
+    case 'ai_comment_judge': {
+      // The trigger's comment accounts (as its post picker reads them): a rule's posts come from those.
+      const channels = strs(trigger?.config.channels);
+      const commentAccounts = (choices.accounts ?? []).filter(
+        (a) =>
+          (a.channel === 'INSTAGRAM' || a.channel === 'MESSENGER') &&
+          (channels.length === 0 || channels.includes(a.channel)),
+      );
+      return (
+        <JudgeSection
+          data={d}
+          set={set}
+          zone={Intl.DateTimeFormat().resolvedOptions().timeZone}
+          employeePicker={
+            <Pick
+              label={t('inspector.judge.aiAgentId')}
+              value={str(d.aiAgentId)}
+              options={choices.employees}
+              onChange={(aiAgentId) => set({ aiAgentId: aiAgentId || undefined })}
+              testid="judge-employee"
+            />
+          }
+          postPicker={
+            commentAccounts.length > 0
+              ? (ids, onChange) => (
+                  <PostPicker accounts={commentAccounts} postIds={[...ids]} onChange={onChange} />
+                )
+              : null
+          }
+        />
+      );
+    }
     case 'send_comment_reply':
       return (
         <>
@@ -1103,22 +1152,80 @@ function StepFields({
               </label>
             ))}
           </div>
+          {/*
+            ★★ WHERE THE REPLY GOES (chatbot automation-catalog.ts; Instagram-
+            Team 14.12): under the post, Meta's private reply, or both - the
+            public one, then the DM. Missing is "public" (older automations).
+            The words are the judge's own branches, so a judge flow reads the
+            same thing at both ends.
+          */}
+          <div
+            className={styles.checks}
+            role="radiogroup"
+            aria-label={t('inspector.replyIn')}
+            data-testid="inspector-reply-in"
+          >
+            <span className={styles.fieldLabel}>{t('inspector.replyIn')}</span>
+            {REPLY_TARGETS.map((target) => (
+              <label key={target} className={styles.check}>
+                <input
+                  type="radio"
+                  checked={replyInOf(d) === target}
+                  onChange={() => set({ replyIn: target })}
+                  data-testid={`inspector-reply-in-${target}`}
+                />
+                {t(`branches.${REPLY_TARGET_WORDS[target]}`)}
+              </label>
+            ))}
+          </div>
           {d.mode === 'ai' ? (
-            <Pick
-              label={t('inspector.writer')}
-              value={str(d.agentId)}
-              options={choices.employees}
-              onChange={(agentId) => set({ agentId })}
-              testid="inspector-reply-writer"
-            />
-          ) : (
-            <Field label={t('inspector.reply')}>
-              <input
-                value={str(d.text)}
-                onChange={(e) => set({ text: e.target.value })}
-                dir="auto"
+            <>
+              <Pick
+                label={t('inspector.writer')}
+                value={str(d.agentId)}
+                options={choices.employees}
+                onChange={(agentId) => set({ agentId })}
+                testid="inspector-reply-writer"
               />
-            </Field>
+              <Field label={t('inspector.judge.instruction')}>
+                <textarea
+                  value={str(d.instructions)}
+                  rows={3}
+                  maxLength={REPLY_INSTRUCTIONS_MAX}
+                  onChange={(e) => set({ instructions: e.target.value })}
+                  dir="auto"
+                  data-testid="inspector-reply-instructions"
+                />
+              </Field>
+              <Message
+                value={str(d.fallbackText)}
+                onChange={(fallbackText) => set({ fallbackText })}
+                variables={replyVariables}
+                label={t('inspector.replyFallback')}
+                testid="inspector-reply-fallback"
+              />
+            </>
+          ) : (
+            <>
+              {replyInOf(d) !== 'dm' ? (
+                <Message
+                  value={str(d.text)}
+                  onChange={(text) => set({ text })}
+                  variables={replyVariables}
+                  label={t('branches.public')}
+                  testid="inspector-reply-text"
+                />
+              ) : null}
+              {replyInOf(d) !== 'public' ? (
+                <Message
+                  value={str(d.dmText)}
+                  onChange={(dmText) => set({ dmText })}
+                  variables={replyVariables}
+                  label={t('runLog.judge.dmText')}
+                  testid="inspector-reply-dm"
+                />
+              ) : null}
+            </>
           )}
         </>
       );

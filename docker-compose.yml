@@ -136,6 +136,12 @@ services:
       - ./frontend/public/favicon.ico:/web/dist/assets/custom/gotcha-favicon.ico:ro
       - ./frontend/public/full_icon_white.png:/web/dist/assets/custom/full_icon_white.png:ro
       - ./frontend/public/authentik-enhance.js:/web/dist/assets/custom/authentik-enhance.js:ro
+      # The rebrand (29.11): the light mark on the frame (custom.css), the line
+      # logo in the panel on a phone (the brand's branding_logo) and the icon
+      # (branding_favicon).
+      - ./frontend-v2/public/brand/gotcha-mark-light.png:/web/dist/assets/custom/gotcha-mark-light.png:ro
+      - ./frontend-v2/public/brand/gotcha-line-dark.png:/web/dist/assets/custom/gotcha-line-dark.png:ro
+      - ./frontend-v2/src/app/icon.svg:/web/dist/assets/custom/gotcha-icon.svg:ro
     ports:
       - "${AUTHENTIK_PORT:-9000}:9000"
     healthcheck:
@@ -588,15 +594,15 @@ services:
       OAUTH_STATE_SECRET: ${OAUTH_STATE_SECRET}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
-      OPENAI_DEFAULT_MODEL: ${OPENAI_DEFAULT_MODEL:-gpt-5-mini}
+      OPENAI_DEFAULT_MODEL: ${OPENAI_DEFAULT_MODEL:-gpt-6-luna}
       # History import knowledge stages (2026-11-18): the strongest model; platform-paid only when set.
       HISTORICAL_IMPORT_MODEL: ${HISTORICAL_IMPORT_MODEL:-gpt-6.2-sol}
       HISTORICAL_IMPORT_PLATFORM_PAID: ${HISTORICAL_IMPORT_PLATFORM_PAID:-false}
       # The strong candidates go straight into the knowledge base (approve path, decidedBy "auto"); off by default.
       HISTORICAL_IMPORT_AUTO_APPROVE: ${HISTORICAL_IMPORT_AUTO_APPROVE:-false}
-      # The micro tier (per-turn helper calls); unset keeps gpt-5-nano. Any model
+      # The micro tier (per-turn helper calls); unset keeps gpt-6-luna (gpt-5-nano is retired). Any model
       # works: the request shape comes from packages/shared lib/model-caps.
-      OPENAI_MICRO_MODEL: ${OPENAI_MICRO_MODEL:-gpt-5-nano}
+      OPENAI_MICRO_MODEL: ${OPENAI_MICRO_MODEL:-gpt-6-luna}
       # The address our store calls leave from, for a store behind a firewall
       # (lib/egress). Each environment sets its own; empty = path rule only.
       PUBLIC_EGRESS_IP: ${PUBLIC_EGRESS_IP:-}

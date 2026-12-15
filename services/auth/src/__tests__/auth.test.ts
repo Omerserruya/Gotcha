@@ -3,7 +3,10 @@ import request from "supertest";
 import express from "express";
 
 // Mock shared package
-vi.mock("@chatcenter/shared", () => {
+// The barrel's real exports first (2026-12-14: an exhaustive list missed metaGraphBaseUrl, which the channel routes the
+// app mounts read at import, and the whole file failed to load); the doubles below override them.
+vi.mock("@chatcenter/shared", async () => {
+  const actual = await vi.importActual<any>("@chatcenter/shared");
   const mockPrisma = {
     tenant: {
       findUnique: vi.fn(),
@@ -22,7 +25,8 @@ vi.mock("@chatcenter/shared", () => {
       findUnique: vi.fn(),
       findFirst: vi.fn(),
       create: vi.fn(),
-      update: vi.fn(),
+      // The invite sets the identity's last workspace (12c68d8d7) and chains .catch on it.
+      update: vi.fn().mockResolvedValue({}),
       upsert: vi.fn(),
     },
     departmentMember: {
@@ -54,6 +58,7 @@ vi.mock("@chatcenter/shared", () => {
   };
 
   return {
+    ...actual,
     prisma: mockPrisma,
     // Pass-through: the guard escape hatch just runs its thunk in tests.
     withCrossTenantAccess: (fn: any) => fn(),

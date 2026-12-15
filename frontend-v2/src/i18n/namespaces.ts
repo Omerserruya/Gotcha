@@ -167,6 +167,8 @@ export const CHECKOUT_NAMESPACES = [
   'checkout',
   'errors',
   'billing',
+  // ★★ The workspace switch on a checkout that is no way on (navigation.workspace, dev 14.12).
+  'navigation',
 ] as const satisfies readonly Namespace[];
 
 export const SHELL_NAMESPACES = ['errors'] as const satisfies readonly Namespace[];
