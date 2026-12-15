@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const discovery = vi.hoisted(() => vi.fn());
 vi.mock('server-only', () => ({}));
 vi.mock('openid-client', async (load) => ({
+  // eslint-disable-next-line @typescript-eslint/consistent-type-imports -- vitest importOriginal pattern
   ...(await load<typeof import('openid-client')>()),
   discovery,
 }));

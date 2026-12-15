@@ -478,3 +478,26 @@ describe("★ a \"none\" account's owner alert (2026-12-09)", () => {
     expect((await runV3TurnJob(job(), fx)).kind).toBe("replied");
   });
 });
+
+describe("★ the team question (2026-12-15, Instagram-Team contract)", () => {
+  it("the engine kept the conversation and asks the team: alerted, the reply goes out, nothing handed over", async () => {
+    await pushPendingInbound("C", "m1");
+    const asked: any[] = [];
+    const fx = effects({
+      brain: async () => ({ reply: "אבדוק את זה ואחזור אלייך", handoff: null, teamAsk: { question: "  האם הדגם הזה מגיע גם במידה 44? " }, actions: [] }) as any,
+      teamQuestion: async (a) => { asked.push(a); return true; },
+    });
+    const out = await runV3TurnJob(job(), fx);
+    expect(out.kind).toBe("replied");
+    expect(asked).toEqual([{ tenantId: "T", conversationId: "C", question: "האם הדגם הזה מגיע גם במידה 44?", aiAgentId: "A", engine: "v3" }]);
+    expect(fx.calls.handoff).toHaveLength(0);
+  });
+  it("no teamAsk, no call; a failing alert never stops the reply", async () => {
+    await pushPendingInbound("C", "m1");
+    const asked: any[] = [];
+    expect((await runV3TurnJob(job(), effects({ brain: async () => ({ reply: "x", handoff: null, actions: [] }) as any, teamQuestion: async (a) => { asked.push(a); return true; } }))).kind).toBe("replied");
+    expect(asked).toEqual([]);
+    await pushPendingInbound("C", "m2");
+    expect((await runV3TurnJob(job(), effects({ brain: async () => ({ reply: "x", handoff: null, teamAsk: "q?", actions: [] }) as any, teamQuestion: async () => { throw new Error("db down"); } }))).kind).toBe("replied");
+  });
+});

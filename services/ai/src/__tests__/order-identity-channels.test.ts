@@ -1,0 +1,142 @@
+/**
+ * Orders on channels that cannot prove who the customer is (2026-12-15, Support's audit, item 2).
+ *
+ * - WhatsApp and EMAIL prove identity: an email conversation's sender address finds the customer's own orders.
+ * - Website chat and Instagram: "my orders" with nothing proving the customer is refused BEFORE the store is
+ *   asked, and the model is told what it may ask for: the order number when order verification is on, nothing
+ *   when it is off. A typed phone or email is never proof, so the model must never ask for one
+ *   (phone_email_or_customer_id_required: 37, 23 and 16 times on three stores).
+ * - A phone number passed as an order number is refused.
+ */
+import { describe, it, expect, vi, beforeEach } from "vitest";
+
+const prismaMock = vi.hoisted(() => ({
+  conversation: { findFirst: vi.fn() },
+  contact: { findFirst: vi.fn() },
+  aIAgent: { findFirst: vi.fn() },
+  customerVerification: { findMany: vi.fn(async (): Promise<any[]> => []) },
+  auditLog: { create: vi.fn(async () => ({})) },
+  tenantIntegration: { findFirst: vi.fn(), findUnique: vi.fn(), update: vi.fn(async () => ({})) },
+}));
+vi.mock("@chatcenter/shared", () => ({
+  readDurableSetting: async () => null,
+  writeDurableSetting: async () => undefined,
+  settingCacheKey: (t: string, k: string) => `tenant:${t}:${k}`,
+  shopifyApiVersion: () => "2026-07",
+  checkShopifyResponseVersion: () => ({ ok: true, served: "2026-07" }),
+  metaGraphBaseUrl: (legacy?: string) => legacy || "https://graph.facebook.com/v24.0",
+  stripeVersionHeader: () => ({ "Stripe-Version": "2026-02-25.clover" }),
+  prisma: prismaMock,
+  encryptCredentials: (v: unknown) => v,
+  decryptCredentials: (v: unknown) => v,
+  assertPublicUrl: vi.fn(async () => {}),
+  autoLinkByShopifyCustomer: vi.fn(async () => ({ outcome: "no_match" })),
+  autoLinkByIdentifier: vi.fn(async () => ({ outcome: "no_match" })),
+}));
+
+import { executeAdapterTool, __resetRateLimits } from "../services/connectors/integration-framework";
+import { phoneShapedOrderRef, resolveRequesterIdentity, IDENTITY_PROVING_CHANNELS, PHONE_PROVING_CHANNELS } from "../services/connectors/customer-access-guard";
+import { orderVerifyGate } from "../services/reply-engine/v3/order-verify-gate";
+import "../services/connectors/woocommerce.adapter";
+
+let calls: Array<{ url: string }> = [];
+function store(body: unknown = []) {
+  calls = [];
+  (globalThis as any).fetch = vi.fn(async (url: string) => {
+    calls.push({ url: String(url) });
+    return { ok: true, status: 200, headers: { get: () => null }, json: async () => body, text: async () => JSON.stringify(body) };
+  });
+}
+
+function conversation(channel: string, externalId: string, verification: boolean) {
+  prismaMock.conversation.findFirst.mockResolvedValue({ customerExternalId: externalId, channel, aiAgentId: "ag1" });
+  prismaMock.aIAgent.findFirst.mockResolvedValue({ interactiveMessages: { orderVerification: { enabled: verification } } });
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  __resetRateLimits();
+  prismaMock.contact.findFirst.mockResolvedValue(null);
+  prismaMock.customerVerification.findMany.mockResolvedValue([]);
+  prismaMock.tenantIntegration.findFirst.mockResolvedValue({
+    id: "ti1", status: "CONNECTED", credentials: { consumerKey: "ck", consumerSecret: "cs" },
+    config: { storeUrl: "https://shop.example.com" }, integration: { slug: "woocommerce" },
+  });
+  store();
+});
+
+const run = (tool: string, args: Record<string, unknown>) =>
+  executeAdapterTool({ tenantId: "t1", conversationId: "conv1", accessScope: "customer", toolFunctionName: `woocommerce.${tool}`, args });
+
+describe("★ my orders on a channel that proves nothing", () => {
+  it("verification off: refused before the store is asked; the model may ask for nothing it cannot use", async () => {
+    conversation("WEBCHAT", "web-visitor-1", false);
+    const r: any = await run("list_customer_orders", {});
+    expect(r).toMatchObject({ ok: false, failure: "refused" });
+    expect(r.reason).toMatch(/^no_customer_identity:/);
+    expect(r.reason).toContain("Do not ask for an order number, a phone number or an email address");
+    expect(r.reason).toContain("hand the order question to the team");
+    expect(calls).toHaveLength(0);
+  });
+
+  it("verification on: the order number is the one thing to ask for", async () => {
+    conversation("INSTAGRAM", "17841400000000001", true);
+    const r: any = await run("list_customer_orders", {});
+    expect(r.reason).toContain("Ask only for the order number");
+    expect(r.reason).toContain("Never ask for a phone number or an email address");
+    expect(calls).toHaveLength(0);
+  });
+
+  it("an Instagram sender id is a long number and still no phone", async () => {
+    conversation("INSTAGRAM", "972501234567", false);
+    const r: any = await run("list_customer_orders", {});
+    expect(r.reason).toMatch(/^no_customer_identity:/);
+  });
+});
+
+describe("★ email proves identity", () => {
+  it("is one of the proving channels; a phone it is not", () => {
+    expect(IDENTITY_PROVING_CHANNELS.has("EMAIL")).toBe(true);
+    expect(IDENTITY_PROVING_CHANNELS.has("WHATSAPP")).toBe(true);
+    expect(IDENTITY_PROVING_CHANNELS.has("WEBCHAT")).toBe(false);
+    expect(PHONE_PROVING_CHANNELS.has("EMAIL")).toBe(false);
+  });
+
+  it("the sender's address is the customer's own: their orders are searched by it", async () => {
+    conversation("EMAIL", "Dana@Example.com", false);
+    const id = await resolveRequesterIdentity("t1", "conv1");
+    expect([...id!.emails]).toEqual(["dana@example.com"]);
+    expect(id!.senderIsPhone).toBe(false);
+    const r: any = await run("list_customer_orders", {});
+    expect(r.reason ?? "").not.toMatch(/no_customer_identity/);
+    expect(calls.some((c) => decodeURIComponent(c.url).includes("dana@example.com"))).toBe(true);
+  });
+
+  it("an email channel whose sender is not an address proves nothing", async () => {
+    conversation("EMAIL", "not-an-address", false);
+    const id = await resolveRequesterIdentity("t1", "conv1");
+    expect(id!.emails.size).toBe(0);
+  });
+
+  it("the order code gate asks no code on email", async () => {
+    const deps: any = { latest: vi.fn(), confirm: vi.fn(), start: vi.fn(), granted: vi.fn() };
+    const g = await orderVerifyGate({ tenantId: "t1", conversationId: "c", channel: "EMAIL", enabled: true, storePlatform: "woocommerce", incoming: "הזמנה 12345", lastOut: "", locale: "he" }, deps);
+    expect(g).toEqual({ kind: "none", why: "channel_proves_identity" });
+    expect(deps.start).not.toHaveBeenCalled();
+  });
+});
+
+describe("★ a phone number is never an order number", () => {
+  it("phone shapes", () => {
+    for (const v of ["0501234567", "050-123-4567", "+972501234567", "972501234567", "+1 (212) 555-1234", "00972501234567", "031234567"]) expect([v, phoneShapedOrderRef(v)]).toEqual([v, true]);
+    for (const v of ["1001", "#1001", "111148", "5512345678901", "AB-1001", "", null, 12345]) expect([v, phoneShapedOrderRef(v)]).toEqual([v, false]);
+  });
+
+  it("refused before the store is asked, with what to ask for instead", async () => {
+    conversation("WHATSAPP", "972541113421", false);
+    const r: any = await run("get_order", { order_id: "0541113421" });
+    expect(r).toMatchObject({ ok: false, failure: "refused" });
+    expect(r.reason).toMatch(/^order_ref_is_phone:/);
+    expect(calls).toHaveLength(0);
+  });
+});

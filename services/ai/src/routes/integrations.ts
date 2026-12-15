@@ -26,6 +26,7 @@ import { readerLocale } from "../lib/reader-locale";
 import { catalogDescription } from "../lib/catalog-descriptions";
 import { catalogTool } from "../lib/catalog-tools-he";
 import { splitErrorCode } from "../lib/error-code";
+import { computeIntegrationHealth, HEALTH_WINDOW_HOURS } from "../services/connectors/integration-health";
 import { probeConnectCredentials } from "../services/connect-probe";
 import { shopifyUninstallResponse } from "../services/connectors/shopify-self-uninstall.service";
 import { getShopifyConnectorSummary } from "../services/shopify-billing-bridge.service";
@@ -72,6 +73,35 @@ const canConnectSystems = requirePermission("integrations:connections:connect", 
 const canManageSystems = requirePermission("integrations:connections:disconnect", "business-systems:connections:manage");
 const canSelectSot = requirePermission("business-systems:sot:select");
 router.use(authenticate, resolveTenant, requireOnboardingOrActiveTenant(), canReadSystems);
+
+// GET /health - the connections that need the owner (Home alert; contract with Frontend 2026-12-15). Before /:slug.
+router.get("/health", async (req: Request, res: Response) => {
+  try {
+    const tenantId = req.tenantId!;
+    const since = new Date(Date.now() - HEALTH_WINDOW_HOURS * 3600_000);
+    const [rows, audits] = await Promise.all([
+      prisma.tenantIntegration.findMany({
+        where: { tenantId, status: { not: "DISCONNECTED" } },
+        select: { id: true, status: true, lastError: true, lastTestedAt: true, updatedAt: true, integration: { select: { slug: true, name: true } } },
+      }),
+      // (tenant_id, created_at) index; bounded so a noisy tenant cannot make the Home slow.
+      prisma.auditLog.findMany({
+        where: { tenantId, createdAt: { gte: since }, action: { startsWith: "adapter." } },
+        select: { action: true, createdAt: true, metadata: true },
+        orderBy: { createdAt: "desc" },
+        take: 5000,
+      }),
+    ]);
+    const items = computeIntegrationHealth(
+      rows.map((r: any) => ({ id: r.id, status: String(r.status), lastError: r.lastError, lastTestedAt: r.lastTestedAt, updatedAt: r.updatedAt, slug: r.integration?.slug ?? "", name: r.integration?.name ?? "" })),
+      audits.map((a: any) => ({ action: a.action, createdAt: a.createdAt, failure: (a.metadata as any)?.failure ?? null })),
+    );
+    res.json({ data: { items } });
+  } catch (err: any) {
+    console.error("[integrations] health failed:", err?.message);
+    res.status(500).json({ error: "Failed to read integration health" });
+  }
+});
 
 // GET / - List all published catalog integrations with tenant connection status
 router.get("/", async (req: Request, res: Response) => {

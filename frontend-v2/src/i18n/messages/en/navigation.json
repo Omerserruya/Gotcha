@@ -13,7 +13,8 @@
     "label": "Workspace",
     "switch": "Switch workspace",
     "noneSelected": "Choose a workspace",
-    "unnamed": "Your workspace"
+    "unnamed": "Your workspace",
+    "switchFailed": "Couldn't switch workspace. Try again."
   },
   "account": {
     "label": "Account",

@@ -9,7 +9,7 @@ import {
   openReadState,
 } from '@/api/contracts/inbox';
 import { ChannelPlate } from '@/design-system/brand/channel-plate';
-import { CustomerWho } from '@/features/inbox/CustomerWho';
+import { CustomerWho, unnamedFor } from '@/features/inbox/CustomerWho';
 import { Composer } from '@/features/inbox/Composer';
 import { ConversationStream } from '@/features/inbox/ConversationDetail';
 import { initials } from '@/features/inbox/initials';
@@ -59,6 +59,7 @@ export default async function Page({
   const t = await getTranslations('mobile');
   const channelNames = await getTranslations('channels');
   const inbox = await getTranslations('inbox');
+  const customers = await getTranslations('customers');
   const locale = await getLocale();
   const data = await loadInbox(id);
   const open = data.open;
@@ -116,7 +117,10 @@ export default async function Page({
         title={
           <span className={styles.barTitle}>
             <span className={styles.barName}>
-              <CustomerWho row={open} unnamed={inbox('queue.unnamed')} />
+              <CustomerWho
+                row={open}
+                unnamed={unnamedFor(open.channel, inbox('queue.unnamed'), customers)}
+              />
             </span>
             {channel === null && account === null && owner === null ? null : (
               <span className={styles.barMeta}>

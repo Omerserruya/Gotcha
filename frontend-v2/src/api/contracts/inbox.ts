@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { CHANNEL_TYPES } from './channels';
+import { realName } from '@/lib/customer-label';
 
 /**
  * Screens 02 and 02b - the Inbox.
@@ -138,7 +139,7 @@ export const conversationRowSchema = z.object({
    * the model arrives. The field was there the whole time under the name the
    * schema gives it.
    */
-  customerName: z.string().nullable().default(null),
+  customerName: z.string().nullable().default(null).transform(realName),
   /**
    * The customer's profile photo (Instagram / Messenger, captured by the incoming worker). A Meta CDN link that
    * expires after days, so it is a hint: the avatar falls back to the initials when it does not load.
@@ -945,6 +946,27 @@ export const messageSchema = z.object({
        */
       transcript: z
         .object({ text: z.string().nullish().catch(null) })
+        .optional()
+        .catch(undefined),
+      /**
+       * The Instagram story, post or reel a message is about (Instagram-Team,
+       * 14.12): a reply to the business's story, a mention in the customer's,
+       * a shared post or reel. On the thread read and on `message:new`.
+       * `mediaUrl` is our own uploads copy - for an image it is ALSO the row's
+       * `mediaUrl`, so the AI sees it; `expired` when Instagram no longer has
+       * it. An unknown `kind` drops the whole thing: the message is then drawn
+       * as it always was, never as a card that names nothing.
+       */
+      igContext: z
+        .object({
+          kind: z.enum(['story_reply', 'story_mention', 'post_share', 'reel_share']),
+          mediaId: z.string().nullish().catch(null),
+          mediaType: z.enum(['image', 'video']).catch('image'),
+          mediaUrl: z.string().nullish().catch(null),
+          permalink: z.string().nullish().catch(null),
+          caption: z.string().nullish().catch(null),
+          expired: z.boolean().nullish().catch(null),
+        })
         .optional()
         .catch(undefined),
       /** The attachment could not be fetched (WhatsApp media expires) - said, never blank. */

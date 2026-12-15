@@ -2,6 +2,8 @@ import { PersonName } from '@/features/customers/PersonName';
 
 import { customerLabel } from '@/lib/customer-label';
 
+export { unnamedFor } from '@/lib/customer-label';
+
 /**
  * Who the conversation is with: the name, else the handle (a phone reads
  * "052-123-4567"), else `unnamed` ("Someone"). The chain is lib/customer-label.ts,

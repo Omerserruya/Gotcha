@@ -26,7 +26,8 @@ vi.mock("@chatcenter/shared", () => ({
 vi.mock("../services/connectors/source-of-truth", () => ({ getSourceOfTruth: vi.fn(async () => sot.current) }));
 vi.mock("../services/historical-intelligence/stage-utils", () => ({ recordEvent }));
 
-import { runIdentityStage, identifyWithRetry } from "../services/historical-intelligence/identity.stage";
+import { runIdentityStage, identifyWithRetry, RATE_RETRY_BUDGET_MS } from "../services/historical-intelligence/identity.stage";
+import { adapterBackgroundLane } from "../services/run-lane";
 
 const customers = (n: number) =>
   Array.from({ length: n }, (_, i) => ({ id: `hc${i}`, externalId: `97254000${String(i).padStart(4, "0")}`, normalizedPhone: null, contactId: null }));
@@ -109,12 +110,16 @@ describe("a lookup that still fails is not checked, never 'no match'", () => {
     return { vendor: "shopify", supports: () => true, identifyCustomer: vi.fn(async () => answer(++n)) };
   }
 
-  it("refused for rate on every attempt: not checked, counted by reason, the stage is PARTIAL", async () => {
+  it("refused for rate until the rate budget is spent: not checked, counted by reason, the stage is PARTIAL", async () => {
     sot.current = store(() => ({ ok: false, contacts: [], reason: "rate_limited:shopify:retry_after_ms=240" }));
     prisma.historicalCustomer.findMany.mockResolvedValue(customers(3));
     const sleep = vi.fn(async () => undefined);
     await runIdentityStage({ tenantId: "t1", importId: "imp1", sleep, lookupGapMs: 0 });
-    expect(sot.current.identifyCustomer).toHaveBeenCalledTimes(3 * 4);
+    // 2026-12-15: a rate refusal is never the end of a lookup until 30 minutes of waiting are spent (not 4 tries).
+    const waited = sleep.mock.calls.reduce((n: number, c: any) => n + c[0], 0);
+    expect(waited).toBeGreaterThan(3 * (RATE_RETRY_BUDGET_MS - 15_000));
+    expect(waited).toBeLessThanOrEqual(3 * RATE_RETRY_BUDGET_MS);
+    expect(sot.current.identifyCustomer.mock.calls.length).toBeGreaterThan(3 * 100);
     const d = importUpdate();
     expect(d.matchedSourceOfTruth).toBe(0);
     expect(d.sourceMetadata.sourceOfTruthLookup).toMatchObject({ checked: 0, matched: 0, notChecked: 3, notCheckedReasons: { rate_limited: 3 } });
@@ -155,5 +160,21 @@ describe("a lookup that still fails is not checked, never 'no match'", () => {
     prisma.historicalCustomer.findMany.mockResolvedValue([{ id: "x", externalId: "", normalizedPhone: null, contactId: null }]);
     await runIdentityStage({ tenantId: "t1", importId: "imp1", sleep: s.sleep, lookupGapMs: 0 });
     expect(importUpdate().sourceMetadata.sourceOfTruthLookup).toMatchObject({ checked: 0, notChecked: 0 });
+  });
+});
+
+describe("2026-12-15: throttled, never skipped, and in the background lane", () => {
+  it("six rate refusals in a row still end in an answer (it used to give up after four)", async () => {
+    let n = 0;
+    const out = await identifyWithRetry(async () => (++n <= 6 ? { ok: false, reason: "rate_limited:shopify:retry_after_ms=1000" } : { ok: true, contacts: [] }), vi.fn(async () => undefined));
+    expect(out).toEqual({ checked: true, id: null });
+    expect(n).toBe(7);
+  });
+  it("the import's lookups run in the adapters' background lane", async () => {
+    let lane: unknown = "unset";
+    sot.current = { vendor: "shopify", supports: () => true, identifyCustomer: vi.fn(async () => { lane = adapterBackgroundLane.getStore(); return { ok: true, contacts: [] }; }) };
+    prisma.historicalCustomer.findMany.mockResolvedValue(customers(1));
+    await runIdentityStage({ tenantId: "t1", importId: "imp1", sleep: vi.fn(), lookupGapMs: 0 });
+    expect(lane).toEqual({ reason: "historical_import" });
   });
 });

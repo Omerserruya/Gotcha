@@ -17,7 +17,16 @@ import {
 
 import styles from './Inbox.module.css';
 import { ContactCards, LocationCard, MessageMedia, ProductCards } from './MessageMedia';
-import { isLocationMessage, isPlaceholderCaption, mediaKind, quoteOf } from './media';
+import { IgContextCard } from './IgContextCard';
+import {
+  igContextOf,
+  isIgContextFile,
+  isIgShareFiller,
+  isLocationMessage,
+  isPlaceholderCaption,
+  mediaKind,
+  quoteOf,
+} from './media';
 import { foldMessageEvents, messageEventOf } from './message-events';
 import { ReplyButton } from './ReplyButton';
 import { SwipeReply } from './SwipeReply';
@@ -271,6 +280,7 @@ export async function MessageStream({
           const products = message.metadata?.commerce?.products.length ?? 0;
           const rendered =
             products > 0 ||
+            igContextOf(message) !== null ||
             mediaKind(message) !== null ||
             (message.metadata?.contacts?.length ?? 0) > 0 ||
             isLocationMessage(message);
@@ -306,6 +316,8 @@ export async function MessageStream({
                     {senderLabel(message)}
                   </span>
                 ) : null}
+                {/* The Instagram story, post or reel this is about, at the top as a quote is (14.12). */}
+                <IgContextCard message={message} t={(key) => t(`stream.${key}`)} />
                 {/*
               ★★ THE QUOTE ITSELF, FROM THE REPLY. 02 draws who said it and a
               line of what they said, inside the bubble above the reply.
@@ -357,7 +369,10 @@ export async function MessageStream({
                 note to play, a file to download - or, when it could not be
                 fetched, a sentence saying so. (Was "A photo." in words.)
               */}
-                <MessageMedia message={message} t={(key, values) => t(`stream.${key}`, values)} />
+                {/* The story's or post's own picture is the card's: never drawn twice. */}
+                {isIgContextFile(message) ? null : (
+                  <MessageMedia message={message} t={(key, values) => t(`stream.${key}`, values)} />
+                )}
                 <ContactCards message={message} t={(key) => t(`stream.${key}`)} />
                 <LocationCard message={message} t={(key) => t(`stream.${key}`)} />
                 <ProductCards
@@ -404,7 +419,8 @@ export async function MessageStream({
                   </p>
                 ) : products === 0 &&
                   message.body.trim() !== '' &&
-                  !isPlaceholderCaption(message) ? (
+                  !isPlaceholderCaption(message) &&
+                  !isIgShareFiller(message) ? (
                   /* With cards drawn, the body is their plain-text fallback: not said twice. */
                   /* Isolated: a customer writes in their language, not the page's. */
                   <p className={styles.body}>

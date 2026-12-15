@@ -143,7 +143,15 @@
       "no_active_voice_channel": "There's no active phone line to call from.",
       "twilio_not_configured": "Voice is not ready yet. Check the Twilio setup of this line.",
       "forbidden": "You don't have permission to place calls.",
-      "failed": "Call failed"
-    }
+      "failed": "Call failed",
+      "microphone_app": "Calling needs the microphone. Allow it in your phone's settings and try again."
+    },
+    "speaker": "Speaker",
+    "keypad": "Keypad",
+    "hideKeypad": "Hide keypad",
+    "minimize": "Minimize call",
+    "expand": "Open call screen",
+    "incoming": "Incoming call",
+    "answeredElsewhere": "Someone else already answered the call"
   }
 }

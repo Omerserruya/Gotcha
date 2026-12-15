@@ -57,6 +57,9 @@ export type SystemEventType =
   // and the two have already drifted - the billing types above exist only here.
   // A type added to one side compiles in that service and fails in the other.
   | "integration.check_failed"
+  // Emitted by services/ai when a connection enters auth, quota or failing (integration-alert.ts). Once per
+  // connection and kind per day. data: { tenantIntegrationId, slug, name, displayName, kind }.
+  | "integration.alert"
   // Emitted by services/outgoing-worker when every recipient of a broadcast
   // has reached a terminal state. Not "campaign succeeded" - failures count
   // toward completion, so the body states both numbers.

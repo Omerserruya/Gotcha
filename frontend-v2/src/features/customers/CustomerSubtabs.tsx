@@ -14,8 +14,17 @@ import {
 } from './CustomerScreen';
 import type { CustomerDetail } from './load-customer';
 import styles from './Customers.module.css';
+import {
+  ACTIVITY_NAMESPACE,
+  AFTER_NAMESPACE,
+  ConversationAfter,
+  type AfterWords,
+} from './ConversationAfter';
+import { loadConversationActions } from './load-conversation-actions';
+import { isShownHandle } from './phone';
 import { ChannelPlate } from '@/design-system/brand/channel-plate';
 import { UserText } from '@/design-system/primitives/text/UserText';
+import { unnamedFor } from '@/features/inbox/CustomerWho';
 
 /**
  * 04c-04f's shared shell: a COMPACT header - 04b's large one is the
@@ -35,7 +44,11 @@ export async function CustomerTopBar({
 }) {
   const t = await getTranslations('customers');
   const contact = detail.timeline?.contact ?? null;
-  const name = contact?.displayName ?? contact?.externalId ?? null;
+  // A website visitor's id is our session key, never a name to show (14.12).
+  const name =
+    contact?.displayName ??
+    (contact && isShownHandle(contact.channel) ? contact.externalId : null) ??
+    null;
   // 04b's facts, the same words: a lone "-" under a name reads as broken.
   const facts = await customerFacts(detail);
 
@@ -52,7 +65,11 @@ export async function CustomerTopBar({
         <span>
           {/* The page's one h1: the person, as 04b's large header has it. */}
           <h1 className={styles.topName}>
-            {name ? <UserText>{name}</UserText> : t('list.unnamed')}
+            {name ? (
+              <UserText>{name}</UserText>
+            ) : (
+              unnamedFor(contact?.channel, t('list.unnamed'), t)
+            )}
           </h1>
           {facts.length > 0 ? (
             <span className={styles.topFacts} data-testid="customer-top-facts">
@@ -228,6 +245,20 @@ export async function ConversationsTab({
 
   const day = (iso: string) => shortDate(iso, now, format, t('card.today'));
 
+  /* What happened after each one (13.12). A failed read is one quiet line, never a lost card. */
+  const afterRead = await loadConversationActions(
+    contactId,
+    cards.map((card) => card.id),
+  );
+  const afterOf = (id: string) => (afterRead.kind === 'ok' ? afterRead.byId[id] : undefined);
+  const afterT = await getTranslations(AFTER_NAMESPACE);
+  const activityT = await getTranslations(ACTIVITY_NAMESPACE);
+  const afterWords: AfterWords = {
+    t: (key, values) => afterT(key as never, values as never),
+    activity: (key) => activityT(key as never),
+    format,
+  };
+
   /*
    * ★★ THE TOTAL IS THE PERSON'S, NOT THE PAGE'S. The cards are what one
    * page of events holds - 20 of 70 on the measured customer - and the side
@@ -299,11 +330,21 @@ export async function ConversationsTab({
                     {t('card.conv.openIt')}
                   </Link>
                 </span>
+                <ConversationAfter
+                  conversationId={card.id}
+                  after={afterOf(card.id)}
+                  words={afterWords}
+                />
               </article>
             </li>
           ))}
         </ol>
       )}
+      {afterRead.kind === 'failed' && cards.length > 0 ? (
+        <p className={styles.afterUnread} data-testid="after-unread">
+          {t('card.after.unread')}
+        </p>
+      ) : null}
       {(older !== null && older > 0) || (older === null && mayLoadMore) ? (
         mayLoadMore ? (
           <Link

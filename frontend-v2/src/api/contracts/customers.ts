@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isPlaceholderName, realName } from '@/lib/customer-label';
 
 /**
  * Customers - screen 04.
@@ -84,7 +85,7 @@ export const customerRowSchema = z.object({
   id: z.string().min(1),
   /** Phone, email or platform id. The channel-native handle. */
   externalId: z.string().default(''),
-  displayName: z.string().nullable().default(null),
+  displayName: z.string().nullable().default(null).transform(realName),
   channel: z.string().default(''),
   phone: z.string().nullable().default(null),
   email: z.string().nullable().default(null),
@@ -273,7 +274,9 @@ export function personLabel(row: {
 }): PersonLabel | null {
   const stored = row.displayName?.trim() || row.phone?.trim() || row.email?.trim();
   const opaqueId = !READABLE_ID_CHANNELS.has(row.channel) ? row.externalId.trim() : '';
-  const sent = row.displayLabel?.trim();
+  // Backend derives the label from the stored name: its old placeholder is no label at all.
+  const label = row.displayLabel?.trim();
+  const sent = label && !isPlaceholderName(label) ? label : undefined;
   if (sent) {
     if (opaqueId && sent === opaqueId) return null;
     return stored ? { name: sent } : labelFromServer(sent, row.channel);

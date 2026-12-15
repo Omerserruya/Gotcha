@@ -1,5 +1,8 @@
 import { useTranslations } from 'next-intl';
 
+import { WorkspaceSwitchList } from '@/tenant/WorkspaceSwitchList';
+import type { WorkspaceChoice } from '@/tenant/workspaces';
+
 import { CheckoutFrame, SUPPORT_MAILTO } from './CheckoutFrame';
 import styles from './Checkout.module.css';
 
@@ -8,7 +11,12 @@ import styles from './Checkout.module.css';
  * cause, because billing answers all three with the same 404 so that nobody
  * learns whether a reference exists.
  */
-export function CheckoutUnavailable() {
+export function CheckoutUnavailable({
+  workspaces = [],
+}: {
+  /** ★★ The person's other workspaces - a way out of a checkout that has none (dev 14.12). */
+  readonly workspaces?: readonly WorkspaceChoice[];
+} = {}) {
   const t = useTranslations('checkout');
   return (
     <CheckoutFrame
@@ -21,6 +29,7 @@ export function CheckoutUnavailable() {
           {t('support')}
         </a>
       </p>
+      <WorkspaceSwitchList workspaces={workspaces} />
     </CheckoutFrame>
   );
 }

@@ -135,6 +135,7 @@
     "filterEmpty": "No orders here.",
     "moreShort": "+{count} more",
     "qty": "Qty {count}",
+    "together": "Often bought with:",
     "filter": {
       "all": "All",
       "open": "Open",
@@ -333,7 +334,7 @@
   "card": {
     "since": "with you since {when}",
     "reaches": "reaches you on {channels}",
-    "noSummary": "No summary yet - GOTCHA writes one once there's enough to go on.",
+    "noSummary": "No summary yet. GOTCHA writes one once there's enough to go on.",
     "addNote": "Add note",
     "message": "Message",
     "tabs": {
@@ -346,7 +347,6 @@
     "allChannels": "All channels",
     "today": "Today",
     "messages": "{count, plural, one {# message} other {# messages}}",
-    "handedTo": "Handed to {to}",
     "handover": "Handed over",
     "order": "Order {number}",
     "note": "Note · {author}",
@@ -401,6 +401,75 @@
       "completed": "GOTCHA · done",
       "failed": "GOTCHA · didn’t go through",
       "denied": "GOTCHA · declined"
+    },
+    "after": {
+      "title": "What happened after the conversation",
+      "unread": "We couldn't read what happened after these conversations just now.",
+      "live": "During the conversation",
+      "more": "{count, plural, =1 {one more action} other {# more actions}}",
+      "fieldsMore": "{fields} and {count} more",
+      "stateWithReason": "{state}: {reason}",
+      "summary": {
+        "running": "Summarising the conversation…",
+        "failed": "The summary failed",
+        "empty": "No summary for this conversation"
+      },
+      "kind": {
+        "crm_update": "Lead updated",
+        "crm_updateFields": "Lead updated: {fields}",
+        "crm_updateCount": "Lead updated: {count, plural, =1 {one field} other {# fields}}",
+        "note": "Note recorded",
+        "task": "Task created",
+        "taskTitled": "Task created: {title}",
+        "taskDue": "Task created: {title}, due {date} at {time}",
+        "meeting_scheduled": "Call scheduled",
+        "meeting_scheduledAt": "Call scheduled for {date} at {time}",
+        "followup_scheduled": "Follow-up message scheduled",
+        "followup_scheduledAt": "Follow-up message scheduled for {date} at {time}",
+        "status_change": "Lead status updated",
+        "status_changeTo": "Lead status set to {status}",
+        "handover": "Handed over to the team"
+      },
+      "intent": {
+        "crm_update": "Lead update",
+        "crm_updateFields": "Lead update: {fields}",
+        "crm_updateCount": "Lead update: {count, plural, =1 {one field} other {# fields}}",
+        "note": "Note",
+        "task": "Task",
+        "taskTitled": "Task: {title}",
+        "taskDue": "Task: {title}, due {date} at {time}",
+        "meeting_scheduled": "Call booking",
+        "meeting_scheduledAt": "Call booking for {date} at {time}",
+        "followup_scheduled": "Follow-up message",
+        "followup_scheduledAt": "Follow-up message for {date} at {time}",
+        "status_change": "Lead status update",
+        "status_changeTo": "Lead status to {status}",
+        "handover": "Handover to the team"
+      },
+      "status": {
+        "running": "In progress",
+        "awaiting_approval": "Awaiting approval",
+        "failed": "Failed",
+        "denied": "Declined",
+        "skipped": "Not done"
+      },
+      "reason": {
+        "no_crm_link": "The customer isn't linked in the CRM",
+        "no_crm_connected": "No CRM connected",
+        "not_supported_by_crm": "The CRM doesn't support this",
+        "already_scheduled": "Already scheduled",
+        "no_contact": "No contact details",
+        "no_active_channel": "No active channel to send from",
+        "blocked_by_policy": "Blocked by your policy",
+        "already_recorded": "Already recorded",
+        "timeout": "No answer in time",
+        "crm_auth_failed": "The CRM needs to be connected again",
+        "rate_limited": "The connected system limited the rate"
+      },
+      "summaryReason": {
+        "pipeline_failed": "Processing the conversation failed",
+        "no_summary": "No summary was produced"
+      }
     }
   },
   "segments": {

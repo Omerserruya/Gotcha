@@ -10,7 +10,7 @@
  *
  * The lines are fixed wording (order-verification.service ORDER_VERIFY_LINES).
  */
-import { PHONE_PROVING_CHANNELS, orderGrantScope } from "../../connectors/customer-access-guard";
+import { IDENTITY_PROVING_CHANNELS, orderGrantScope } from "../../connectors/customer-access-guard";
 import { ORDER_VERIFY_LINES, startOrderVerification, confirmOrderCode, latestOrderChallengeFor, type OrderProvider } from "../../order-verification.service";
 import { orderNumberIn } from "./engine-order-ref";
 
@@ -56,7 +56,8 @@ export async function orderVerifyGate(i: {
   channelSenderId?: string | null;
 }, deps: OrderGateDeps): Promise<OrderGate> {
   if (!i.enabled) return { kind: "none", why: "off" };
-  if (PHONE_PROVING_CHANNELS.has(String(i.channel ?? "").toUpperCase())) return { kind: "none", why: "channel_proves_identity" };
+  // WhatsApp and email prove who the customer is (email since 2026-12-15): no code needed there.
+  if (IDENTITY_PROVING_CHANNELS.has(String(i.channel ?? "").toUpperCase())) return { kind: "none", why: "channel_proves_identity" };
   const text = String(i.incoming ?? "");
   const challenge = await deps.latest(i.tenantId, i.conversationId);
   const part = challenge ? scopeParts(challenge.scope) : null;

@@ -207,6 +207,9 @@ function summary(
           : named(choices.teams, d.departmentId);
       }
       break;
+    case 'ai_comment_judge':
+      // Watch (the default) proposes and sends nothing; live acts.
+      return t(d.mode === 'live' ? 'inspector.judge.mode.live' : 'inspector.judge.mode.watch');
     case 'ab_split':
       return typeof d.percentA === 'number'
         ? t('builder.card.split', { a: d.percentA, b: 100 - d.percentA })

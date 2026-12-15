@@ -26,6 +26,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const capture = vi.hoisted(() => ({ calls: [] as Record<string, unknown>[] }));
 
 vi.mock('server-only', () => ({}));
+vi.mock('next-intl/server', () => ({ getLocale: async () => 'he' }));
 vi.mock('@/api/client/server-api', () => ({
   serverApi: () => ({
     get: async (req: {
@@ -394,5 +395,71 @@ describe('★ 04b’s statuses', () => {
     const failed = await loadCustomer('c1');
     expect(failed.conversationStatus).toBeNull();
     expect(failed.readsFailed).toContain('statuses');
+  });
+});
+
+describe('★★ a Woo store: the panel is Shopify only, so the orders come by contact (dev 14.12)', () => {
+  const WOO_ORDER = {
+    orderId: '3414',
+    orderNumber: '#3414',
+    adminUrl: null,
+    createdAt: '2026-12-01T10:00:00.000Z',
+    total: { amount: '120.00', currency: 'ILS' },
+    financial: { key: 'processing', label: 'בטיפול', tone: 'neutral' },
+    fulfillment: null,
+    cancelled: false,
+    refund: null,
+    shipping: null,
+    items: [{ title: 'Mug', quantity: 1, imageUrl: null, productId: '1476' }],
+    extraItemCount: 0,
+    matchedBy: 'email',
+  };
+
+  it('★★ "not_connected" from the panel and a Woo order by contact: the order, never "no store"', async () => {
+    BODIES['/api/commerce-context/conv-1'] = { state: 'not_connected' };
+    BODIES['/api/commerce-context/customers/c1/orders'] = {
+      source: 'woocommerce',
+      state: null,
+      reason: null,
+      orders: [WOO_ORDER],
+    };
+    const { loadCustomer } = await import('./load-customer');
+    const detail = await loadCustomer('c1');
+
+    expect(detail.orders?.state).toBe('ok');
+    expect(detail.orders?.data?.recentOrders.map((o) => o.orderNumber)).toEqual(['#3414']);
+    expect(detail.orders?.data?.recentOrders[0]?.items[0]?.productId).toBe('1476');
+    const read = capture.calls.find(
+      (c) =>
+        (c.endpoint as { path: string }).path.split('?')[0] ===
+        '/api/commerce-context/customers/c1/orders',
+    );
+    expect(read?.raw).toBe(true);
+    expect(read?.query).toEqual({ locale: 'he' });
+    expect(detail.readsFailed).toEqual([]);
+  });
+
+  it('★ a Shopify `ok` from the panel: no second read', async () => {
+    const { loadCustomer } = await import('./load-customer');
+    await loadCustomer('c1');
+    expect(
+      capture.calls.some((c) =>
+        (c.endpoint as { path: string }).path.includes('/customers/c1/orders'),
+      ),
+    ).toBe(false);
+  });
+
+  it('★ a 429 on the panel with the contact read fine: the orders, and not a failed read', async () => {
+    BODIES['/api/commerce-context/conv-1'] = new Error('rate_limited');
+    BODIES['/api/commerce-context/customers/c1/orders'] = {
+      source: 'woocommerce',
+      state: null,
+      reason: null,
+      orders: [WOO_ORDER],
+    };
+    const { loadCustomer } = await import('./load-customer');
+    const detail = await loadCustomer('c1');
+    expect(detail.orders?.state).toBe('ok');
+    expect(detail.readsFailed).not.toContain('orders');
   });
 });

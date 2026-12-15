@@ -5,7 +5,7 @@ import { Button } from '@/design-system/primitives/button/Button';
 import type { TenantGate } from '@/api/client/tenant-gate';
 import { Link } from '@/i18n/navigation';
 import { safeInternalPath } from '@/lib/safe-url';
-import { WebOnly } from '@/shell/mobile/web-only';
+import { WebOnly } from '@/lib/web-only';
 
 /**
  * What the product says when the platform locks the whole organization out.

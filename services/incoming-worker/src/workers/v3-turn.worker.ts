@@ -1,5 +1,6 @@
 import axios from "axios";
 import { alertNoPerson } from "../services/no-person-alert";
+import { alertTeamQuestion, teamQuestionText } from "../services/team-question-alert";
 import { isTransportFailure, UNREACHABLE_BACKOFF_MS } from "../lib/transport-failure";
 import { DelayedError, type Job } from "bullmq";
 import {
@@ -96,6 +97,8 @@ export interface V3BrainResult {
   handoff: { reason: string; summary?: string } | null;
   /** A "none" account's suppressed hand-over the owner hears about (2026-12-09). */
   ownerAlert?: NoPersonAlert;
+  /** The engine kept the conversation and asks the team one question (2026-12-15, Instagram-Team contract). */
+  teamAsk?: string | { question?: string; text?: string } | null;
   actions?: Array<{ tool: string; status: "executed" | "pending_approval" | "refused" | "failed"; approvalRequestId?: string }>;
   card?: unknown;
   sideEffect?: boolean;
@@ -153,6 +156,8 @@ export interface V3TurnEffects {
   awaitingApproval: (tenantId: string, conversationId: string, turnId: string, actions: NonNullable<V3BrainResult["actions"]>) => Promise<void>;
   /** "None" account: mark the conversation and alert the owner (no-person-alert.ts). Optional for older test effects. */
   noPersonAlert?: (args: { tenantId: string; conversationId: string; kind: NoPersonAlert; aiAgentId?: string | null; engine: string }) => Promise<boolean>;
+  /** The team question line and alert (team-question-alert.ts). Optional for older test effects. */
+  teamQuestion?: (args: { tenantId: string; conversationId: string; question: string; aiAgentId?: string | null; engine: string }) => Promise<boolean>;
   now: () => number;
   timeoutMs: () => number;
   /** Aborted when the process is shutting down past its grace period. */
@@ -341,6 +346,13 @@ export async function runV3TurnJob(data: V3TurnJob, fx: V3TurnEffects): Promise<
     if (result.ownerAlert && fx.noPersonAlert) {
       await fx.noPersonAlert({ tenantId, conversationId, kind: result.ownerAlert, aiAgentId, engine: "v3" })
         .catch((err: any) => console.warn(`[v3] turn=${turnId}: owner alert failed: ${err?.message ?? err}`));
+    }
+    // The engine kept the conversation and has one question for the team: a line in the thread and the team alert.
+    // Never an assignment or a hand-over. Best-effort: the reply goes out either way.
+    const teamQuestion = teamQuestionText(result.teamAsk);
+    if (teamQuestion && fx.teamQuestion) {
+      await fx.teamQuestion({ tenantId, conversationId, question: teamQuestion, aiAgentId, engine: "v3" })
+        .catch((err: any) => console.warn(`[v3] turn=${turnId}: team question failed: ${err?.message ?? err}`));
     }
 
     if (result.handoff) {
@@ -576,6 +588,7 @@ export const liveEffects: V3TurnEffects = {
   handoff,
   awaitingApproval,
   noPersonAlert: (args) => alertNoPerson(args),
+  teamQuestion: (args) => alertTeamQuestion(args),
   now: () => Date.now(),
   timeoutMs: () => v3TurnTimeoutMs(),
   shutdown: shutdownController.signal,

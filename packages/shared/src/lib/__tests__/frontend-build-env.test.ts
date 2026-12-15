@@ -102,7 +102,14 @@ function passedByPublisher(): { always: Set<string>; any: Set<string> } {
  *                        schema rejects '', so these are passed only when set.
  */
 const OPTIONAL = new Set(["NEXT_PUBLIC_FLOW_EXECUTOR_BASE", "NEXT_PUBLIC_SENTRY_DSN", "NEXT_PUBLIC_SENTRY_TRACES_SAMPLE_RATE"]);
-const REQUIRED = ["NEXT_PUBLIC_BASE_PATH", "NEXT_PUBLIC_APP_ENV", "NEXT_PUBLIC_REALTIME_URL", "NEXT_PUBLIC_RELEASE"];
+/** SOURCE_ORIGIN: unset drops Google sign-in from the bundle, and nothing errors. */
+const REQUIRED = [
+  "NEXT_PUBLIC_BASE_PATH",
+  "NEXT_PUBLIC_APP_ENV",
+  "NEXT_PUBLIC_REALTIME_URL",
+  "NEXT_PUBLIC_RELEASE",
+  "NEXT_PUBLIC_SOURCE_ORIGIN",
+];
 
 describe("the app's build-time environment (frontend-v2)", () => {
   it("finds the variables the app reads", () => {

@@ -18,6 +18,7 @@ import { approvalEndpoints, customerEndpoints, inboxEndpoints } from '@/api/endp
 import { quoteOf, type QuoteKind } from '@/api/contracts/message-kind';
 import { logger } from '@/observability/logger';
 import { signInIfSignedOut } from '@/api/client/signed-out';
+import { shownExternalId } from '@/lib/customer-label';
 
 /**
  * 19's GO TO, for conversations: `GET /api/conversations?search=` - the one
@@ -84,7 +85,7 @@ export async function searchConversations(
         return {
           id: row.id,
           name: row.customerName,
-          handle: row.customerExternalId,
+          handle: shownExternalId(row.channel, row.customerExternalId),
           channel: row.channel,
           lastAt: row.lastMessageAt,
           lastWord:

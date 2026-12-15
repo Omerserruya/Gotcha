@@ -37,38 +37,73 @@ import { plainDashes } from '@/lib/plain-dashes';
 export const SUGGESTION_TYPES = ['reply', 'action', 'info', 'quick_action'] as const;
 export type SuggestionType = (typeof SUGGESTION_TYPES)[number];
 
-export const suggestionSchema = z.object({
-  id: z.string().min(1),
-  /* Model text: plain hyphens (see `plainDashes`). The same three below. */
-  text: z
-    .string()
-    .default('')
-    .transform((text) => plainDashes(text)),
-  /**
-   * `0`-`1` from the model. Rendered as a band, never as a percentage: two
-   * decimal places on a model's self-report is a precision claim nothing
-   * supports.
-   */
-  confidence: z.number().nullable().default(null),
-  /**
-   * Free string on the wire. `z.enum(...).catch()` would quietly file a type we
-   * have never seen under one we have, and the difference decides whether a
-   * draft gets an "insert" affordance.
-   */
-  type: z.string().default('info'),
-  /** One line naming the tactic. Model-authored, so it is rendered, not parsed. */
-  approach: z
-    .string()
-    .nullable()
-    .transform((text) => plainDashes(text))
-    .optional(),
-  /** Why this fits, in the model's words. */
-  rationale: z
-    .string()
-    .nullable()
-    .transform((text) => plainDashes(text))
-    .optional(),
-});
+/** The draft tactics Backend asks the model for (openai.provider.ts), by name. */
+export const APPROACH_KINDS = ['best', 'softer', 'direct'] as const;
+export type ApproachKind = (typeof APPROACH_KINDS)[number];
+export function isApproachKind(text: string | null | undefined): text is ApproachKind {
+  return (APPROACH_KINDS as readonly string[]).includes(text?.trim().toLowerCase() ?? '');
+}
+
+/** Backend's tactic name, read off the raw `approach` before the text rule drops it. */
+const withApproachKind = (raw: unknown): unknown =>
+  raw && typeof raw === 'object' && !Array.isArray(raw)
+    ? {
+        ...raw,
+        approachKind: isApproachKind((raw as { approach?: unknown }).approach as string)
+          ? String((raw as { approach: string }).approach)
+              .trim()
+              .toLowerCase()
+          : null,
+      }
+    : raw;
+
+export const suggestionSchema = z.preprocess(
+  withApproachKind,
+  z.object({
+    id: z.string().min(1),
+    /**
+     * Backend's tactic (best | softer | direct), when `approach` was one: the
+     * card says it in Omer's words (14.12). `null` for the model's own line.
+     */
+    approachKind: z.enum(APPROACH_KINDS).nullable().catch(null).default(null),
+    /* Model text: plain hyphens (see `plainDashes`). The same three below. */
+    text: z
+      .string()
+      .default('')
+      .transform((text) => plainDashes(text)),
+    /**
+     * `0`-`1` from the model. Rendered as a band, never as a percentage: two
+     * decimal places on a model's self-report is a precision claim nothing
+     * supports.
+     */
+    confidence: z.number().nullable().default(null),
+    /**
+     * Free string on the wire. `z.enum(...).catch()` would quietly file a type we
+     * have never seen under one we have, and the difference decides whether a
+     * draft gets an "insert" affordance.
+     */
+    type: z.string().default('info'),
+    /**
+     * One line naming the tactic. Model-authored, so it is rendered, not parsed.
+     *
+     * ★★ EXCEPT BACKEND'S OWN THREE (openai.provider.ts: best | softer |
+     * direct). Those are an enum, not words: "softer" in English on a Hebrew
+     * page (dev walk 2, 14.12). They leave `approach` empty and become
+     * `approachKind`, which the card says in Omer's approved words.
+     */
+    approach: z
+      .string()
+      .nullable()
+      .transform((text) => (isApproachKind(text) ? null : plainDashes(text)))
+      .optional(),
+    /** Why this fits, in the model's words. */
+    rationale: z
+      .string()
+      .nullable()
+      .transform((text) => plainDashes(text))
+      .optional(),
+  }),
+);
 export type Suggestion = z.infer<typeof suggestionSchema>;
 
 export const suggestionsResponseSchema = z.object({

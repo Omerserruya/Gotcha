@@ -6,7 +6,7 @@ import { channelName } from '@/api/contracts/inbox';
 import { ChannelPlate } from '@/design-system/brand/channel-plate';
 import { DirectionalIcon } from '@/design-system/patterns/DirectionalIcon';
 import { UserText } from '@/design-system/primitives/text/UserText';
-import { CustomerWho } from '@/features/inbox/CustomerWho';
+import { CustomerWho, unnamedFor } from '@/features/inbox/CustomerWho';
 import { money } from '@/features/customers/row-facts';
 import { initials } from '@/features/inbox/initials';
 import { factLabel, ordersView } from '@/features/inbox/wall/wall-model';
@@ -47,6 +47,7 @@ export async function MobileCustomerInfo({
   const t = await getTranslations('mobile.customerInfo');
   const channels = await getTranslations('channels');
   const inbox = await getTranslations('inbox');
+  const customers = await getTranslations('customers');
   const format = await getFormatter();
   const locale = await getLocale();
   const { conversation, person, conversationOrders, notes, crm } = info;
@@ -77,7 +78,10 @@ export async function MobileCustomerInfo({
         </span>
         <span className={styles.infoWho}>
           <span className={styles.infoName}>
-            <CustomerWho row={conversation} unnamed={inbox('queue.unnamed')} />
+            <CustomerWho
+              row={conversation}
+              unnamed={unnamedFor(conversation.channel, inbox('queue.unnamed'), customers)}
+            />
           </span>
           {channel === null ? null : <span className={ui.rowSub}>{channel}</span>}
         </span>

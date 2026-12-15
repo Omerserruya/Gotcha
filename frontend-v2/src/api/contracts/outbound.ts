@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { replyTemplateSchema } from './inbox';
+import { realName } from '@/lib/customer-label';
 
 /**
  * Writing to one customer from the inbox (Backend 8a8adeefc, on dev from 91c19c4dd): find the person,
@@ -38,7 +39,7 @@ export const OUTBOUND_SUBJECT_MAX = 200;
  */
 export const personHitSchema = z.object({
   id: z.string().min(1),
-  displayName: text,
+  displayName: text.transform(realName),
   phone: text,
   email: text,
   avatarUrl: text,

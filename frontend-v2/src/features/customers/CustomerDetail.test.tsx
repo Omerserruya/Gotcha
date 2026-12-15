@@ -702,22 +702,17 @@ describe('★★ the timeline’s tool words are the server’s labelKey (a9c791
       /^Refund check - done$/,
     ],
     [
-      'no key (an older service): the tool’s legible name, not a guess',
+      'no key (an older service): the generic word, never the tool’s name (dev walk 2, 14.12)',
       'shopify.get_customer_orders',
       null,
-      /^Get customer orders - done$/,
+      /^A step - done$/,
     ],
+    ['"working": the generic word', 'shopify.reindex_widgets', 'working', /^A step - done$/],
     [
-      '"working": the tool’s own name',
-      'shopify.reindex_widgets',
-      'working',
-      /^Reindex widgets - done$/,
-    ],
-    [
-      'a key we have no words for: the tool’s own name',
+      'a key we have no words for: the generic word',
       'shopify.reindex_widgets',
       'brand_new_key',
-      /^Reindex widgets - done$/,
+      /^A step - done$/,
     ],
   ])('%s', async (_, tool, labelKey, words) => {
     await show(withAction({ ...base, tool, labelKey }));

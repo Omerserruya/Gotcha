@@ -1076,4 +1076,51 @@
     font: inherit;
     font-size: 11.5px;
   }
+
+  /* P4 · "AI decides on the comment": its rules in the inspector, its decision in the run log. */
+  .judgeRules {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin: 8px 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .judgeRule {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px;
+    border: var(--border-width-thin) solid var(--border-subtle);
+    border-radius: 8px;
+  }
+
+  .judgeRuleHead {
+    display: flex;
+    gap: 4px;
+    align-items: center;
+  }
+
+  .judgeRuleHead > .fieldLabel {
+    flex: 1;
+  }
+
+  .judgeRun {
+    display: flex;
+    flex-direction: column;
+    flex-basis: 100%;
+    gap: 4px;
+  }
+
+  .judgeText {
+    margin: 0;
+  }
+
+  .judgeDecide {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+  }
 }

@@ -23,6 +23,7 @@ import {
   type RunStep,
   type TriggerType,
   type WebhookTrigger,
+  judgeAnswerSchema,
 } from '@/api/contracts/automations';
 import { automationEndpoints } from '@/api/endpoints/registry';
 import { redirect } from '@/i18n/navigation';
@@ -370,5 +371,46 @@ export async function checkGraph(
       status: isApiError(cause) ? cause.status : undefined,
     });
     return null;
+  }
+}
+
+export type JudgeDecision = 'approve' | 'reject';
+export type JudgeRefusal = 'decided' | 'gone' | 'forbidden' | 'failed';
+export type JudgeAnswer =
+  | { readonly ok: true; readonly action: string }
+  | { readonly ok: false; readonly reason: JudgeRefusal };
+
+/**
+ * ★★ P4: approve or reject an AI comment judge's proposal (chatbot
+ * 9876728d9, POST /api/automations/runs/:runId/steps/:nodeId/judge).
+ * Reject is a record (200 "rejected"). Approve only queues the send
+ * (202 "approving"): the worker re-checks then, so the caller reads the run
+ * again until the step's own `action` says how it went. 409: already
+ * answered (by someone, or by a second click).
+ */
+export async function decideJudge(
+  runId: string,
+  nodeId: string,
+  action: JudgeDecision,
+): Promise<JudgeAnswer> {
+  try {
+    const answer = await serverApi().post({
+      endpoint: automationEndpoints.judge(runId, nodeId),
+      payload: judgeAnswerSchema,
+      body: { action },
+      raw: true,
+    });
+    return { ok: true, action: answer.data.action };
+  } catch (cause) {
+    await signInIfSignedOut(cause);
+    if (isApiError(cause)) {
+      if (cause.status === 409) return { ok: false, reason: 'decided' };
+      if (cause.status === 404) return { ok: false, reason: 'gone' };
+      if (cause.status === 403) return { ok: false, reason: 'forbidden' };
+    }
+    logger.warn('automations.judge_failed', {
+      status: isApiError(cause) ? cause.status : undefined,
+    });
+    return { ok: false, reason: 'failed' };
   }
 }

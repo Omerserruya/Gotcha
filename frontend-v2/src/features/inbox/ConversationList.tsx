@@ -43,7 +43,7 @@ import {
   type QueueChannelFilter,
 } from './inbox-views';
 import { relevanceTag } from './relevance';
-import { CustomerWho } from '@/features/inbox/CustomerWho';
+import { CustomerWho, unnamedFor } from '@/features/inbox/CustomerWho';
 import { CustomerFace } from './CustomerFace';
 import { liveTagsOf, RowTags } from '@/features/tags/RowTags';
 import { TagFilters } from '@/features/tags/TagFilters';
@@ -181,6 +181,7 @@ export async function ConversationList({
   readonly viewTotal?: number;
 }) {
   const t = await getTranslations('inbox');
+  const customers = await getTranslations('customers');
   /* The configured zone is `Asia/Jerusalem`; the server's is not. */
   const format = await getFormatter();
   /*
@@ -385,7 +386,10 @@ export async function ConversationList({
                 */}
                 <span className={styles.who}>
                   {/* The name, else the handle, else "Someone" (customer-label.ts). */}
-                  <CustomerWho row={conversation} unnamed={t('queue.unnamed')} />
+                  <CustomerWho
+                    row={conversation}
+                    unnamed={unnamedFor(conversation.channel, t('queue.unnamed'), customers)}
+                  />
                 </span>
 
                 {/*

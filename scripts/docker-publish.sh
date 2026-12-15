@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Build and push every service to Docker Hub as a tag inside a single repo.
 #
+# NOT the production frontend path: prod's frontend-v2 image is built only by
+# the release kit's b-fe-google.sh, which also checks the built bundle for
+# NEXT_PUBLIC_SOURCE_ORIGIN (Google sign-in) at every release. The app's args
+# here are kept equal to it, but nothing here verifies the bundle.
+#
 # Convention:
 #   docker.io/<user>/gotcha:<service>-<sha>     (immutable)
 #   docker.io/<user>/gotcha:<service>-latest    (rolling pointer)
@@ -14,6 +19,7 @@
 # The app (frontend-v2) image, built when SERVICES is unset or names
 # `frontend-v2`. Its NEXT_PUBLIC_* values are frozen in at build:
 #   V2_REALTIME_URL   defaults to https://app.gotcha.co.il
+#   V2_SOURCE_ORIGIN  defaults to https://auth.gotcha.co.il (Google sign-in)
 #   V2_SENTRY_DSN     optional (the browser's Sentry DSN)
 #   base path ""      (the app is the whole site), APP_ENV production,
 #                     RELEASE = TAG
@@ -126,6 +132,10 @@ if [ -z "${SERVICES:-}" ] || [[ ",$SERVICES," == *,frontend-v2,* ]]; then
     --build-arg "NEXT_PUBLIC_APP_ENV=production"
     --build-arg "NEXT_PUBLIC_REALTIME_URL=${V2_REALTIME_URL:-https://app.gotcha.co.il}"
     --build-arg "NEXT_PUBLIC_RELEASE=${TAG}"
+    # The sign-in provider's own origin. Unset, the bundle offers no outside
+    # sign-in at all (no Google button), silently. Prod's builds pass it
+    # (release kit b-fe-google.sh); this keeps the publisher equal.
+    --build-arg "NEXT_PUBLIC_SOURCE_ORIGIN=${V2_SOURCE_ORIGIN:-https://auth.gotcha.co.il}"
     # The build's Node heap: it shares the box (2026-11-02, the type check
     # alone took about 2.7G). V2_BUILD_HEAP=2048 if 1536 runs out.
     --build-arg "NODE_BUILD_OPTIONS=--max-old-space-size=${V2_BUILD_HEAP:-1536}"

@@ -248,5 +248,18 @@
     "create": "Add",
     "chips": "Filter by tag",
     "failed": "We couldn't save the tag, please try again"
+  },
+  "call": {
+    "incoming": "Incoming call",
+    "onLine": "To {line}",
+    "answer": "Answer",
+    "decline": "Decline",
+    "speaker": "Speaker",
+    "answeredElsewhere": "Someone else already answered",
+    "microphone": "To answer, the app needs the microphone. Allow it in the phone's settings.",
+    "fullScreenTitle": "Ring on the lock screen",
+    "fullScreen": "So calls ring when the phone is locked, allow full-screen notifications.",
+    "fullScreenAllow": "Allow",
+    "fullScreenLater": "Not now"
   }
 }

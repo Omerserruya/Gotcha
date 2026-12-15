@@ -16,7 +16,7 @@ vi.mock('@/shell/ScrollFades', () => ({ ScrollFades: () => null }));
 
 import { AppProviders } from '@/shell/AppProviders';
 
-import { useSoleHuman } from './sole-human-context';
+import { useSoleHuman } from '@/tenant/sole-human-context';
 
 function Probe() {
   return <span data-testid="probe">{String(useSoleHuman())}</span>;
