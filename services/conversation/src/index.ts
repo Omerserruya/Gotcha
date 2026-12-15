@@ -32,6 +32,7 @@ import { startChannelPurgeWorker } from "./lib/channel-purge.queue";
 import { internalVisitorImagesRouter } from "./routes/internal-visitor-images";
 import { internalImportAttachmentsRouter } from "./routes/internal-import-attachments";
 import { internalRelevanceRouter } from "./routes/internal-relevance";
+import { internalAiTagsRouter } from "./routes/internal-ai-tags";
 import { internalVoiceCallerRouter } from "./routes/internal-voice-caller";
 import { signedMediaHandler } from "./lib/media-serving";
 import { relayBusEvent } from "./lib/socket-bridge";
@@ -121,6 +122,7 @@ app.use(internalUploadsRouter(uploadsDir));
 app.use(internalVisitorImagesRouter(uploadsDir));
 app.use(internalImportAttachmentsRouter(uploadsDir));
 app.use(internalRelevanceRouter());
+app.use(internalAiTagsRouter());
 app.use(internalVoiceCallerRouter());
 // A deleted channel's conversations: auth's delete queues the purge (internal key, not under /api).
 app.use(internalChannelPurgeRouter);

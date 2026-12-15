@@ -184,7 +184,7 @@ export function legacyTags(current: unknown, name: string, add: boolean): string
   return add ? [...without, name] : without;
 }
 
-export async function setConversationTag(tenantId: string, actorId: string, conversationId: string, tagId: string, add: boolean): Promise<TagRef[]> {
+export async function setConversationTag(tenantId: string, actorId: string, conversationId: string, tagId: string, add: boolean, actorType: "user" | "ai" = "user"): Promise<TagRef[]> {
   const conv = await prisma.conversation.findFirst({ where: { id: conversationId, tenantId }, select: { id: true } });
   if (!conv) throw new TagError("CONVERSATION_NOT_FOUND", 404);
   const tag = await usableTag(tenantId, tagId, "conversation", add);
@@ -200,7 +200,7 @@ export async function setConversationTag(tenantId: string, actorId: string, conv
   const tags = (await conversationTagRefs(tenantId, [conversationId])).get(conversationId) ?? [];
   if (add !== !!has) {
     emit(tenantId, "conversation:tags", { conversationId, tags });
-    await writeAudit({ tenantId, actorType: "user", actorId, action: add ? "conversation.tag_added" : "conversation.tag_removed", targetType: "conversation", targetId: conversationId, metadata: { tagId, name: tag.name } });
+    await writeAudit({ tenantId, actorType, actorId, action: add ? "conversation.tag_added" : "conversation.tag_removed", targetType: "conversation", targetId: conversationId, metadata: { tagId, name: tag.name } });
   }
   return tags;
 }
@@ -243,4 +243,39 @@ export function parseTagIds(raw: unknown): string[] | undefined {
   if (raw === undefined || raw === null || raw === "") return undefined;
   const parts = (Array.isArray(raw) ? raw : [raw]).flatMap((x) => String(x).split(",")).map((x) => x.trim()).filter(Boolean);
   return parts.length ? parts : undefined;
+}
+
+// ─── the AI employee's tag (2026-12-15) ───────────────────
+
+/** Who an AI tag is added by (conversation_tags.added_by; the customer card reads it as an AI tag). */
+export const AI_TAG_ACTOR = "ai_agent";
+
+/** The names of the workspace's tags a conversation can take now: not archived, not customer-only. Sorted. */
+export async function conversationTagNames(tenantId: string, db: any = prisma): Promise<string[]> {
+  const rows = await db.tag.findMany({ where: { tenantId, archivedAt: null, kind: { not: "CUSTOMER" } }, select: { name: true } });
+  return rows.map((r: { name: string }) => r.name).sort((a: string, b: string) => a.localeCompare(b));
+}
+
+export type AiTagOutcome = "added" | "already" | "unknown" | "archived" | "customer_only" | "too_many" | "no_conversation";
+
+/**
+ * The AI employee adds one of the workspace's EXISTING conversation tags, by its exact name. It never creates one: a
+ * name the workspace does not have is a no-op ("unknown"), as is an archived or customer-only tag.
+ */
+export async function addAiConversationTag(tenantId: string, conversationId: string, name: string, db: any = prisma): Promise<{ outcome: AiTagOutcome; tags?: TagRef[] }> {
+  const wanted = String(name ?? "").trim();
+  if (!wanted) return { outcome: "unknown" };
+  const tag = await db.tag.findFirst({ where: { tenantId, name: wanted }, select: TAG_SELECT });
+  if (!tag) return { outcome: "unknown" };
+  if (tag.archivedAt) return { outcome: "archived" };
+  if (tag.kind === "CUSTOMER") return { outcome: "customer_only" };
+  const had = await db.conversationTag.findUnique({ where: { conversationId_tagId: { conversationId, tagId: tag.id } } }).catch(() => null);
+  try {
+    const tags = await setConversationTag(tenantId, AI_TAG_ACTOR, conversationId, tag.id, true, "ai");
+    return { outcome: had ? "already" : "added", tags };
+  } catch (err: any) {
+    if (err instanceof TagError && err.code === "TOO_MANY_TAGS") return { outcome: "too_many" };
+    if (err instanceof TagError && err.code === "CONVERSATION_NOT_FOUND") return { outcome: "no_conversation" };
+    throw err;
+  }
 }

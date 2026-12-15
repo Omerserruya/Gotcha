@@ -19,7 +19,7 @@ vi.mock("@chatcenter/shared", async (importOriginal) => {
   const pass = (_q: any, _s: any, n: any) => n();
   const pick = (row: any, select: any) => (select ? Object.fromEntries(Object.keys(select).map((k) => [k, row[k]])) : row);
   const tagMatch = (t: any, w: any) => t.tenantId === w.tenantId && (w.id === undefined || t.id === w.id) && (w.nameKey === undefined || t.nameKey === w.nameKey)
-    && (!w.NOT || t.id !== w.NOT.id) && (!("archivedAt" in w) || !t.archivedAt) && (!w.kind || w.kind.in.includes(t.kind));
+    && (!w.NOT || t.id !== w.NOT.id) && (!("archivedAt" in w) || !t.archivedAt) && (!w.kind || (w.kind.in ? w.kind.in.includes(t.kind) : t.kind !== w.kind.not)) && (w.name === undefined || t.name === w.name);
   const withTag = (row: any) => ({ ...row, tag: H.tags.find((t) => t.id === row.tagId) });
   return {
     ...actual,
@@ -63,7 +63,8 @@ vi.mock("@chatcenter/shared", async (importOriginal) => {
 import tagsRouter from "../routes/tags";
 import conversationsRouter from "../routes/conversations";
 import contactsRouter from "../routes/contacts";
-import { defaultColor, legacyTags, parseTagIds, tagWhere, TAG_PALETTE } from "../services/tag.service";
+import { defaultColor, legacyTags, parseTagIds, tagWhere, TAG_PALETTE, addAiConversationTag, conversationTagNames } from "../services/tag.service";
+import { internalAiTagsRouter } from "../routes/internal-ai-tags";
 const app = express();
 app.use(express.json());
 app.use("/api/tags", tagsRouter);
@@ -171,5 +172,50 @@ describe("★ applying", () => {
   it("at most 20 per item", async () => {
     for (let i = 0; i < 20; i++) H.convTags.push({ conversationId: "c1", tagId: `x${i}`, tenantId: "T" });
     expect((await request(app).post("/api/conversations/c1/tags/t_vip")).body.code).toBe("TOO_MANY_TAGS");
+  });
+});
+
+describe("★ the AI employee's tag (2026-12-15)", () => {
+  it("the names it may use: not archived, not customer-only", async () => {
+    expect(await conversationTagNames("T")).toEqual(["Lead", "VIP"]);
+  });
+  it("an exact existing name: added by ai_agent, emitted, audited with actor ai", async () => {
+    const out = await addAiConversationTag("T", "c1", "Lead");
+    expect(out.outcome).toBe("added");
+    expect(H.convTags).toEqual([expect.objectContaining({ conversationId: "c1", tagId: "t_lead", addedBy: "ai_agent" })]);
+    expect(H.audits).toEqual([expect.objectContaining({ actorType: "ai", actorId: "ai_agent", action: "conversation.tag_added", targetId: "c1" })]);
+    expect(H.events.length).toBe(1);
+    expect((await addAiConversationTag("T", "c1", "Lead")).outcome).toBe("already");
+    expect(H.audits.length).toBe(1);
+  });
+  it("never creates a tag: an unknown or differently spelled name writes nothing", async () => {
+    const before = H.tags.length;
+    expect((await addAiConversationTag("T", "c1", "New idea")).outcome).toBe("unknown");
+    expect((await addAiConversationTag("T", "c1", "lead")).outcome).toBe("unknown");
+    expect(H.tags.length).toBe(before);
+    expect(H.convTags).toEqual([]);
+    expect(H.audits).toEqual([]);
+  });
+  it("an archived tag and a customer-only tag are no-ops", async () => {
+    expect((await addAiConversationTag("T", "c1", "Old")).outcome).toBe("archived");
+    expect((await addAiConversationTag("T", "c1", "Wholesale")).outcome).toBe("customer_only");
+    expect(H.convTags).toEqual([]);
+  });
+  it("another tenant's conversation: no_conversation, nothing written", async () => {
+    expect((await addAiConversationTag("T", "c_other", "Lead")).outcome).toBe("no_conversation");
+    expect(H.convTags).toEqual([]);
+  });
+  it("the internal routes need the internal key and the tenant header", async () => {
+    const prev = process.env.INTERNAL_SERVICE_KEY;
+    process.env.INTERNAL_SERVICE_KEY = "k".repeat(40);
+    try {
+      const a = express(); a.use(express.json()); a.use(internalAiTagsRouter());
+      expect((await request(a).get("/internal/conversation-tags").set("x-tenant-id", "T")).status).toBe(403);
+      expect((await request(a).get("/internal/conversation-tags").set("x-internal-key", "k".repeat(40))).status).toBe(400);
+      const names = await request(a).get("/internal/conversation-tags").set("x-internal-key", "k".repeat(40)).set("x-tenant-id", "T");
+      expect(names.body.data).toEqual(["Lead", "VIP"]);
+      const add = await request(a).post("/internal/conversations/c1/ai-tag").set("x-internal-key", "k".repeat(40)).set("x-tenant-id", "T").send({ name: "VIP" });
+      expect(add.body.data.outcome).toBe("added");
+    } finally { process.env.INTERNAL_SERVICE_KEY = prev; }
   });
 });
