@@ -428,6 +428,12 @@ window.__gotchaShopifyChatApp = function (boot) {
       connecting: "Connecting…",
       reconnecting: "Reconnecting…",
       waitingAi: "Typing…",
+      // What the bot is doing right now (visitor:phase; Omer, 15.12). "working": a phase this widget does not know, or none.
+      phase: {
+        thinking: "Thinking it over…", searching_products: "Looking for products…", checking_order: "Checking your order…",
+        looking_at_picture: "Looking at your picture…", watching_video: "Watching your video…", reading_knowledge: "Checking the store's info…",
+        writing: "Writing a reply…", handing_over: "Passing you to the team…", working: "On it…",
+      },
       waitingAgent: "Connecting you with someone from the team…",
       agentJoined: "A team member has joined.",
       talkToHuman: "Talk to a person",
@@ -526,6 +532,11 @@ window.__gotchaShopifyChatApp = function (boot) {
       connecting: "מתחברים…",
       reconnecting: "מתחברים מחדש…",
       waitingAi: "מקליד/ה…",
+      phase: {
+        thinking: "חושבים על זה…", searching_products: "מחפשים מוצרים…", checking_order: "בודקים את ההזמנה…",
+        looking_at_picture: "מסתכלים על התמונה…", watching_video: "צופים בסרטון…", reading_knowledge: "בודקים במידע של החנות…",
+        writing: "כותבים תשובה…", handing_over: "מעבירים לצוות…", working: "עובדים על זה…",
+      },
       waitingAgent: "מחברים אתכם לנציג…",
       agentJoined: "נציג הצטרף לשיחה.",
       talkToHuman: "לדבר עם נציג",
@@ -673,6 +684,10 @@ window.__gotchaShopifyChatApp = function (boot) {
     pending: [], // optimistic sends awaiting their server echo
     conversationId: store.get("conversation"),
     awaitingReply: false,
+    // The running turn's latest phase { turnId, phase, seq, at } (visitor:phase), or null.
+    phase: null,
+    // This turn looked for products: card skeletons wait where the cards will land.
+    phaseSearched: false,
     // Whether a bot answers this conversation (Backend 02.12, ai 72b121289):
     // false while a person or team holds it, or nobody was routed. Absent = true.
     aiReplies: true,
@@ -1197,6 +1212,19 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".skl:nth-child(1){width:92%}.skl:nth-child(2){width:58%}",
     "@keyframes skw{from{background-position:100% 0}to{background-position:0 0}}",
     ".row[data-in='1']{animation:fin .18s ease-out both;}",
+    // The card shapes: the card's own size, a 4:5 picture, a title line and the button.
+    ".skc-row{gap:10px;overflow:hidden;}",
+    ".skc{flex:0 0 auto;width:236px;max-width:70%;display:flex;flex-direction:column;gap:9px;padding-bottom:12px;border:1px solid #e6eaf0;border-radius:14px;overflow:hidden;}",
+    ".skc .skl{margin:0 12px;width:auto;}",
+    ".skc .skc-im{margin:0;aspect-ratio:4/5;height:auto;border-radius:0;}",
+    ".skc .skc-bt{height:36px;border-radius:6px;}",
+    // A soft dark band runs across grey words, like a wave.
+    ".onit{padding:2px 4px;}",
+    ".onit-t{font-size:13.5px;font-weight:500;color:#64748b;background:linear-gradient(90deg,#94a3b8 0%,#94a3b8 35%,#0f172a 50%,#94a3b8 65%,#94a3b8 100%);background-size:300% 100%;" +
+      "-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;animation:skw 1.6s linear infinite;}",
+    // The wave runs the way the words read.
+    ".onit[dir='rtl'] .onit-t{animation-direction:reverse;}",
+    "@media (prefers-reduced-motion: reduce){.onit-t{animation:none;background:none;-webkit-text-fill-color:currentColor;}}",
     "@keyframes fin{from{opacity:0}to{opacity:1}}",
     "@media (prefers-reduced-motion: reduce){.skl{animation:none}.row[data-in='1']{animation:none}}",
     ".note{font-size:12.5px;color:#64748b;text-align:center;padding:8px 12px;}",
@@ -2072,6 +2100,10 @@ window.__gotchaShopifyChatApp = function (boot) {
           // allowed to make a sound.
           ingest(typeof boot.normalize === "function" ? boot.normalize([payload.message]) : [payload.message], true);
         });
+        socket.on("visitor:phase", function (payload) {
+          if (!payload || payload.conversationId !== S.conversationId) return;
+          if (applyPhase(payload)) render();
+        });
         socket.on("visitor:conversation", function (payload) {
           if (!payload || payload.conversationId !== S.conversationId) return;
           if (payload.isHandedOver) markHandedOver();
@@ -2147,6 +2179,53 @@ window.__gotchaShopifyChatApp = function (boot) {
     }, TYPING_CAP_MS);
   }
 
+  /*
+   * ★ WHAT THE BOT IS DOING (Omer, 15.12; Backend's visitor:phase). One frame
+   *   { turnId, phase, seq, at } per step of a running turn; "done" ends it
+   *   (it can land just before or after the reply). An older seq of the same
+   *   turn is dropped; a frame for a turn whose reply already landed changes
+   *   nothing. With no frame for PHASE_STALE_MS the line says only "on it".
+   */
+  var PHASE_STALE_MS = 25000;
+  var phaseTimer = null;
+  var closedTurn = null;
+  function endPhase() {
+    if (S.phase) closedTurn = S.phase.turnId;
+    S.phase = null;
+    S.phaseSearched = false;
+    if (phaseTimer) { clearTimeout(phaseTimer); phaseTimer = null; }
+  }
+  /** Returns true when it changed what is drawn. */
+  function applyPhase(frame) {
+    if (frame === null) {
+      // The poll's word that no turn runs: whatever was showing is over.
+      if (!S.phase) return false;
+      endPhase();
+      return true;
+    }
+    if (!frame || typeof frame !== "object" || typeof frame.phase !== "string" || frame.turnId == null) return false;
+    if (S.handedOver || S.aiReplies === false || S.ended) return false;
+    var seq = typeof frame.seq === "number" ? frame.seq : 0;
+    if (S.phase && S.phase.turnId === frame.turnId && seq <= S.phase.seq) return false;
+    if (frame.phase === "done") {
+      if (!S.phase || S.phase.turnId !== frame.turnId) return false;
+      endPhase();
+      return true;
+    }
+    if (frame.turnId === closedTurn) return false;
+    if (!S.phase || S.phase.turnId !== frame.turnId) S.phaseSearched = false;
+    S.phase = { turnId: frame.turnId, phase: frame.phase, seq: seq };
+    if (frame.phase === "searching_products") S.phaseSearched = true;
+    // A turn running is a reply on its way (a reload in the middle of one, too); each frame restarts the 90s cap.
+    startAwaiting();
+    if (phaseTimer) clearTimeout(phaseTimer);
+    phaseTimer = setTimeout(function () {
+      phaseTimer = null;
+      if (S.phase) { S.phase = { turnId: S.phase.turnId, phase: "working", seq: S.phase.seq }; render(); }
+    }, PHASE_STALE_MS);
+    return true;
+  }
+
   function catchUp() {
     if (!token()) return Promise.resolve();
     var q = S.lastCursor ? "?after=" + encodeURIComponent(S.lastCursor) : "";
@@ -2161,6 +2240,10 @@ window.__gotchaShopifyChatApp = function (boot) {
         // when it brings no new message (ingest renders only for new ones).
         if (data.isHandedOver && (!S.handedOver || S.awaitingReply)) { markHandedOver(); render(); }
         if (setAiReplies(data.aiReplies)) render();
+        // The same phase as the socket's, for a visitor the socket cannot reach (Backend feat/visitor-phase-1215):
+        // data.phase here; a response whose data is a bare list carries it beside it.
+        var polled = Object.prototype.hasOwnProperty.call(data, "phase") ? data.phase : res.phase;
+        if (polled !== undefined && applyPhase(polled)) render();
         if (data.status === "CLOSED") S.ended = true;
         ingest(data.messages || []);
       })
@@ -2210,6 +2293,7 @@ window.__gotchaShopifyChatApp = function (boot) {
         // The reply the skeleton stood for fades in over it, once.
         if (S.awaitingReply) (S.fadeIn = S.fadeIn || {})[m.id] = true;
         S.awaitingReply = false;
+        endPhase();
         if (!S.opened) S.unread++;
         if (live && boot.playSound) {
           // A human reply and an assistant reply are different events to
@@ -2644,13 +2728,32 @@ window.__gotchaShopifyChatApp = function (boot) {
       // The dots stand in for a reply that has not arrived, so they take
       // the direction the conversation is being held in.
       attr(typing, { "data-me": "0", dir: dir });
-      // Where the reply will land, shaped like it (Omer, 15.12).
+      // Where the reply will land, shaped like it (Omer, 15.12). The line under it speaks for it.
       var t = el("div", "skb");
-      attr(t, { role: "status", "aria-label": T.waitingAi });
+      attr(t, { "aria-hidden": "true" });
       t.appendChild(el("i", "skl"));
       t.appendChild(el("i", "skl"));
       typing.appendChild(t);
       list.appendChild(typing);
+      // Looking for products: two card shapes where the cards will land; never for an order question.
+      if (S.phaseSearched) {
+        var cardsRow = el("div", "row skc-row");
+        attr(cardsRow, { "data-me": "0", dir: dir, "aria-hidden": "true" });
+        for (var sc = 0; sc < 2; sc++) {
+          var skc = el("div", "skc");
+          skc.appendChild(el("i", "skl skc-im"));
+          skc.appendChild(el("i", "skl"));
+          skc.appendChild(el("i", "skl skc-bt"));
+          cardsRow.appendChild(skc);
+        }
+        list.appendChild(cardsRow);
+      }
+      // ★ The line sits where the dots were, the last row (Omer, 15.12), and says what the bot is doing.
+      var known = S.phase && Object.prototype.hasOwnProperty.call(T.phase, S.phase.phase) ? S.phase.phase : "working";
+      var line = el("div", "row onit");
+      attr(line, { "data-me": "0", dir: dir, role: "status", "aria-live": "polite", "data-phase": known });
+      line.appendChild(el("span", "onit-t", T.phase[known]));
+      list.appendChild(line);
     }
 
     clear(body).appendChild(list);
