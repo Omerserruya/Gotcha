@@ -169,12 +169,17 @@ export const V3_RESPOND_TOOL = {
           items: {
             type: "object",
             additionalProperties: false,
-            properties: { id: { type: "string" }, why: { type: "string" } },
+            properties: {
+              id: { type: "string" },
+              why: { type: "string" },
+              options: { type: "object", additionalProperties: { type: "string" }, description: "When the customer named a colour, size or other option for this product: {<the option's name>: <the value>}, in the store's words when its data shows them (e.g. {\"צבע\": \"זהב\", \"מידה\": \"17\"}); else omit." },
+            },
             required: ["id"],
           },
         },
         quick_replies: { type: "array", items: { type: "string" }, description: QUICK_REPLIES_DESCRIPTION },
         skill: { type: ["string", "null"], description: "The name of the playbook from the Playbooks list this reply follows, exactly as written there; null when none does." },
+        tag: { type: ["string", "null"], description: "One name from the \"Conversation tags this business uses\" block, exactly as written, only when an owner's rule says to tag this conversation; else null." },
         send_video: { type: ["string", "null"], description: "The id (V1, V2, V3) of one video from the \"Videos you may send\" block, when the customer's message matches it; else null. Never an id that block does not list." },
         card: {
           type: "object",

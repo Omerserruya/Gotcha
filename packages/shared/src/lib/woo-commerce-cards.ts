@@ -67,6 +67,8 @@ export interface WooProductCard {
   published: true;
   selectedVariantId: string | null;
   optionNames: string[];
+  /** Options the shopper named that select no single in-stock variation, keyed by optionNames labels (card-options.ts). */
+  selectedOptions?: Record<string, string>;
   reason: string | null;
   variants: WooCardVariant[];
 }
@@ -224,7 +226,7 @@ export function projectWooCommerce(
     products: p.products.map((c) => ({
       productId: c.productId, handle: c.handle, title: c.title, imageUrl: c.imageUrl, productUrl: c.productUrl,
       currency: c.currency, price: c.price, compareAtPrice: c.compareAtPrice, ...(c.priceFrom ? { priceFrom: true } : {}), ...(c.priceOnSite ? { priceOnSite: true } : {}), available: c.available, published: true,
-      selectedVariantId: c.selectedVariantId, optionNames: c.optionNames, reason: c.reason,
+      selectedVariantId: c.selectedVariantId, optionNames: c.optionNames, ...(c.selectedOptions ? { selectedOptions: c.selectedOptions } : {}), reason: c.reason,
       variants: (c.variants ?? []).map((v) => ({
         variantId: v.variantId, title: v.title, price: v.price, compareAtPrice: v.compareAtPrice,
         available: v.available, options: v.options, requiresSellingPlan: v.requiresSellingPlan === true,

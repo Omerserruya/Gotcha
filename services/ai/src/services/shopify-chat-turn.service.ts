@@ -209,6 +209,7 @@ async function stageProducts(
       handle: r.handle ?? null,
       variantId: r.variantId ?? null,
       reason: r.reason ?? null,
+      options: r.options ?? null,
     })),
     turn.store,
   );
