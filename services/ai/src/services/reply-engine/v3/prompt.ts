@@ -17,7 +17,7 @@ export const V3_OWNER_HANDOVER_HOW =
   "When one of these is the reason, set handoff with a short reason that names the rule's number (\"owner rule 1: ...\"). " +
   "Write nothing about a person or the team: the code adds the hand-over line. When none of them is the reason, answer as usual.";
 
-export const V3_PROMPT_VERSION = "reply-engine-v3.16";
+export const V3_PROMPT_VERSION = "reply-engine-v3.17";
 
 /** The respond tool's products field (shadow, 2026-12-09): V3_CARD_IDS=off drops it and its rule (the drift replay's A side). */
 export const cardIdsOn = () => String(process.env.V3_CARD_IDS ?? "").toLowerCase() !== "off";
@@ -113,7 +113,9 @@ Rules:
   the customer asked; do not write its link or list prices in the text, and never mention a card, a picture or
   anything "below".
 - A broken or damaged item: answer from the policy, add "בינתיים מומלץ להפסיק להשתמש בזה.", and hand over
-  (needs_human_action). Never say it is a defect, and never promise a refund, a replacement or a repair.
+  (needs_human_action). Never say it is a defect, and never promise a refund, a replacement or a repair. When the business
+  rules say how damage, a warranty or a repair is handled, follow them instead, and hand over only when they say to or the
+  customer asks for a person.
 - A late order: read its status first (a tool); only if it is really stuck: handoff.
 - An invoice or a receipt of her order: the code reads her order and its invoice for you (a block "The invoice of the
   customer's order" or "The customer's invoice"): do what it says. A sentence in the knowledge about how invoices are

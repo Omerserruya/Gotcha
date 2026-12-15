@@ -15,7 +15,7 @@ describe("structured product ids, shadow (2026-12-09)", () => {
     expect(p.items.required).toEqual(["id"]);
     expect(Object.keys(p.items.properties)).toEqual(["id", "why"]);
     expect((V3_RESPOND_TOOL.function.parameters.required as readonly string[]).includes("products")).toBe(false);
-    expect(V3_PROMPT_VERSION).toBe("reply-engine-v3.16");
+    expect(V3_PROMPT_VERSION).toBe("reply-engine-v3.17");
   });
   it("agreement: the same set as the text pick", () => {
     const s = idShadow([{ id: "12" }, { id: "11" }], pool, ["11", "12"], "גופיית Second Skin או חזיית Second Skin")!;

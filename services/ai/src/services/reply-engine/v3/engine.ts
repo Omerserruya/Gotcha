@@ -14,7 +14,7 @@
 import { resolveProductRef } from "../../product-search.service";
 import { readableLinks } from "./links";
 import { copiedExample, examplesFromVoice, voiceWithoutExamples, voiceWithoutLength, voiceAddressForm, voiceEmojiShare, ownerAsksEmoji, OWNER_EMOJI_SHARE, withinEmojiShare, voiceGreetingWords, withBusinessGreeting, voiceGreetingShare, opensUnlikeVoice } from "../../historical-intelligence/voice-examples";
-import { rangeDeniedButKnown, asksForPerson } from "../gates";
+import { rangeDeniedButKnown, asksForPerson, safetyCase } from "../gates";
 import * as shared from "@chatcenter/shared";
 import { recordUnansweredQuestion, savedHandoverMode, NO_PERSON_LINE, type NoPersonAlert } from "@chatcenter/shared";
 const { prisma } = shared;
@@ -1025,6 +1025,12 @@ export function fullTitleIn(text: string, title: string): boolean {
   const t = normTitle(title);
   return t.length >= 3 && normTitle(text).includes(t);
 }
+/** The business's rules speak of a damaged item: its warranty, a repair, a defect (Hebrew or English). */
+const RULES_DAMAGE = /(?<![\u0590-\u05FF])(?:ה|ב|ו|ל|של)?(?:אחריות|תיקון|תיקונים|לתקן|נשבר|נשברה|שבור|שבורה|פגום|פגומה|פגם|פגמים|תקלה|תקלות)(?![\u0590-\u05FF])|\b(?:warrant(?:y|ies)|repairs?|damaged?|broken|defect(?:s|ive)?|faulty)\b/iu;
+/** Harm beyond the break itself (an injury, fire, smoke...): the safety words with "broken" and "defective" taken out. */
+const BREAK_WORDS = /(?<![\u0590-\u05FF])[וש]?(?:נשבר|נשברה|נשברו|פגום|פגומה|פגומים)(?![\u0590-\u05FF])|\b(?:broke|broken|defective)\b/giu;
+export const harmBeyondBreak = (inbound: string[]) => safetyCase(inbound.map((t) => String(t ?? "").replace(BREAK_WORDS, " ")));
+export const rulesCoverDamage = (rulesText: string | null | undefined) => RULES_DAMAGE.test(String(rulesText ?? ""));
 /** The late follow-up's fixed ask when the check found nothing sure and no draft could go (pending Omer's wording). */
 export const LATE_ASK_LINE = {
   he: "לא הצלחנו לזהות בוודאות מהתמונה. אפשר לשלוח לנו את שם הפריט או קישור אליו?",
@@ -2820,11 +2826,17 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // The stop-use line only where using it is a risk (2026-12-15, Support's audit: "בינתיים מומלץ להפסיק להשתמש בזה" on a rug
   // that arrived cut, a cracked tray, a missing piece): harm, or a problem with the item in use. A damaged delivery is
   // still a person's, with no advice about using it.
+  // The business's own rules for a damaged item come first (Supervisor 2026-12-15, Pandora demo: "הסוגר של הצמיד שלי
+  // נשבר אחרי חודשיים, מה עושים?" was handed over before the warranty its rules explain): when its rules speak of
+  // warranty, repair or damage, the model's answer under them stands, and it hands over only if it does. Harm is a
+  // person's whatever the rules say.
+  const rulesOwnDamage = rulesCoverDamage(rulesText) && !harmBeyondBreak([...inboundAll.slice(-3), incoming]);
   if (out && !skipModel && damagedCase(incoming, inboundAll, recentBotLines.slice(-2))) {
     const stop = STOP_USE_LINE[locale];
     const risk = useRisk([...inboundAll.slice(-3), incoming]);
-    out = { ...out, reply: hasStopUse(out.reply) || !risk ? out.reply : `${out.reply.trim()} ${stop}`.trim(), handoff: out.handoff ?? "a damaged or broken item" };
-    (trace as any).damaged = true;
+    out = { ...out, reply: hasStopUse(out.reply) || !risk ? out.reply : `${out.reply.trim()} ${stop}`.trim(), handoff: out.handoff ?? (rulesOwnDamage ? null : "a damaged or broken item") };
+    if (rulesOwnDamage && !out.handoff) (trace as any).damagedByRules = true;
+    else (trace as any).damaged = true;
   }
   // The backstop: a held reply that still shows becomes the discovery question.
   if (out && discovery.hold && heldReplyLeaks(out.reply, records.some((r) => HELD_TOOL.test(r.tool)))) { out = { ...out, reply: productQuestionLine(locale), claims: [] }; (trace as any).discoveryLeakReplaced = true; }

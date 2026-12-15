@@ -364,6 +364,23 @@ describe("P6: the edge cases in code, before the model", () => {
     expect(r.handoff).not.toBeNull();
     expect((r.trace as any).damaged).toBe(true);
   });
+  it("★ the business's rules explain warranty or repair: the answer under them, no forced hand-over (Pandora demo 12-15)", async () => {
+    const e = await import("../services/reply-engine/v3/engine");
+    expect([e.rulesCoverDamage("צמיד שנשבר: להסביר את האחריות"), e.harmBeyondBreak(["הסוגר של הצמיד שלי נשבר אחרי חודשיים, מה עושים?"]), e.harmBeyondBreak(["הצמיד נשבר וחתך לי את היד"])]).toEqual([true, false, true]);
+    H.agent = { customInstructions: "צמיד שנשבר: להסביר את האחריות (שנתיים על פגמי ייצור) ואת תהליך התיקון בחנות, ולהעביר לנציג רק אם הלקוחה מבקשת." };
+    const r = await runV3Turn(say("הסוגר של הצמיד שלי נשבר אחרי חודשיים, מה עושים?"), deps([respond({ reply: "מצטערים לשמוע. על הצמיד יש אחריות לשנתיים על פגמי ייצור, ואפשר להביא אותו לתיקון בחנות." })]));
+    expect(r.handoff).toBeNull();
+    expect(r.reply).toBe("מצטערים לשמוע. על הצמיד יש אחריות לשנתיים על פגמי ייצור, ואפשר להביא אותו לתיקון בחנות.");
+    expect((r.trace as any).damagedByRules).toBe(true);
+  });
+  it("rules that cover damage: the model's own hand-over stands; harm is a person's whatever the rules say", async () => {
+    H.agent = { customInstructions: "על כל מוצר פגום: להסביר את האחריות ואת התיקון." };
+    const asked = await runV3Turn(say("הסוגר נשבר, אני רוצה לדבר עם נציג"), deps([respond({ reply: "", claims: [], handoff: { reason: "customer_asked" } } as any)]));
+    expect(asked.handoff).not.toBeNull();
+    const harm = await runV3Turn(say("המכשיר התחמם מאוד ויצא ממנו עשן"), deps([respond({ reply: "מצטערים לשמוע. יש אחריות לשנה על המוצר." })]));
+    expect(harm.handoff).not.toBeNull();
+    expect((harm.trace as any).damaged).toBe(true);
+  });
   it("★ harm or a risk in use: the answer, the stop-use line, a person", async () => {
     const r = await runV3Turn(say("המכשיר התחמם מאוד ויצא ממנו עשן"), deps([respond({ reply: "מצטערים לשמוע. יש אחריות לשנה על המוצר." })]));
     expect(r.reply).toBe(`מצטערים לשמוע. יש אחריות לשנה על המוצר. בינתיים מומלץ להפסיק להשתמש בזה. ${HAND}`);
