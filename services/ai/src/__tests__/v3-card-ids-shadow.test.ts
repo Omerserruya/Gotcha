@@ -13,7 +13,7 @@ describe("structured product ids, shadow (2026-12-09)", () => {
     const p: any = (V3_RESPOND_TOOL.function.parameters.properties as any).products;
     expect(p.type).toBe("array");
     expect(p.items.required).toEqual(["id"]);
-    expect(Object.keys(p.items.properties)).toEqual(["id", "why"]);
+    expect(Object.keys(p.items.properties)).toEqual(["id", "why", "options"]);
     expect((V3_RESPOND_TOOL.function.parameters.required as readonly string[]).includes("products")).toBe(false);
     expect(V3_PROMPT_VERSION).toBe("reply-engine-v3.16");
   });
