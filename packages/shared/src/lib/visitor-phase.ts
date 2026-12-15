@@ -73,18 +73,24 @@ function bounded<T>(p: Promise<T>, fallback: T): Promise<T> {
 }
 
 /** Keep the frame for polling; "done" removes it. Never throws. */
-export async function storeLatestPhase(frame: PhaseFrame, r: Pick<Redis, "set" | "del"> = redis()): Promise<void> {
-  await bounded(
-    (frame.phase === "done" ? r.del(key(frame.conversationId)) : r.set(key(frame.conversationId), JSON.stringify(frame), "EX", PHASE_TTL_S)).then(() => undefined),
-    undefined,
-  );
+export async function storeLatestPhase(frame: PhaseFrame, r?: Pick<Redis, "set" | "del">): Promise<void> {
+  try {
+    const c = r ?? redis();
+    await bounded(
+      Promise.resolve(frame.phase === "done" ? c.del(key(frame.conversationId)) : c.set(key(frame.conversationId), JSON.stringify(frame), "EX", PHASE_TTL_S)).then(() => undefined),
+      undefined,
+    );
+  } catch {
+    // A phase is never worth an error (a client that throws before its promise, or none at all).
+  }
 }
 
 /** The latest frame of a running turn, or null. Never throws. */
-export async function latestPhase(conversationId: string, r: Pick<Redis, "get"> = redis()): Promise<Omit<PhaseFrame, "conversationId"> | null> {
-  const raw = await bounded(r.get(key(conversationId)), null as string | null);
-  if (!raw) return null;
+export async function latestPhase(conversationId: string, r?: Pick<Redis, "get">): Promise<Omit<PhaseFrame, "conversationId"> | null> {
   try {
+    const c = r ?? redis();
+    const raw = await bounded(Promise.resolve(c.get(key(conversationId))), null as string | null);
+    if (!raw) return null;
     const f = phaseFrame(JSON.parse(raw));
     if (!f || f.conversationId !== conversationId || f.phase === "done") return null;
     return { turnId: f.turnId, phase: f.phase, seq: f.seq, at: f.at };

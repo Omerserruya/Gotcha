@@ -45,3 +45,10 @@ describe("the web chat's phase frames (2026-12-15)", () => {
     expect(await latestPhase("c1", { get: async () => "{not json" } as any)).toBeNull();
   });
 });
+
+describe("a Redis client that throws before its promise", () => {
+  it("is null / a no-op, never an error (a stubbed client in a route's tests: r.get is not a function)", async () => {
+    expect(await latestPhase("c1", {} as any)).toBeNull();
+    await expect(storeLatestPhase({ conversationId: "c1", turnId: "t1", phase: "writing", seq: 1, at: "2026-12-15T10:00:00.000Z" }, {} as any)).resolves.toBeUndefined();
+  });
+});
