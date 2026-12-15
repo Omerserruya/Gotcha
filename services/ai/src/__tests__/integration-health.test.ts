@@ -28,7 +28,7 @@ describe("integration health", () => {
   it("failing: 5 errored and at least half of the calls; refused never counts", () => {
     const five = [1, 2, 3, 4, 5].map((m) => err(m * 10));
     expect(computeIntegrationHealth([conn()], [...five, ok(5), ok(6)], now)[0]).toMatchObject({ kind: "failing", failures: 5, since: ago(50).toISOString(), lastAt: ago(10).toISOString() });
-    expect(computeIntegrationHealth([conn()], [...five, ...[1, 2, 3, 4, 5, 6].map(ok)], now)).toEqual([]);
+    expect(computeIntegrationHealth([conn()], [...five, ...[1, 2, 3, 4, 5, 6].map((m) => ok(m))], now)).toEqual([]);
     expect(computeIntegrationHealth([conn()], [1, 2, 3, 4, 5].map((m) => err(m, "airtable", "refused")), now)).toEqual([]);
     expect(computeIntegrationHealth([conn()], [1, 2, 3, 4].map((m) => err(m)), now)).toEqual([]);
   });
