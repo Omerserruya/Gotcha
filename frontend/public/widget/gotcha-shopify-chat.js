@@ -1252,9 +1252,9 @@ window.__gotchaShopifyChatApp = function (boot) {
 
     // Product cards
     // ★ The card (Omer, 15.12): 230 wide alone, 200 in a carousel; a square picture; one row; one 36px button.
-    // A single card is only a little larger than a carousel card (Omer, demo2 desktop 15.12: 230 with a
-    // tall picture was too big): 55% of the message column, never under the carousel's 200 or over 220.
-    ".card{box-sizing:border-box;border:1px solid #e6eaf0;border-radius:12px;overflow:hidden;background:#fff;width:clamp(200px,55%,220px);max-width:100%;}",
+    // A single card a bit bigger than a carousel card's 200 (Omer, demo2 15.12: 230 with a tall picture
+    // was too big; the 55% rule came out 200 on every column). 220, never wider than the column.
+    ".card{box-sizing:border-box;border:1px solid #e6eaf0;border-radius:12px;overflow:hidden;background:#fff;width:220px;max-width:100%;}",
     ".card-top{display:flex;flex-direction:column;}",
     ".card-mw{position:relative;display:block;width:100%;line-height:0;}",
     ".card-lk{display:block;color:inherit;text-decoration:none;}",

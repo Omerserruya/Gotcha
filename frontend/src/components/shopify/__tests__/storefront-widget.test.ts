@@ -1130,8 +1130,9 @@ describe("product card", () => {
   it("★ a single card is only a little larger than a carousel card, and four dots and \"+N\" fit inside it (Omer, demo2 15.12)", async () => {
     const { shadow } = await cardHarness(seven());
     const css = Array.from(shadow.querySelectorAll("style")).map((x) => x.textContent).join("");
-    // 55% of the message column, never under the carousel's 200 or over 220 (it was 230 with a tall picture).
-    expect(css).toMatch(/\.card\{[^}]*width:clamp\(200px,55%,220px\);/);
+    // 220, a bit bigger than the carousel's 200 (it was 230 with a tall picture), never wider than the column.
+    expect(css).toMatch(/\.card\{[^}]*width:220px;max-width:100%;/);
+    expect(css).toContain(".car-tr .card{width:200px;");
     // 4 dots of 32 + "+N" (28 + 2px margins) + four 4px gaps = 176, inside a 200 card's 178.
     expect(css).toMatch(/\.sws\{[^}]*gap:4px;/);
     expect(css).toMatch(/\.sw\{[^}]*width:32px;/);
