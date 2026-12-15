@@ -66,6 +66,44 @@ export function linksNotInSources(reply: string, sources: Map<string, V3Source>,
   }
   return [...new Set(out)];
 }
+/**
+ * A composed link (2026-12-15, P0, Omer's story reply on dev: ".../product/גקט-אלורי-בז" made from the item's name) is
+ * never a hand-over by itself: a product of this turn whose own name has every word of the link's last part gives its
+ * real link in its place; otherwise the link goes (dropComposedLinks).
+ */
+const linkWords = (t: string) => String(t ?? "").toLowerCase().replace(/[׳'"`’״]/g, "").split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 2);
+export function realLinkFor(link: string, products: ReadonlyArray<{ title?: string | null; url?: string | null }>): string | null {
+  const k = linkKey(link);
+  const last = k.split("/").filter(Boolean).at(-1) ?? "";
+  const words = linkWords(last);
+  if (words.length < 2) return null;
+  const hits = products.filter((p) => p?.url && /^https?:\/\//i.test(String(p.url)) && (() => { const tw = new Set(linkWords(String(p.title ?? ""))); return words.every((w) => tw.has(w)); })());
+  // One product only: two that both fit are no answer to which one she meant.
+  return hits.length === 1 ? String(hits[0].url) : null;
+}
+/** The reply with its composed links replaced by real ones where a product of this turn gives one. */
+export function withRealLinks(reply: string, bad: readonly string[], products: ReadonlyArray<{ title?: string | null; url?: string | null }>): { text: string; replaced: number } {
+  let replaced = 0;
+  const badSet = new Set(bad);
+  const text = String(reply ?? "").replace(LINK, (raw) => {
+    if (!badSet.has(linkKey(raw))) return raw;
+    const real = realLinkFor(raw, products);
+    if (!real) return raw;
+    replaced++;
+    const tail = /[.,!?;:…»"'*_~)\]]+$/.exec(raw)?.[0] ?? "";
+    return real + tail;
+  });
+  return { text, replaced };
+}
+/** The reply without the sentences that hold a composed link; null when nothing of substance is left. */
+export function dropComposedLinks(reply: string, bad: readonly string[]): string | null {
+  const badSet = new Set(bad);
+  const pieces = (String(reply ?? "").match(/(?:https?:\/\/\S+|[^.!?\n]|(?<=\d)\.(?=\d))+[.!?]*/g) ?? []).map((x) => x.trim()).filter(Boolean);
+  const kept = pieces.filter((x) => !(x.match(LINK) ?? []).some((l) => badSet.has(linkKey(l))));
+  if (kept.length === pieces.length) return null;
+  const text = kept.join(" ").trim();
+  return text.split(/\s+/).filter(Boolean).length >= 3 ? text : null;
+}
 const LINK_REASON = /^the reply states a link no source of this turn gives \("(.+?)"\)/;
 
 const HE_MONTHS = ["ינואר", "פברואר", "מרץ", "אפריל", "מאי", "יוני", "יולי", "אוגוסט", "ספטמבר", "אוקטובר", "נובמבר", "דצמבר"];
