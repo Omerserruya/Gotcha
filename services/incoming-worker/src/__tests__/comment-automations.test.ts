@@ -23,6 +23,7 @@ const H = vi.hoisted(() => ({
   failPrivateReply: false,
   failTemplate: false,
   failGeneric: false,
+  linkButtons: false as boolean | "refuse",
   queued: [] as any[],
 }));
 
@@ -122,6 +123,11 @@ vi.mock("@chatcenter/shared", () => ({
     },
     sendTextMessage: async (_c: any, _a: any, to: string, body: string) => { H.sent.push({ kind: "dm", body, extra: { to } }); return `mid.${++H.seq}`; },
     sendInteractiveMessage: async (_c: any, _a: any, to: string, body: string, buttons: any[]) => { H.sent.push({ kind: "dm_buttons", body, extra: { to, buttons } }); return `mid.${++H.seq}`; },
+    // Only when a test turns it on (H.linkButtons): the older cases keep the links-as-text path they were written for.
+    ...(H.linkButtons ? { sendButtonsWithLinks: async (_c: any, _a: any, to: string, body: string, buttons: any[]) => {
+      if (H.linkButtons === "refuse") throw new Error("meta said no");
+      H.sent.push({ kind: "dm_link_buttons", body, extra: { to, buttons } }); return `mid.${++H.seq}`;
+    } } : {}),
   }),
   decryptCredentials: (x: any) => { if (H.decryptThrows) throw new Error("bad key"); return {}; },
   publishEvent: async () => undefined,
@@ -131,7 +137,7 @@ vi.mock("@chatcenter/shared", () => ({
   safeFetch: vi.fn(),
 }));
 
-import { processCommentTrigger, COMMENT_BRIDGE_WAIT_MAX_MS, templateCard, templateShapes, resumeJudgedComment } from "../services/comment-trigger.service";
+import { processCommentTrigger, pickPublicText, COMMENT_BRIDGE_WAIT_MAX_MS, templateCard, templateShapes, resumeJudgedComment } from "../services/comment-trigger.service";
 import { generateOneShotReply } from "../services/ai-bot.service";
 import { automationsForInbound, triggerMatches } from "../services/automation-runner.service";
 
@@ -172,7 +178,7 @@ const legacyCanvas = () => ({
 });
 
 beforeEach(() => {
-  H.seq = 0; H.sent = []; H.queued = []; H.failPrivateReply = false; H.failTemplate = false; H.failGeneric = false;
+  H.seq = 0; H.sent = []; H.queued = []; H.linkButtons = false; H.failPrivateReply = false; H.failTemplate = false; H.failGeneric = false;
   H.db = {
     tenant: [{ id: T, status: "ACTIVE", name: "Urban Supply" }],
     channelAccount: [{ id: "ca1", tenantId: T, isActive: true, externalId: "ig-biz", credentials: {} }],
@@ -681,5 +687,56 @@ describe("★ approving a watched proposal (P4 phase 2)", () => {
     H.failPrivateReply = true;
     expect(await resumeJudgedComment({ tenantId: T, runId: runId(), nodeId: "j", by: "a" })).toBe("send_failed");
     expect(step()).toMatchObject({ status: "failed", output: { action: "approve_send_failed" } });
+  });
+});
+
+
+describe("★ the public reply's other wordings (2026-12-15, Omer)", () => {
+  const one = (data: any) => [commentFlow({ nodes: [trig, { id: "r", type: "send_comment_reply", data }], edges: [e("t", "r")] })];
+  it("picks uniformly among text and the non-empty variants; empty ones are never picked", () => {
+    const d = { text: "A", textVariants: ["B", "  ", "", "C", null] };
+    expect([0, 0.34, 0.67, 0.999].map((r) => pickPublicText(d, () => r))).toEqual(["A", "B", "C", "C"]);
+    const seen = new Set(Array.from({ length: 300 }, () => pickPublicText(d)));
+    expect([...seen].sort()).toEqual(["A", "B", "C"]);
+    // An empty main text still leaves the variants.
+    expect(pickPublicText({ text: "", textVariants: ["only"] }, () => 0.5)).toBe("only");
+  });
+  it("a legacy row with no variants sends its text, every time", async () => {
+    expect(pickPublicText({ text: "Thanks!" }, () => 0.99)).toBe("Thanks!");
+    H.db.chatbotFlow = one({ mode: "text", text: "Thanks @{{comment.from.username}}!" });
+    await processCommentTrigger(job());
+    expect(H.sent.map((s) => [s.kind, s.body])).toEqual([["comment_reply", "Thanks @dana!"]]);
+  });
+  it("the picked variant is interpolated; the DM text is never a variant", async () => {
+    const spy = vi.spyOn(Math, "random").mockReturnValue(0.9);
+    try {
+      H.db.chatbotFlow = one({ mode: "text", replyIn: "both", text: "First", textVariants: ["Second @{{comment.from.username}}"], dmText: "The DM" });
+      await processCommentTrigger(job());
+    } finally { spy.mockRestore(); }
+    expect(H.sent.map((s) => [s.kind, s.body])).toEqual([["comment_reply", "Second @dana"], ["private_reply", "The DM"]]);
+  });
+});
+
+describe("★ link buttons in an Instagram comment flow (2026-12-15, Omer)", () => {
+  const flow = () => [commentFlow({
+    nodes: [
+      trig,
+      { id: "b", type: "send_buttons", data: { text: "Want the guide?", buttons: [{ id: "yes", title: "Yes" }, { id: "u", type: "url", title: "Shop", url: "https://shop.example/a" }] } },
+      { id: "b2", type: "send_buttons", data: { text: "And the sizes:", buttons: [{ id: "u2", type: "url", title: "Sizes", url: "https://shop.example/sizes" }] } },
+    ],
+    edges: [e("t", "b"), e("b", "b2")],
+  })];
+  it("the private reply carries the link as a web_url button; a later DM sends it as a link button", async () => {
+    H.linkButtons = true;
+    H.db.chatbotFlow = flow();
+    await processCommentTrigger(job());
+    expect(H.sent[0]).toMatchObject({ kind: "private_template", extra: { buttons: [{ type: "postback", id: "yes", title: "Yes" }, { type: "web_url", url: "https://shop.example/a", title: "Shop" }] } });
+    expect(H.sent[1]).toMatchObject({ kind: "dm_link_buttons", body: "And the sizes:", extra: { to: "psid-dana", buttons: [{ type: "url", title: "Sizes", url: "https://shop.example/sizes" }] } });
+  });
+  it("a later DM whose link buttons Meta refuses goes as text with the link", async () => {
+    H.linkButtons = "refuse";
+    H.db.chatbotFlow = flow();
+    await processCommentTrigger(job());
+    expect(H.sent[1]).toMatchObject({ kind: "dm", body: "And the sizes:\n\nSizes https://shop.example/sizes" });
   });
 });
