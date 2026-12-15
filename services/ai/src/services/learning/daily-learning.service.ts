@@ -250,6 +250,16 @@ export function isOneDay(text: string): boolean {
   return true;
 }
 
+/**
+ * No en or em dash in a stored fact (Omer's rule; 2026-12-15 the test org kept "3\u20135 ימי עסקים"). Between digits a
+ * dash is a range: "עד" in a Hebrew text, "to" otherwise. Any other one is a plain hyphen.
+ */
+export function plainDashes(text: string): string {
+  const t = String(text ?? "");
+  const word = /[\u0590-\u05FF]/.test(t) ? "עד" : "to";
+  return t.replace(/(\d)\s*[\u2013\u2014]\s*(?=\d)/g, `$1 ${word} `).replace(/[\u2013\u2014]/g, "-");
+}
+
 export function refusalOf(text: string): "price" | "stock" | "order" | "one_day" | null {
   if (isOneDay(text)) return "one_day";
   if (PRICE_RE.test(text)) return "price";
@@ -443,8 +453,8 @@ export async function runLearningPass(args: LearningRunArgs & { runId: string; l
     if (items === null) continue;
     result.conversations++;
     for (const it of items) {
-      const question = maskStored(it.question, [conv.customerName]);
-      const text = maskStored(it.text, [conv.customerName]);
+      const question = plainDashes(maskStored(it.question, [conv.customerName]));
+      const text = plainDashes(maskStored(it.text, [conv.customerName]));
       // 3. The batch layer: one item per question.
       const key = normaliseText(question);
       const prior = clusters.get(key);

@@ -638,3 +638,15 @@ describe("★ learning closes the unanswered questions it answers (Omer 2026-12-
   });
 });
 
+
+describe("★ no en or em dash in a stored fact (2026-12-15)", () => {
+  it("between digits a range: עד in Hebrew, to in English; any other one a hyphen", () => {
+    expect(svc.plainDashes("הם נמשכים 3–5 ימי עסקים.")).toBe("הם נמשכים 3 עד 5 ימי עסקים.");
+    expect(svc.plainDashes("משלוח 3 — 5 ימים")).toBe("משלוח 3 עד 5 ימים");
+    expect(svc.plainDashes("Delivery takes 3–5 business days.")).toBe("Delivery takes 3 to 5 business days.");
+    expect(svc.plainDashes("פתוח בימים א–ה")).toBe("פתוח בימים א-ה");
+    expect(svc.plainDashes("Open Sunday — Thursday")).toBe("Open Sunday - Thursday");
+    expect(svc.plainDashes("שעות 9-17 בלי שינוי")).toBe("שעות 9-17 בלי שינוי");
+    expect(svc.plainDashes("x–y—z 1–2")).not.toMatch(/[–—]/);
+  });
+});
