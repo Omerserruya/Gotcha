@@ -125,3 +125,29 @@ export const PAIR_ORDER_TOOL = /(^|[._])(?:get|list|search|find|lookup|track|che
 export function pairFlow(g: PairGate): boolean {
   return g.kind !== "none" && g.kind !== "matched";
 }
+
+/**
+ * A sentence that asks for the order number together with the phone or email it was placed with (the pair ask). On a
+ * turn that must ask for it, no rule cut may remove it (2026-12-15, demo2 c57ef0ba audit cmxp0leg: the rule judge read
+ * the owner's own "ask for the number and the phone or email" rule as broken by that very ask, the cut sent only
+ * "זה נדרש לשמירה על הפרטיות."). Words of the ask only, any business.
+ */
+const PAIR_ASK_ORDER = /(?:הזמנה|order)/iu;
+const PAIR_ASK_CONTACT = /(?:טלפון|נייד|מייל|דוא"?ל|e-?mail|phone)/iu;
+export function isPairAskSentence(sentence: string): boolean {
+  const t = String(sentence ?? "");
+  return PAIR_ASK_ORDER.test(t) && PAIR_ASK_CONTACT.test(t);
+}
+export function hasPairAsk(reply: string): boolean {
+  return (String(reply ?? "").match(/[^.!?\n]+[.!?]?/g) ?? []).some(isPairAskSentence);
+}
+/** The rule verdict without the pair-ask sentences; a rule left with nothing to cut (and no person) drops out. */
+export function sparePairAsk<B extends { sentences: string[]; needsPerson: boolean }>(broken: B[]): { broken: B[]; spared: number } {
+  let spared = 0;
+  const out: B[] = [];
+  for (const b of broken) {
+    const keep = b.sentences.filter((x) => { const ask = isPairAskSentence(x); if (ask) spared++; return !ask; });
+    if (keep.length || b.needsPerson) out.push({ ...b, sentences: keep });
+  }
+  return { broken: out, spared };
+}

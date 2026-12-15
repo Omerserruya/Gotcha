@@ -15,7 +15,7 @@ vi.mock("@chatcenter/shared", async (orig) => ({
   ...((await orig()) as any),
   prisma: {
     conversation: { findFirst: vi.fn(async () => ({ id: "c1", tenantId: "t1", channel: "WEBCHAT", customerExternalId: "visitor_9f2", aiAgentId: "a1", ...H.conv })) },
-    aIAgent: { findUnique: vi.fn(async () => ({ id: "a1", tenantId: "t1", name: "Noa", role: "sales", model: null, style: {}, customGuardrails: null, interactiveMessages: H.im, escalationMessage: (H as any).esc ?? null })) },
+    aIAgent: { findUnique: vi.fn(async () => ({ id: "a1", tenantId: "t1", name: "Noa", role: "sales", model: null, style: {}, customGuardrails: (H as any).rules ?? null, interactiveMessages: H.im, escalationMessage: (H as any).esc ?? null })) },
     message: { findMany: vi.fn(async () => H.history) },
     tenantIntegration: { findMany: vi.fn(async () => H.stores) },
     approvalRequest: { findMany: vi.fn(async () => []) },
@@ -37,6 +37,7 @@ vi.mock("../services/connectors/integration-framework", () => ({ executeAdapterT
 import { runV3Turn } from "../services/reply-engine/v3/engine";
 import { ORDER_VERIFY_LINES } from "../services/order-verification.service";
 import { orderRefIn } from "../services/reply-engine/v3/order-verify-gate";
+import { isPairAskSentence, hasPairAsk, sparePairAsk } from "../services/reply-engine/v3/order-pair-gate";
 
 const respond = (a: any, id = "r1") => ({ content: "", toolCalls: [{ id, type: "function", function: { name: "respond", arguments: JSON.stringify({ claims: [], handoff: null, ...a }) } }], usage: { input_tokens: 100, output_tokens: 20, total_tokens: 120, cached_tokens: 80 } });
 
@@ -63,7 +64,7 @@ function deps(responses: any[], orderGate: any) {
 const IN = { tenantId: "t1", conversationId: "c1", aiAgentId: "a1", turnId: "turn1" };
 const say = (body: string, before: any[] = []) => { H.history = [...before, { direction: "INBOUND", body, createdAt: new Date() }]; return { ...IN, incomingMessage: body }; };
 
-beforeEach(() => { H.conv = {}; H.im = { orderVerification: { enabled: true } }; H.stores = [{ integration: { slug: "woocommerce" } }]; });
+beforeEach(() => { H.conv = {}; H.im = { orderVerification: { enabled: true } }; H.stores = [{ integration: { slug: "woocommerce" } }]; (H as any).rules = null; });
 
 describe("★ before the code, nothing of the order (website chat, setting on)", () => {
   it("★ an order number: the neutral line, no model call, no store read; the challenge is opened for that order", async () => {
@@ -208,5 +209,36 @@ describe("★ an order question with no order number, on a chat that proves no i
       await runV3Turn(say(text), d);
       expect([text, (sys(d).match(/This chat cannot prove who the customer is/) ?? [])[0] ?? null]).toEqual([text, null]);
     }
+  });
+});
+
+describe("the pair ask is never cut by a rule (2026-12-15, demo2 c57ef0ba: only \"זה נדרש לשמירה על הפרטיות.\" went out)", () => {
+  const R9 = "סטטוס הזמנה או הזמנה שלא הגיעה: בצ'אט אין אימות זהות. לבקש בהודעה אחת מספר הזמנה, ואת הטלפון או המייל שאיתם בוצעה ההזמנה, ולהסביר שזה לשמירה על הפרטיות.";
+  const ASK = "כדי לבדוק איפה ההזמנה, כתבו את מספר ההזמנה ואת מספר הטלפון או כתובת המייל ששימשו לביצוע ההזמנה.";
+  it("the judge marks the ask as breaking the owner's own rule: the ask and the reason both go out", async () => {
+    H.im = {};
+    (H as any).rules = [R9];
+    const d = deps([respond({ reply: `${ASK} זה נדרש לשמירה על הפרטיות.`, answered: "asking" })], gate());
+    d.ruleCheck = async (i: any) => ({ broken: [{ rule: i.rules[0], sentences: [ASK], needsPerson: false }] });
+    const r = await runV3Turn(say("איפה ההזמנה שלי? הזמנתי לפני שבוע"), d);
+    expect(r.reply).toContain("מספר ההזמנה");
+    expect(r.reply).toContain("הטלפון");
+    expect((r.trace as any).ownerRuleCheck?.pairAskSpared).toBe(1);
+  });
+  it("a turn that need not ask for the pair is cut as before", async () => {
+    (H as any).rules = ["לא לבקש טלפון"];
+    const d = deps([respond({ reply: "מה הטלפון שלך? נשמח לעזור עם כל שאלה על המוצרים.", answered: "asking" })], gate());
+    d.ruleCheck = async (i: any) => ({ broken: [{ rule: i.rules[0], sentences: ["מה הטלפון שלך?"], needsPerson: false }] });
+    const r = await runV3Turn(say("יש לכם חולצות לבנות?"), d);
+    expect(r.reply ?? "").not.toContain("הטלפון");
+  });
+  it("helpers: the ask is the order words with a phone or email word", () => {
+    expect(isPairAskSentence(ASK)).toBe(true);
+    expect(isPairAskSentence("זה נדרש לשמירה על הפרטיות.")).toBe(false);
+    expect(isPairAskSentence("מה מספר ההזמנה?")).toBe(false);
+    expect(hasPairAsk(`שלום. ${ASK}`)).toBe(true);
+    const out = sparePairAsk([{ sentences: [ASK], needsPerson: false }, { sentences: [ASK, "משהו אחר."], needsPerson: false }, { sentences: [ASK], needsPerson: true }]);
+    expect(out.spared).toBe(3);
+    expect(out.broken).toEqual([{ sentences: ["משהו אחר."], needsPerson: false }, { sentences: [], needsPerson: true }]);
   });
 });
