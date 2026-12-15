@@ -3281,6 +3281,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // gates after verify; the rest are the card pick, its parts, and the state write beside the cards.
   stageMs.post_gates_ms = d.now() - t0 - (stageMs.verify ?? 0);
   const tCards = d.now();
+  // Named in the reply but past the channel's card limit (WhatsApp: MAX_WHATSAPP_CARDS): their own link goes in the text.
+  let uncardedNamed: ShownProduct[] = [];
   const cardChoice = await (async (): Promise<{ pt: any; refs: CardRef[]; inPlay: ShownProduct[] } | { why: string }> => {
     if (handoff || !reply || skipModel || router !== "main" || discovery.hold || discovery.noCards || (trace as any).damaged) return { why: "not_an_answer" };
     // A new picture in this turn whose match is not in (2026-12-15, P0 0b9623da: the striped shirt's "we're checking"
@@ -3349,6 +3351,17 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const modelIds = Array.isArray(out?.products) ? (out!.products as unknown[]).map((x) => resolveProductRef(turnTools.envelope, x && typeof x === "object" ? (x as any).id : x)) : out?.products;
     const sh = idShadow(modelIds, [...pool.values(), ...earlierShown, ...(anchor ? [anchor] : [])], pick.refs.map((r) => r.productId ?? "").filter(Boolean), reply);
     if (sh) (trace as any).cardIds = sh;
+    // The channel's card limit (2026-12-15, Omer: WhatsApp sends at most 2): the turn builds only that many, so the
+    // rest are not carded here either, and a product the text names beyond it gets its link in the text (never "the
+    // link is on the card" for a card that never went out).
+    const cap = Number((pt as any)?.carouselSize ?? (pt as any)?.channel?.config?.commerce?.carouselSize);
+    if (Number.isFinite(cap) && cap > 0 && pick.refs.length > cap) {
+      const over = pick.refs.slice(cap);
+      pick.refs = pick.refs.slice(0, cap);
+      uncardedNamed = over.map((r) => (r.productId ? pool.get(r.productId) : undefined))
+        .filter((p): p is ShownProduct => !!p?.title && !!p.url && namedInReply(String(reply ?? ""), [p]).length > 0);
+      (trace as any).cardsOverLimit = { cap, over: over.map((r) => r.productId ?? `slug:${r.handle}`) };
+    }
     return { pt, refs: pick.refs, inPlay };
   })().catch(() => ({ why: "error" }));
   stageMs.post_cards_ms = d.now() - tCards;
@@ -3397,6 +3410,10 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   if (structuredMessages.length && reply && !handoff) {
     const cut = withoutCardLinks(reply, structuredMessages);
     if (cut.dropped) { reply = cut.text; (trace as any).cardLinkCut = cut.dropped; }
+  }
+  if (uncardedNamed.length && reply && !handoff) {
+    const missing = uncardedNamed.filter((p) => !reply!.includes(String(p.url)));
+    if (missing.length) { reply = `${reply.trim()}\n${missing.map((p) => `${p.title}: ${p.url}`).join("\n")}`; (trace as any).uncardedLinks = missing.map((p) => p.ref); }
   }
   // The voice fixes (withoutYesOpening, pluralPastYou, ourVoicePlural), Hebrew only and never on a hand-over line.
   if (reply && !handoff && locale === "he") {

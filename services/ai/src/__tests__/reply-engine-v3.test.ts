@@ -1132,6 +1132,21 @@ describe("★ the replay of b5c26559 (2026-11-24): the re-ask of what she gave, 
     d.knowledge = vi.fn(async () => "### Source 1: קטלוג\nתמי 4: סמובי אלכסה. מידות 35×28 ס״מ.");
     return { d, turn };
   };
+  it("★ WhatsApp sends at most 2 cards (Omer 12-15): three named, two carded, the third's own link in the text", async () => {
+    const CATU = CAT.map((p) => ({ ...p, url: `https://smoovee-ltd.com/product/${p.ref}/` }));
+    const staged: any[] = [];
+    const turn = { provider: "woocommerce", storeUrl: "https://smoovee-ltd.com", carouselSize: 2, staged, sendShopifyProducts: vi.fn(async ({ products }: any) => { staged.push({ messageType: "woo_product", body: "x", metadata: { commerce: { products } } }); return { ok: true }; }) };
+    H.conv = { channel: "WHATSAPP" };
+    const said = "יש שלוש אפשרויות: סמובי אלכסה - משטח הזזה 35*28 ס\"מ, סמובי אדם - משטח הזזה 50*30 ס\"מ וסמובי אריאל - משטח הזזה 45*30 ס\"מ.";
+    const d = deps([respond({ reply: said, claims: [] })], { productTurn: vi.fn(async () => turn), storeHosts: vi.fn(async () => new Set(["smoovee-ltd.com"])), catalogue: vi.fn(() => CATU) });
+    d.adapter = vi.fn(async () => ({ ok: true, result: [] }));
+    d.knowledge = vi.fn(async () => "### Source 1: קטלוג\n" + CAT.map((p) => p.title).join("\n"));
+    const r = await runV3Turn(say("איזה משטחים יש לכם?"), d);
+    expect((turn.sendShopifyProducts.mock.calls[0] as any)[0].products).toHaveLength(2);
+    expect((r.trace as any).cardsOverLimit).toMatchObject({ cap: 2 });
+    expect(r.reply).toContain("https://smoovee-ltd.com/product/803/");
+    expect(r.reply).not.toContain("https://smoovee-ltd.com/product/801/");
+  });
   it("★ the search did not return it and the process holds no catalogue: one bounded read, and the card", async () => {
     const readCatalogue = vi.fn(async () => CAT);
     const { d, turn } = widget(readCatalogue);

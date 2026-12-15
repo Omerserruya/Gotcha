@@ -100,7 +100,7 @@ export async function prepareMessagingCardsTurn(opts: { tenantId: string; conver
     productMessagingEnabled: true,
     suggestComplementary: false,
     addToCartEnabled: false,
-    // WhatsApp sends each card as its own message, at most 3 (whatsapp-product-cards in shared).
+    // WhatsApp sends each card as its own message, at most MAX_WHATSAPP_CARDS (2, whatsapp-product-cards in shared).
     carouselSize: conv.channel === "WHATSAPP" ? MAX_WHATSAPP_CARDS : MAX_CAROUSEL_ITEMS,
     staged: [],
     shown: await shownProducts(opts.tenantId, opts.conversationId),
