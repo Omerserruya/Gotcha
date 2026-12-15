@@ -904,17 +904,32 @@ window.__gotchaShopifyChatApp = function (boot) {
     return cream >= ink ? "#FBF8F3" : "#2B2622";
   }
 
+  /*
+   * ★ THE AI'S NAME (Supervisor, 15.12): the AI employee's name when one is set, otherwise the
+   *   store's name; never the English default a channel is created with ("Store Assistant"),
+   *   which read as English in a Hebrew widget. The server sends that default as every AI
+   *   reply's author and as welcome.assistantName until the merchant names it.
+   */
+  var DEFAULT_AI_NAME = "Store Assistant";
+  function aiName(raw) {
+    var named = String(raw || "").trim();
+    if (named && named !== DEFAULT_AI_NAME) return named;
+    var set = String(welcome.assistantName || "").trim();
+    if (set && set !== DEFAULT_AI_NAME) return set;
+    return String((widget.brand && widget.brand.name) || "").trim();
+  }
+
   /** The brand's initial: the server's (widget.brand), else the assistant name's first letter or digit. */
   function brandInitial() {
     if (widget.brand && widget.brand.initial) return String(widget.brand.initial);
-    var name = String((widget.brand && widget.brand.name) || welcome.assistantName || "");
+    var name = String((widget.brand && widget.brand.name) || aiName("") || "");
     var letter = Array.from(name).filter(function (ch) { return /[\p{L}\p{N}]/u.test(ch); })[0] || "";
     return letter.toUpperCase();
   }
 
   /** The disc's wordmark: the brand up to 16 letters of whole words (frontend-v2 brandMark().logo). */
   function brandWordmark() {
-    var raw = String((widget.brand && widget.brand.name) || welcome.assistantName || "");
+    var raw = String((widget.brand && widget.brand.name) || aiName("") || "");
     var head = (raw.split(/\s[-|·:\u2013\u2014]\s|\s*[|·]\s*/)[0] || raw).trim().toUpperCase();
     var logo = "";
     head.split(/\s+/).some(function (word) {
@@ -1248,12 +1263,20 @@ window.__gotchaShopifyChatApp = function (boot) {
     // Badges on the top corners (the discount at the start, sold out at the end); "similar" owns the bottom-left.
     // On a photograph: its own ground, whatever the picture is.
     ".card-mw .card-tag{position:absolute;top:4px;inset-inline-end:4px;line-height:1.35;background:rgba(255,255,255,.94);color:#334155;box-shadow:0 1px 3px rgba(15,23,42,.16);}",
+    /*
+     * Frosted glass over the picture (Omer, 15.12): a translucent white chip that blurs and lifts
+     * what is behind it, a 1px light inner edge and a soft shadow so it reads on light and dark
+     * photos, the icon dark at 80%. Without backdrop-filter, a plainer 80% white.
+     */
     ".card-sim{position:absolute;left:6px;bottom:6px;width:30px;height:30px;border-radius:50%;border:0;padding:0;cursor:pointer;" +
-      "display:flex;align-items:center;justify-content:center;background:rgba(255,255,255,.78);color:#0f172a;" +
-      "box-shadow:0 1px 3px rgba(15,23,42,.18);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);}",
+      "display:flex;align-items:center;justify-content:center;background:rgba(255,255,255,.8);color:rgba(15,23,42,.8);" +
+      "box-shadow:inset 0 0 0 1px rgba(255,255,255,.6),0 1px 4px rgba(15,23,42,.14);}",
+    "@supports ((-webkit-backdrop-filter:blur(1px)) or (backdrop-filter:blur(1px))){" +
+      ".card-sim{background:rgba(255,255,255,.45);-webkit-backdrop-filter:blur(10px) saturate(160%);backdrop-filter:blur(10px) saturate(160%);}" +
+      ".card-sim:hover{background:rgba(255,255,255,.62);}}",
     ".card-sim svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;}",
     ".card-sim .spk{fill:currentColor;stroke:none;}",
-    ".card-sim:hover{background:rgba(255,255,255,.94);}",
+    ".card-sim:hover{background:rgba(255,255,255,.92);}",
     ".card-sim:disabled{cursor:default;opacity:.6;}",
     ".card-sim:focus-visible{outline:2px solid " + brand + ";outline-offset:2px;}",
     // On the picture's leading corner, the way the card reads; its words in
@@ -1674,7 +1697,7 @@ window.__gotchaShopifyChatApp = function (boot) {
   attr(panel, {
     role: "dialog",
     "aria-modal": "false",
-    "aria-label": welcome.assistantName || "Chat",
+    "aria-label": aiName("") || "Chat",
     dir: dir,
     lang: lang,
     hidden: "",
@@ -1712,14 +1735,14 @@ window.__gotchaShopifyChatApp = function (boot) {
   } else {
     // A merchant who has not uploaded a logo yet should get a monogram,
     // not a solid block of brand colour that reads as a broken image.
-    headerAvatar = el("div", "hd-av hd-mono", (welcome.assistantName || "?").trim().charAt(0).toUpperCase());
+    headerAvatar = el("div", "hd-av hd-mono", (aiName("") || "?").charAt(0).toUpperCase());
     attr(headerAvatar, { "aria-hidden": "true" });
   }
 
   var headerText = el("div", "hd-tx");
   // In the WhatsApp look with a working handoff, the header says what the
   // panel does ("Chat with us / write here and we continue on WhatsApp").
-  var headerName = el("div", "hd-nm", LOOK === "whatsapp" && WA_ON ? T.waTitle : welcome.assistantName || "");
+  var headerName = el("div", "hd-nm", LOOK === "whatsapp" && WA_ON ? T.waTitle : aiName(""));
   var headerStatus = el("div", "hd-st");
   var statusDot = el("span", "dot");
   var statusText = el("span", null, "");
@@ -2566,7 +2589,7 @@ window.__gotchaShopifyChatApp = function (boot) {
     }
     if (boot.availability !== "offline") disc.appendChild(el("span", "disc-on"));
     wrap.appendChild(disc);
-    if (welcome.assistantName) wrap.appendChild(directedEl("div", "disc-nm", welcome.assistantName));
+    if (aiName("")) wrap.appendChild(directedEl("div", "disc-nm", aiName("")));
 
     var inner = el("div", "gw-in");
     if (boot.availability === "offline" && widget.offline && widget.offline.message) {
@@ -2852,7 +2875,9 @@ window.__gotchaShopifyChatApp = function (boot) {
     if (m.direction === "OUTBOUND" && m.author && !sameAuthorAsPrevious) {
       // An agent called "דנה" and one called "Dana" belong on opposite
       // sides of their own label.
-      row.appendChild(directedEl("div", "who", m.author));
+      // A person's own name as sent; the AI's through aiName (never "Store Assistant").
+      var who = m.authorKind === "agent" ? String(m.author) : aiName(m.author);
+      if (who) row.appendChild(directedEl("div", "who", who));
     }
     if (m.commerce && m.commerce.products && m.commerce.products.length) {
       row.appendChild(

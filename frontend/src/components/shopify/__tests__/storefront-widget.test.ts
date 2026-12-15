@@ -93,6 +93,8 @@ async function boot(
     sounds?: boolean;
     /** Settings-editor preview: renders everything, takes nothing (not even focus). */
     preview?: boolean;
+    /** welcome.assistantName; "Maya" unless a test needs the server's default. */
+    assistantName?: string;
     /** The bootstraps' widget.brand { name, initial } (Backend ef8ce568). */
     brand?: { name: string; initial: string } | null;
     /** A host that can start a fresh conversation (the code snippet). */
@@ -176,7 +178,8 @@ async function boot(
       welcome: {
         headline: "Hi there",
         subline: "Ask us anything.",
-        assistantName: "Store Assistant",
+        // An AI employee's name. The English default ("Store Assistant") is never drawn: see "the AI's name".
+        assistantName: options.assistantName ?? "Maya",
         suggestedQuestions: ["Which product is right for me?"],
       },
       offline: { active: false, message: "Away", behavior: "ai", formFields: [], consentRequired: false, consentText: "" },
@@ -294,7 +297,7 @@ describe("welcome polish", () => {
     const h = await boot({ messages: [] });
     expect(h.shadow.querySelector(".wel-h")).toBeNull();
     expect(h.shadow.textContent).not.toContain("Hi there");
-    expect(h.shadow.querySelector(".disc-nm")!.textContent).toBe("Store Assistant");
+    expect(h.shadow.querySelector(".disc-nm")!.textContent).toBe("Maya");
   });
 
   it("gives the subtitle a measure so it breaks where a person would", async () => {
@@ -591,7 +594,28 @@ describe("welcome state", () => {
     const { shadow } = await boot();
     const avatar = shadow.querySelector(".hd-av")!;
     expect(avatar.tagName).toBe("DIV");
-    expect(avatar.textContent).toBe("S");
+    expect(avatar.textContent).toBe("M");
+  });
+
+  it("★ the AI's name: the employee's name, else the store's; never the English default (Supervisor, 15.12)", async () => {
+    const now = new Date().toISOString();
+    const reply = { id: "a", direction: "OUTBOUND", body: "one", messageType: "text", author: "Store Assistant", authorKind: "ai", createdAt: now, commerce: null };
+    // Nothing named: the store's name, in the header, the panel's label and above the reply.
+    const a = await boot({ messages: [reply], assistantName: "Store Assistant", brand: { name: "Pandora", initial: "P" } });
+    expect(a.shadow.querySelector(".hd-nm")!.textContent).toBe("Pandora");
+    expect(a.shadow.querySelector(".panel")!.getAttribute("aria-label")).toBe("Pandora");
+    expect(Array.from(a.shadow.querySelectorAll(".who")).map((n) => n.textContent)).toEqual(["Pandora"]);
+    expect(a.shadow.textContent).not.toContain("Store Assistant");
+    // A name the server sends on the reply itself wins.
+    document.body.innerHTML = "";
+    const b = await boot({ messages: [{ ...reply, author: "מיה" }], assistantName: "Store Assistant", brand: { name: "Pandora", initial: "P" } });
+    expect(Array.from(b.shadow.querySelectorAll(".who")).map((n) => n.textContent)).toEqual(["מיה"]);
+    // No name and no store name: no label at all, never the default.
+    document.body.innerHTML = "";
+    const c = await boot({ messages: [reply], assistantName: "Store Assistant" });
+    expect(c.shadow.querySelectorAll(".who")).toHaveLength(0);
+    expect(c.shadow.querySelector(".panel")!.getAttribute("aria-label")).toBe("Chat");
+    expect(c.shadow.textContent).not.toContain("Store Assistant");
   });
 
   it("labels only the first message of a run", async () => {
@@ -606,21 +630,22 @@ describe("welcome state", () => {
       ],
     });
     const names = Array.from(shadow.querySelectorAll(".who")).map((n) => n.textContent);
-    expect(names).toEqual(["Store Assistant", "dana"]);
+    // The server's default author on an AI reply reads as the AI employee's name.
+    expect(names).toEqual(["Maya", "dana"]);
   });
 
   it("renders the assistant's name and the suggested questions", async () => {
     const { shadow } = await boot();
     const text = shadow.textContent ?? "";
     expect(text).toContain("Which product is right for me?");
-    expect(text).toContain("Store Assistant");
+    expect(text).toContain("Maya");
   });
 
   it("marks the panel as a dialog with the assistant's name", async () => {
     const { shadow } = await boot();
     const panel = shadow.querySelector(".panel")!;
     expect(panel.getAttribute("role")).toBe("dialog");
-    expect(panel.getAttribute("aria-label")).toBe("Store Assistant");
+    expect(panel.getAttribute("aria-label")).toBe("Maya");
     expect(panel.getAttribute("dir")).toBe("ltr");
   });
 
@@ -2397,7 +2422,7 @@ describe("★★ the visitor's language (live widget L7, W10)", () => {
     (h.shadow.querySelector('[data-act="new"]') as HTMLButtonElement).click();
     expect(h.shadow.querySelector(".qs .q .q-t")!.textContent).toBe("איזה מוצר מתאים לי?");
     // The assistant's name is never translated.
-    expect(h.shadow.querySelector(".disc-nm")!.textContent).toBe("Store Assistant");
+    expect(h.shadow.querySelector(".disc-nm")!.textContent).toBe("Maya");
   });
 
   it("a second Hebrew answer asks nothing again", async () => {

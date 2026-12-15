@@ -612,7 +612,7 @@ describe("★★ the new class names are this work's alone", () => {
     ["card-mw", [".card-mw{", ".card-mw .card-tag{"]],
     ["qr", [".qr{"]],
     ["qr-b", [".qr-b{"]],
-    ["card-sim", [".card-sim{", ".card-sim svg{", ".card-sim .spk{", ".card-sim:hover{", ".card-sim:disabled{", ".card-sim:focus-visible{"]],
+    ["card-sim", [".card-sim{", ".card-sim{", ".card-sim:hover{", ".card-sim svg{", ".card-sim .spk{", ".card-sim:hover{", ".card-sim:disabled{", ".card-sim:focus-visible{"]],
     ["sim-err", [".sim-err{"]],
   ])("★ .%s: only its own rules", async (cls, own) => {
     const h = await boot({ messages: [productMessage([priced("120.00", "150.00")])] });
@@ -701,12 +701,15 @@ describe("★★ 6. \"פריטים דומים\" reads on a pale brand (dev, 03.1
   // Since 15.12 "similar" is an icon on the picture; the line holds for every text still drawn in the main colour.
   const simColour = (h: { shadow: ShadowRoot }) => (rulesFor(h, ".sug-more:hover")[0] ?? "").match(/color:([^;]+);/)![1];
 
-  it("★★ the similar-items button is ink on its white disc, whatever the main colour", async () => {
+  it("★★ the similar-items button is frosted glass with a dark icon, whatever the main colour (Omer, 15.12)", async () => {
     for (const c of ["#D9CFC1", "#111827"]) {
       document.body.innerHTML = "";
       const h = await boot({ primary: c, messages: [productMessage([priced("120.00", null)])] });
       const r = rulesFor(h, ".card-sim").join(" ");
-      expect(r).toContain("background:rgba(255,255,255,.78);color:#0f172a;");
+      // Without backdrop-filter: 80% white. With it: 45% white, blurred and lifted behind.
+      expect(r).toContain("background:rgba(255,255,255,.8);color:rgba(15,23,42,.8);");
+      expect(r).toContain("box-shadow:inset 0 0 0 1px rgba(255,255,255,.6),");
+      expect(r).toContain("background:rgba(255,255,255,.45);-webkit-backdrop-filter:blur(10px) saturate(160%);backdrop-filter:blur(10px) saturate(160%);");
       expect(r).not.toContain(c);
     }
   });
