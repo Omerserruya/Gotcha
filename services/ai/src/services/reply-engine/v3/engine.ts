@@ -59,7 +59,7 @@ import { buildV3Prefix, buildV3MicroPrefix, prefixHash, renderTurnContext, rende
 import { turnImages, isImageRow, MAX_TURN_IMAGES, type TurnMediaRow, type TurnImages } from "./images";
 import type { MatchedProduct } from "./visual-note";
 import { lateMatchOn } from "./late-match-flag";
-import { pictureToMatch, matchTurnPicture, waitForMatch, visualNote, visualMatchOn, matchClock, visualMatchWaitMs, visualVideoWaitMs, PHOTO_FOLLOW_UP_ROWS, LATE_PICTURE_NOTE, NOT_FOUND_PICTURE_NOTE, LOOK_CARDS_MAX, type VisualDeps } from "./visual-note";
+import { pictureToMatch, matchTurnPicture, waitForMatch, visualNote, visualMatchOn, matchClock, visualMatchWaitMs, visualVideoWaitMs, PHOTO_FOLLOW_UP_ROWS, LATE_PICTURE_NOTE, NOT_FOUND_PICTURE_NOTE, CHECKING_PICTURE_NOTE, CHECKED_NOTHING_NOTE, LOOK_CARDS_MAX, type VisualDeps } from "./visual-note";
 import { continueOnWhatsapp, continueAvailability, readWhatsappContinue, websiteChatConfig, type ContinueResult } from "../../whatsapp-continue.service";
 import { orderVerifyGate, type OrderGate, type OrderGateDeps } from "./order-verify-gate";
 import { IDENTITY_PROVING_CHANNELS, noIdentityReason } from "../../connectors/customer-access-guard";
@@ -1800,14 +1800,26 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // A late-match follow-up sends only a match that is now there and not yet named (before any write).
   if (input.lateFollowUp) {
     if (skipModel || !matchP) throw new LateMatchNothing("no_picture_turn");
-    if (!matched || matched.confidence === "none" || !matched.products.length) throw new LateMatchNothing(matched ? "none" : "still_running");
+    // A none, or no result at all: the follow-up closes the check the first reply promised (CHECKED_NOTHING_NOTE).
     const said = input.lateFollowUp.sentBodies.join("\n");
-    if (matched.products.some((p) => p.title && said.includes(String(p.title)))) throw new LateMatchNothing("already_named");
+    if (matched?.products.length && matched.confidence !== "none" && matched.products.some((p) => p.title && said.includes(String(p.title)))) throw new LateMatchNothing("already_named");
   }
+  const lateNothing = !!input.lateFollowUp && (!matched || matched.confidence === "none" || !matched.products.length);
   // A video: the model's own budget starts once its match is known (the wait can take most of it).
   if (matchP && !skipModel && matchPic?.kind === "video") deadline = Math.max(deadline, d.now() + budget.ms);
   // A late match: a fixed note so the reply neither claims nor denies the item (visual-note LATE_PICTURE_NOTE).
-  const pictureNote = matchP && !skipModel && !matched ? LATE_PICTURE_NOTE : visualNote(matched);
+  // Still running at the wait's end, and a follow-up will come (the switch on, a live turn, the picture's row known):
+  // the reply says it is checking now (CHECKING_PICTURE_NOTE), never asks for the name. Switch off: the late note as before.
+  const latePicId = matchP && !skipModel && !matched && !input.replay && !input.lateFollowUp && lateMatchOn(input.tenantId) && matchPic
+    ? pictureRowId([...(history as any[]), ...ownTurnRows], matchPic.cacheKey) : null;
+  const pictureNote = input.lateFollowUp ? (lateNothing ? CHECKED_NOTHING_NOTE : visualNote(matched))
+    : latePicId ? CHECKING_PICTURE_NOTE
+    : matchP && !skipModel && !matched ? LATE_PICTURE_NOTE : visualNote(matched);
+  // The checking reply's own "we're checking it now" (no team, no person): the follow-up keeps it, so neither the team
+  // check nor the last gate takes it as a push-back.
+  const keepsCheck = (x: string) => pictureNote === CHECKING_PICTURE_NOTE && !/צוות|נציג|team|person|representative|agent/i.test(x)
+    && (selfPromise(x) || /(?<![\u0590-\u05FF])(?:בודקים|בודקות|בודקת|בודק|מבררים|מחפשים)(?![\u0590-\u05FF])|\b(?:we'?re|we are|i'?m|i am)\s+checking\b/iu.test(x));
+  const withoutOwnCheck = (t: string) => (String(t ?? "").match(/[^.!?？\n]+[.!?？]*/g) ?? []).filter((x) => !keepsCheck(x)).join(" ");
   // The product in her picture, read by its id (2026-12-14, test org ec0e14cc: "יש לכם את זה?" with a high match on a
   // blazer in stock, nothing read it, and the reply handed over for "no stock data"). The note says its price and stock
   // come from the store's live data: this is that data, a source like any product block. Any connected store that reads
@@ -1833,7 +1845,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       matchRead = String(p.id);
     } else matchRead = "unread";
   }
-  const context = [context0, matchedBlock, igNote, pictureNote, input.lateFollowUp ? LATE_FOLLOW_UP_NOTE : null].filter(Boolean).join("\n\n");
+  const context = [context0, matchedBlock, igNote, pictureNote, input.lateFollowUp && !lateNothing ? LATE_FOLLOW_UP_NOTE : null].filter(Boolean).join("\n\n");
   // Never silent: which photo did not reach the model and why (ids and reasons only).
   for (const f of gotImages.failed) console.warn(`[reply-engine:v3] image not attached tenant=${input.tenantId} message=${f.id} reason=${f.reason}${f.detail ? ` detail=${f.detail}` : ""}`);
   const attachedIds = new Set(gotImages.attached);
@@ -2318,7 +2330,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         if (named.length > 0 && named.length < lookAlikes.length) st.push(`style: the customer's picture is one of several look-alike products (${lookAlikes.map((x) => x.title).join(" | ")}), and the reply names only ${named.map((x) => x.title).join(" | ")} as if it were the item: name every option and let the customer say which one it is`);
       }
       if (!o.handoff && offersSearch(o.reply)) st.push("the reply asks whether to search or check: do not ask, search now with the product search tool and answer with what it finds");
-      if (!o.handoff && selfPromise(o.reply)) st.push("the reply promises to search, check or come back later; there is no later: search now with the tools, answer from the context, or set handoff");
+      // The checking reply's own promise is kept by the late-match follow-up (pictureNote CHECKING_PICTURE_NOTE).
+      if (!o.handoff && pictureNote !== CHECKING_PICTURE_NOTE && selfPromise(o.reply)) st.push("the reply promises to search, check or come back later; there is no later: search now with the tools, answer from the context, or set handoff");
       if (!o.handoff && DEAD_CHOICE.test(o.reply) && !namesAnOption(o.reply)) st.push("the reply asks which option fits but names none: name the closest options from the context (their names), or ask what the customer needs");
       // A first reply from a business that greets first (the voice's Opening line), opening without a greeting.
       if (opensUnlikeVoice(o.reply, greetShare, { isFirstReply: firstReply, handedOff: !!o.handoff })) st.push(`this business opens a conversation with a greeting (${greetShare}% of first replies: "היי", "בוקר טוב", often with the name): start with one, then the answer`);
@@ -2329,7 +2342,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       // v2's no-team-pass detectors (2026-11-23, prod replay: 20 pass lines): "בירור מול הצוות", "הועבר לצוות",
       // "כדי שנציג יחזור", a push to customer service or the contact page. Never said: answer, or set handoff.
       // Beside a hand-over these sentences are stripped (the line goes alone with the answer); on an answer, re-asked.
-      if (!o.handoff && (claimsTeam(o.reply) || PUSH_BACK.test(o.reply))) st.push("the reply says the team or a person will check, has it, or will get back: never say that; answer from the context, or set handoff and say nothing about it");
+      if (!o.handoff && (claimsTeam(withoutOwnCheck(o.reply)) || PUSH_BACK.test(withoutOwnCheck(o.reply)))) st.push("the reply says the team or a person will check, has it, or will get back: never say that; answer from the context, or set handoff and say nothing about it");
       // Omer: search before "don't know", and missing means a real hand-over. A "not known" with no hand-over: re-ask.
       // A partial answer stands (Supervisor's item 4): what is left once every not-known or pass clause is set aside
       // ("המידות לא מצוינות; הוא מתואר כקומפקטי") is still an answer.
@@ -3111,7 +3124,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const body = reply.split(line).join(" ").trim();
     const pieces = (body.match(/(?:https?:\/\/\S+|[^.!?\n]|(?<=\d)\.(?=\d))+[.!?]*/g) ?? []).map((x) => x.trim()).filter(Boolean);
     const actionDone = (out?.claims ?? []).some((c) => c.kind === "action" && !checkClaim(c, sources));
-    const bad = (x: string) => claimsTeam(x) || PUSH_BACK.test(x) || (!actionDone && !handoff && DONE_ACTION.test(x));
+    const bad = (x: string) => !keepsCheck(x) && (claimsTeam(x) || PUSH_BACK.test(x) || (!actionDone && !handoff && DONE_ACTION.test(x)));
     if (pieces.some(bad)) {
       const kept = pieces.filter((x) => !bad(x)).join(" ").trim();
       (trace as any).lastGateCut = pieces.filter(bad).length;
@@ -3408,10 +3421,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     metadata: { turnId: input.turnId ?? null, inboundIds: input.inboundIds ?? [], ms: d.now() - t0, reply, escalation: result.escalation ? { ...result.escalation, reason: maskPersonal(result.escalation.reason, personNames) } : null, trace: maskTracePhones(trace, personNames) },
   });
   // The match was late and is still running, the reply went and handed nothing over: one follow-up may send it.
-  const lateKey = matchPic?.cacheKey ?? "";
-  const latePic = matchP && !matched && !skipModel && !input.replay && !input.lateFollowUp && reply && !handoff && lateMatchOn(input.tenantId)
-    ? pictureRowId([...(history as any[]), ...ownTurnRows], lateKey) : null;
-  const lateMatch = latePic ? { pictureMessageId: latePic, cacheKey: lateKey } : null;
+  const lateMatch = latePicId && reply && !handoff ? { pictureMessageId: latePicId, cacheKey: matchPic!.cacheKey } : null;
   if (lateMatch) (trace as any).lateMatchAsked = lateMatch.pictureMessageId;
   return { reply, claims: out?.claims ?? [], handoff: handoff ? { reason: handoff } : null, actions, card, sideEffect, trace, result, structuredMessages, ...(quickReplies.length ? { quickReplies } : {}), ...(teamAsk && !handoff ? { teamAsk } : {}), ...(lateMatch ? { lateMatch } : {}), auditId: row?.id ?? null };
 }

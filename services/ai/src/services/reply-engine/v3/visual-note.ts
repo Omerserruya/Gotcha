@@ -161,6 +161,23 @@ export const LATE_PICTURE_NOTE = [
   "Never write a link for it: no product of the store was found for this picture yet, and a link is only ever copied from a product's own data.",
 ].join("\n");
 
+/**
+ * The match is still running and a follow-up will come (ENGINE_V3_LATE_MATCH on; Supervisor 2026-12-15: asking for the
+ * name and then answering it ourselves 26 s later "reads like we made them work for nothing").
+ */
+export const CHECKING_PICTURE_NOTE = [
+  "## The customer's picture (the store's photo check is still running)",
+  "Say in a few words what you see in the picture, and say that you are checking it now, in the present and in the plural (\"we're checking it now\"): a follow-up message will come in a moment with what was found. Do not promise to come back, write again or send anything; the follow-up does that.",
+  "Do not ask for the item's name or a link, do not name any store product, never write a link, and do not say whether it is or is not sold here.",
+].join("\n");
+
+/** The follow-up when the check found nothing sure (a none, or no result at all): the promise of a check is closed. */
+export const CHECKED_NOTHING_NOTE = [
+  "## The store's photo check has finished without a sure match",
+  "You told the customer you were checking the item in her picture. Write ONE short follow-up: you could not identify it for sure from the picture, and ask for the item's name or a link to it.",
+  "Do not say whether it is or is not sold here, name no store product, write no link, do not greet again, and never set handoff.",
+].join("\n");
+
 export function visualNote(o: VisualOutcome | null): string | null {
   const video = videoNote(o?.video);
   const products = productNote(o);
