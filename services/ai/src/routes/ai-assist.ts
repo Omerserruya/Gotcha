@@ -79,7 +79,7 @@ router.post("/discover-business", authenticate, resolveTenant, requireRole("ADMI
       tenantId: req.tenantId!,
       domain,
       locale,
-      pages: pages.filter((p) => p && typeof p.text === "string").slice(0, 8),
+      pages: pages.filter((p) => p && typeof p.text === "string").slice(0, 20),
       signals: signals || {},
       businessType,
     });
@@ -98,7 +98,8 @@ router.post("/discover-business", authenticate, resolveTenant, requireRole("ADMI
 // profile and contact, brand) from the pages the scan read. Called by the auth
 // scan job with the internal key; returns { ok: false } when the model gave
 // nothing usable, never invented content. See onboarding-extract.service.
-const EXTRACT_KINDS = new Set<ExtractKind>(["policies", "faq", "profile", "brand"]);
+// "guides" (2026-12-15): the size, care and buying guides the scan used to store whole, now read for their facts.
+const EXTRACT_KINDS = new Set<ExtractKind>(["policies", "faq", "profile", "brand", "guides"]);
 router.post("/onboarding-extract", authenticate, resolveTenant, requireRole("ADMIN"), async (req: Request, res: Response) => {
   try {
     const { kind, locale, pages } = req.body as { kind?: ExtractKind; locale?: string; pages?: Array<{ url: string; title?: string; text: string }> };

@@ -27,6 +27,8 @@ export type AiCall = (tenantId: string, method: "GET" | "POST" | "PUT" | "DELETE
 
 /** The AI service, as the tenant's internal ADMIN (internal secret as Bearer + x-tenant-id). Never throws. */
 export const aiInternal: AiCall = async (tenantId, method, path, body) => {
+  // An extraction reads a whole site's pages of one kind in batches on the scan's stronger model (2026-12-15).
+  const timeoutMs = path === "/api/ai-assist/onboarding-extract" ? EXTRACT_TIMEOUT_MS : 120_000;
   try {
     const res = await fetch(`${AI_SERVICE_URL}${path}`, {
       method,
@@ -41,13 +43,15 @@ export const aiInternal: AiCall = async (tenantId, method, path, body) => {
         "x-tenant-id": tenantId,
       },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-      signal: AbortSignal.timeout(120_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     return { ok: res.ok, status: res.status, body: await res.json().catch(() => ({})) };
   } catch (err: any) {
     return { ok: false, status: 0, body: { error: err?.message ?? "ai_unreachable" } };
   }
 };
+/** One kind's extraction: up to 12 batched calls, 3 at a time, on the scan's tier. */
+export const EXTRACT_TIMEOUT_MS = 600_000;
 
 /** A multipart body passed through to the AI service as it came (a file upload). Never throws. */
 export type AiFileCall = (tenantId: string, path: string, body: Buffer, contentType: string) => Promise<{ ok: boolean; status: number; body: any }>;
@@ -78,21 +82,28 @@ function pick(pages: ReadPage[], test: (p: ReadPage) => boolean, cap: number): A
   return pages.filter(test).slice(0, cap).map((p) => ({ url: p.url, title: p.title, text: p.text }));
 }
 
+/**
+ * Pages per kind (2026-12-15, Supervisor: every relevant page, not a sample). The caps were 8 policy, 4 FAQ and 4
+ * profile pages for a cheap model; the AI service now batches a kind that is more than one call. Products never go
+ * to the model: they come from the platform feed.
+ */
+export const KIND_PAGE_CAPS = { policies: 40, faq: 30, profile: 10, brand: 6 } as const;
+
 export function pagesFor(kind: "policies" | "faq" | "profile" | "brand", pages: ReadPage[]) {
   switch (kind) {
     case "policies":
-      return pick(pages, (p) => ["policy", "returns", "shipping"].includes(p.kind) || (p.kind !== "product" && POLICY_TEXT.test(p.title ?? "")), 8);
+      return pick(pages, (p) => ["policy", "returns", "shipping"].includes(p.kind) || (p.kind !== "product" && POLICY_TEXT.test(p.title ?? "")), KIND_PAGE_CAPS.policies);
     case "faq":
-      return pick(pages, (p) => p.kind === "faq" || p.kind === "help", 4);
+      return pick(pages, (p) => p.kind === "faq" || p.kind === "help", KIND_PAGE_CAPS.faq);
     case "profile": {
       const home = pages.slice(0, 1);
       return [...home, ...pages.filter((p) => p.kind === "about" || p.kind === "contact")]
-        .slice(0, 4).map((p) => ({ url: p.url, title: p.title, text: p.text }));
+        .slice(0, KIND_PAGE_CAPS.profile).map((p) => ({ url: p.url, title: p.title, text: p.text }));
     }
     case "brand": {
       const home = pages.slice(0, 1);
-      return [...home, ...pages.filter((p) => p.kind === "about"), ...pages.filter((p) => p.kind === "page" || p.kind === "other").slice(1, 3)]
-        .slice(0, 4).map((p) => ({ url: p.url, title: p.title, text: p.text }));
+      return [...home, ...pages.filter((p) => p.kind === "about"), ...pages.filter((p) => p.kind === "page" || p.kind === "other").slice(1, 5)]
+        .slice(0, KIND_PAGE_CAPS.brand).map((p) => ({ url: p.url, title: p.title, text: p.text }));
     }
   }
 }
@@ -176,9 +187,13 @@ export const tr = (lang: string) => T[lang === "he" ? "he" : "en"]!;
 
 export interface KnowledgeDoc { key: string; title: string; content: string; sourceUrl: string | null }
 
-/** Pages no extraction reads (a size guide, a care or buying guide): each its own document, the page's words whole. */
-export const PAGE_DOCS_MAX = 6;
-const PAGE_DOC_CHARS = 8000;
+/**
+ * Pages no other extraction reads (a size guide, a care or buying guide): each its own document. Since 2026-12-15
+ * the "guides" extraction reads them for their facts, and the page's own words stay below the facts.
+ */
+export const PAGE_DOCS_MAX = 60;
+/** A page document's own words (2026-12-15: 8k to 20k, a long guide read whole). */
+const PAGE_DOC_CHARS = 20_000;
 const PAGE_DOC_MIN_CHARS = 80;
 
 /**
@@ -196,14 +211,27 @@ export function unreadPages(pages: ReadPage[]): ReadPage[] {
     .slice(0, PAGE_DOCS_MAX);
 }
 
-export function pageDoc(p: ReadPage): KnowledgeDoc {
+/** The page's own content, never the menu and footer every page repeats; the whole text when that reads too little. */
+function pageText(p: ReadPage): string {
+  const main = p.html ? mainContentText(p.html) : "";
+  return String(main.length >= PAGE_DOC_MIN_CHARS ? main : p.text ?? "").replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+/**
+ * One page's document. With the guides extraction's facts (2026-12-15): the facts first, then the page's own words
+ * after a section break, so a size table loses nothing even when a fact was missed. Same key either way, so a
+ * rescan replaces the page's document in place.
+ */
+export function pageDoc(p: ReadPage, facts: string[] = []): KnowledgeDoc {
   let path = p.url;
   try { path = decodeURIComponent(new URL(p.url).pathname).replace(/\/$/, "") || "/"; } catch { /* the url as is */ }
   const title = (p.title ?? "").trim() || path;
-  // The page's own content, never the menu and footer every page repeats; the whole text when that reads too little.
-  const main = p.html ? mainContentText(p.html) : "";
-  const text = String(main.length >= PAGE_DOC_MIN_CHARS ? main : p.text ?? "").replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim().slice(0, PAGE_DOC_CHARS);
-  return { key: `page:${path}`, title: title.slice(0, 200), content: `${title}\n${p.url}\n\n${text}`, sourceUrl: p.url };
+  const text = pageText(p).slice(0, PAGE_DOC_CHARS);
+  const head = `${title}\n${p.url}`;
+  const content = facts.length
+    ? `${head}\n\n${facts.map((f) => `- ${f}`).join("\n")}\n${SECTION_BREAK}\n${text}`
+    : `${head}\n\n${text}`;
+  return { key: `page:${path}`, title: title.slice(0, 200), content, sourceUrl: p.url };
 }
 
 export function policyDoc(p: any, lang: string): KnowledgeDoc {
@@ -392,22 +420,41 @@ export function learnStages(deps: LearnDeps = {}) {
         await emit("write_knowledge", "warn", "knowledge.write_failed", { key: doc.key, ...(status ? { status } : {}) });
       }
     };
-    const extract = async (kind: "policies" | "faq" | "profile" | "brand") => {
-      const input = pagesFor(kind, pages);
+    // Every kind's call starts now and runs on the AI service side by side (2026-12-15: the scan's tier is slower
+    // and a kind may be several calls); each kind is still announced, handled and written in turn, as before.
+    type Kind = "policies" | "faq" | "profile" | "brand" | "guides";
+    const unread = unreadPages(pages);
+    const inputs: Record<Kind, Array<{ url: string; title: string | null; text: string }>> = {
+      policies: pagesFor("policies", pages), faq: pagesFor("faq", pages), profile: pagesFor("profile", pages), brand: pagesFor("brand", pages),
+      // The guides read the page's own content, not the menu and footer every page repeats.
+      guides: unread.map((p) => ({ url: p.url, title: p.title, text: pageText(p) })),
+    };
+    const calls = new Map<Kind, ReturnType<AiCall>>();
+    for (const kind of Object.keys(inputs) as Kind[]) {
+      if (inputs[kind].length) calls.set(kind, ai(tenantId, "POST", "/api/ai-assist/onboarding-extract", { kind, locale: lang, pages: inputs[kind] }));
+    }
+    // The guides report under their own keys: the setup screen names an extract.* kind it does not know as
+    // "policies", and has no words for guides yet (new copy is Omer's). It shows no key it does not know.
+    const key = (kind: Kind, what: string) => (kind === "guides" ? `guides.${what}` : `extract.${what}`);
+    const extract = async (kind: Kind) => {
+      const input = inputs[kind];
       if (!input.length) {
-        await emit("extract", "progress", "extract.none", { kind });
+        await emit("extract", "progress", key(kind, "none"), { kind });
         return null;
       }
-      await emit("extract", "progress", "extract.reading", { kind, pages: input.length });
-      const r = await ai(tenantId, "POST", "/api/ai-assist/onboarding-extract", { kind, locale: lang, pages: input });
+      await emit("extract", "progress", key(kind, "reading"), { kind, pages: input.length });
+      const r = await calls.get(kind)!;
       if (!r.ok) {
-        await emit("extract", "warn", "extract.failed", { kind, status: r.status });
+        await emit("extract", "warn", key(kind, "failed"), { kind, status: r.status });
         return null;
       }
       if (!r.body?.data?.ok) {
-        await emit("extract", "warn", "extract.empty", { kind });
+        await emit("extract", "warn", key(kind, "empty"), { kind });
         return null;
       }
+      const batches = r.body.data.result?.batches;
+      // Some of the kind's calls failed: the rest is kept, and said.
+      if (batches?.failed > 0) await emit("extract", "warn", key(kind, "partial"), { kind, failed: batches.failed, of: batches.total });
       return r.body.data.result;
     };
 
@@ -479,8 +526,14 @@ export function learnStages(deps: LearnDeps = {}) {
       }));
     }
 
-    // ── pages no extraction read: their own words (2026-12-14, the size guide) ──
-    for (const p of unreadPages(pages)) await write(pageDoc(p));
+    // ── pages no other extraction read (2026-12-14, the size guide): their facts, then their own words ──
+    const guides = unread.length ? await extract("guides") : null;
+    const factsOf = new Map<string, string[]>((guides?.guides ?? []).map((g: { sourceUrl: string; facts: string[] }) => [g.sourceUrl, g.facts]));
+    if (factsOf.size) {
+      learned++;
+      await emit("extract", "found", "guides.found", { count: factsOf.size });
+    }
+    for (const p of unread) await write(pageDoc(p, factsOf.get(p.url) ?? []));
 
     // ── technology + the row's lifecycle, so legacy readers see a finished scan ──
     await mergeDiscovery(tenantId, (d) => ({

@@ -130,6 +130,9 @@ const config = {
   // every response to FRONTEND_URL with credentials on, and would end the
   // OPTIONS request before the router's origin check ever ran.
   publicCorsPaths: ["/api/shopify-chat"],
+  // The onboarding scan sends every relevant page of a site in one extraction request (2026-12-15: up to about
+  // 200 pages, not 10). The default 100kb would refuse that with a 413.
+  jsonLimit: "4mb",
 };
 const app = createServiceApp(config);
 
