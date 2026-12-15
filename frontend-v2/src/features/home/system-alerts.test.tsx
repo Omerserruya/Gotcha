@@ -4,6 +4,8 @@ import { createTranslator } from 'next-intl';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import common from '@/i18n/messages/en/common.json';
+import heCommon from '@/i18n/messages/he/common.json';
+import heSettings from '@/i18n/messages/he/notifications-settings.json';
 
 /**
  * ★★ Home names every connection paused at its plan limit (Omer, 30.11;
@@ -229,5 +231,30 @@ describe('★★ the cards', () => {
   it('★ someone who cannot fix it, or nothing to say: nothing drawn', async () => {
     expect(await SystemAlerts({ alerts: [alert('airtable', 'quota')], canFix: false })).toBeNull();
     expect(await SystemAlerts({ alerts: [] })).toBeNull();
+  });
+});
+
+describe('the Hebrew reads as approved (Omer, 2026-12-15)', () => {
+  const H = '\u2011';
+  it('the Home cards', () => {
+    expect(heCommon.integrationAlert).toEqual({
+      quota: { title: `החיבור ל${H}{name} מושהה` },
+      auth: {
+        title: `החיבור ל${H}{name} נותק`,
+        text: `פרטי הגישה ל${H}{name} כבר לא תקפים, ולכן הפעולות שלו מושהות. חברו אותו מחדש כדי להמשיך.`,
+      },
+      failing: {
+        title: `החיבור ל${H}{name} נכשל שוב ושוב`,
+        text: `{count, plural, one {פעולה אחת נכשלה} other {# פעולות נכשלו}} ב${H}{hours} השעות האחרונות.`,
+      },
+      fix: 'לתיקון',
+      more: '{count, plural, one {עוד מערכת אחת צריכה טיפול} other {עוד # מערכות צריכות טיפול}}',
+    });
+  });
+
+  it('the settings row', () => {
+    expect(heSettings.event.integration.alert).toBe(
+      'מערכת עסקית צריכה טיפול: החיבור נותק, התוכנית נוצלה או שהפעולות נכשלות שוב ושוב',
+    );
   });
 });

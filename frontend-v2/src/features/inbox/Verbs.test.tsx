@@ -419,10 +419,10 @@ describe('★★ a colleague’s action is not a message from the customer', () 
     );
   });
 
-  it('the Hebrew placeholder is the one Supervisor gave, until Omer approves', () => {
+  it('the team question reads as approved (Omer, 2026-12-15)', () => {
     const sys = he.stream.system as unknown as Record<string, string>;
     expect(sys.team_question).toBe('שאלה פתוחה לצוות: {teamQuestion}');
-    expect(typeof sys.team_question_bare).toBe('string');
+    expect(sys.team_question_bare).toBe('שאלה פתוחה לצוות');
   });
 
   it('the Hebrew reads as approved (Omer, 2026-12-09)', () => {
