@@ -4741,3 +4741,87 @@ describe("★ P0 2026-12-15 (dev, Omer's video story reply): a composed link and
     expect((r.trace as any).visualMatch).toMatchObject({ confidence: "medium", products: ["2849", "2889"] });
   });
 });
+
+describe("★ C 2026-12-15 (Support's audit): a style or gate failure is never the hand-over by itself", () => {
+  afterEach(() => { delete process.env.ENGINE_V3_CALL_TIMEOUT_MS; delete process.env.ENGINE_V3_RETRY_TIMEOUT_MS; });
+  it("★ the first model call stalls: tried once more, and its answer goes", async () => {
+    process.env.ENGINE_V3_CALL_TIMEOUT_MS = "1000";
+    process.env.ENGINE_V3_RETRY_TIMEOUT_MS = "1000";
+    const ok = respond({ reply: "כן, אפשר לאסוף מהחנות בתיאום מראש." });
+    const generate = vi.fn()
+      .mockImplementationOnce(({ signal }: any) => new Promise((_res, rej) => signal.addEventListener("abort", () => rej(new Error("aborted")))))
+      .mockImplementationOnce(async () => ok);
+    const d = deps([], { generate });
+    const r = await runV3Turn(say("היי אפשר להגיע לאיסוף עצמי?"), d);
+    expect(generate).toHaveBeenCalledTimes(2);
+    expect((r.trace as any).callRetried).toBe(true);
+    expect(r.handoff).toBeNull();
+    expect(r.reply).toContain("לאסוף");
+  });
+  it("two stalls: the hand-over, as before", async () => {
+    process.env.ENGINE_V3_CALL_TIMEOUT_MS = "1000";
+    process.env.ENGINE_V3_RETRY_TIMEOUT_MS = "1000";
+    const hang = ({ signal }: any) => new Promise((_res, rej) => signal.addEventListener("abort", () => rej(new Error("aborted"))));
+    const generate = vi.fn().mockImplementation(hang);
+    const r = await runV3Turn(say("היי אפשר להגיע לאיסוף עצמי?"), deps([], { generate }));
+    expect(generate).toHaveBeenCalledTimes(2);
+    expect(r.handoff).not.toBeNull();
+    expect((r.trace as any).handoffWhy).toMatch(/ran past 1000 ms/);
+  });
+  it("★ an English question answered in Hebrew: rewritten once in English, never the hand-over line", async () => {
+    const d = deps([respond({ reply: "כן, יש לנו משטח הזזה." }), respond({ reply: "Yes, we have the sliding board." }, "r2")]);
+    const r = await runV3Turn(say("do you have a sliding board?"), d);
+    expect((r.trace as any).languageRewritten).toBe(true);
+    expect(r.handoff).toBeNull();
+    expect(r.reply).toBe("Yes, we have the sliding board.");
+  });
+  it("the rewrite is still in the wrong language: the draft goes as it is, counted (lang_rewrite_failed), never a hand-over", async () => {
+    const d = deps([respond({ reply: "כן, יש לנו משטח הזזה." }), respond({ reply: "כן, יש לנו." }, "r2")]);
+    const r = await runV3Turn(say("do you have a sliding board?"), d);
+    expect((r.trace as any).languageRewritten).toBe(false);
+    expect((r.trace as any).lang_rewrite_failed).toBe(true);
+    expect(r.handoff).toBeNull();
+    expect(r.reply).toBe("כן, יש לנו משטח הזזה.");
+  });
+  it("★ \"כן\" answered with an ask for a detail the card holds, twice: the draft goes, not the small-talk line or a hand-over", async () => {
+    H.state = { ...H.state, facts: { "מספר הזמנה": "97837" } };
+    const draft = "מעולה. מה מספר ההזמנה?";
+    const d = deps([respond({ reply: draft }), respond({ reply: draft }, "r2")]);
+    const r = await runV3Turn(say("כן"), d);
+    expect(r.handoff).toBeNull();
+    expect(r.reply).toBe(draft);
+  });
+});
+
+describe("★ B 2026-12-15 (Support's audit): part answered, the rest to the team, no hand-over", () => {
+  afterEach(() => { delete process.env.ENGINE_V3_TEAM_ASK; });
+  const partDraft = { reply: "הבסיס של המשטח עשוי פרספקס.", claims: [{ kind: "fact", value: "בסיס : פרספקס", sourceId: "K1" }], handoff: "missing_fact: the price of shipping to Eilat" };
+  it("★ a checked part and a missing fact: the part, the approved line, teamAsk; no hand-over", async () => {
+    const d = deps([respond(partDraft), respond(partDraft, "r2")]);
+    const r = await runV3Turn(say("ממה עשוי הבסיס וכמה עולה משלוח לאילת?"), d);
+    expect(r.handoff).toBeNull();
+    expect(r.reply).toContain("פרספקס");
+    expect(r.reply).toContain("על שאר השאלה נענה לכם כאן בהקדם.");
+    expect(r.reply).not.toContain("מעבירים אותך");
+    expect(r.teamAsk).toEqual({ question: "the price of shipping to Eilat" });
+  });
+  it("no claim that checked out (only a promise to check): the hand-over, as before", async () => {
+    const d = deps([respond({ reply: "תודה, בודקת את זה לפי הפרטים שמסרת.", claims: [], handoff: "missing_fact: the delivery status" })]);
+    const r = await runV3Turn(say("איפה המשלוח שלי?"), d);
+    expect(r.teamAsk).toBeUndefined();
+    expect(r.handoff).not.toBeNull();
+  });
+  it("a person asked for, or an action: never a team question", async () => {
+    const d = deps([respond({ ...partDraft, handoff: "person_requested: wants a person" })]);
+    const r = await runV3Turn(say("ממה עשוי הבסיס? ואני רוצה לדבר עם נציג"), d);
+    expect(r.teamAsk).toBeUndefined();
+    expect(r.handoff).not.toBeNull();
+  });
+  it("switched off: the hand-over, as before", async () => {
+    process.env.ENGINE_V3_TEAM_ASK = "off";
+    const d = deps([respond(partDraft), respond(partDraft, "r2")]);
+    const r = await runV3Turn(say("ממה עשוי הבסיס וכמה עולה משלוח לאילת?"), d);
+    expect(r.teamAsk).toBeUndefined();
+    expect(r.handoff).not.toBeNull();
+  });
+});

@@ -123,6 +123,8 @@ export interface V3TurnResult {
   handoff: { reason: string } | null;
   /** On a "none" account, the suppressed hand-over the owner hears about (the worker marks and alerts; 2026-12-09). */
   ownerAlert?: NoPersonAlert;
+  /** The rest of her question, for the team (B, 2026-12-15): the reply answered part and says the rest comes here. */
+  teamAsk?: { question: string };
   actions: Array<{ tool: string; status: "executed" | "pending_approval" | "refused" | "failed"; approvalRequestId?: string }>;
   structuredMessages: Array<{ messageType: string; body: string; metadata: Record<string, unknown> }>;
   /** Options to tap after a narrowing question (web chat only, the store's own words): quick-replies.ts. */
@@ -686,6 +688,8 @@ export function groundedAnswer(reply: string, claims: V3Claim[], sources: Map<st
 /** A yes, a no, an okay, a number: an answer, never small talk. */
 const YES_NO = /^(?:כן|לא|אוקיי?|אוקי|בטח|בסדר|סבבה|נכון|ok(?:ay)?|yes|no|sure|\d+)[\s!.?🙏😊👍]*$/iu;
 class CallTimeout extends Error { constructor(ms: number) { super(`the model call ran past ${ms} ms`); this.name = "CallTimeout"; } }
+/** The one retry after a timed-out model call: shorter, so the turn still ends inside the worker's clock. */
+export const retryCeilingMs = (env: NodeJS.ProcessEnv = process.env) => { const n = Number(env.ENGINE_V3_RETRY_TIMEOUT_MS); return Number.isFinite(n) && n >= 1000 && n <= 30000 ? n : 8000; };
 const callCeilingMs = (env: NodeJS.ProcessEnv = process.env) => { const n = Number(env.ENGINE_V3_CALL_TIMEOUT_MS); return Number.isFinite(n) && n >= 1000 && n <= 60000 ? n : 12000; };
 class Aborted extends Error { constructor() { super("v3 turn aborted"); this.name = "AbortError"; } }
 const WRITE_TOOL = (t: string) => !/(?:^|[._])(?:get|list|search|find|lookup|read|check|fetch|track)[a-z_]*$/i.test(t.split(".").pop() ?? t) && t !== "search_knowledge";
@@ -1124,6 +1128,11 @@ export async function withBusinessFacts(q: string, search: (q: string) => Promis
   const out = [...split(facts).slice(0, factsSearch ? 3 : 2), ...split(mine)].filter((x) => { const k = title(x); if (seen.has(k)) return false; seen.add(k); return true; });
   return out.length ? out.join("") : mine;
 }
+
+/** The customer's line beside a partial answer whose rest went to the team (B; Omer approved the copy 2026-12-15). */
+export const TEAM_ASK_LINE = { he: "על שאר השאלה נענה לכם כאן בהקדם.", en: "We'll answer the rest of your question here soon." } as const;
+/** B's switch: on unless ENGINE_V3_TEAM_ASK=off. */
+export const teamAskOn = (env: NodeJS.ProcessEnv = process.env) => String(env.ENGINE_V3_TEAM_ASK ?? "").toLowerCase() !== "off";
 
 /** The turn's note on an account with no person (mode "none"). */
 export const NO_PERSON_NOTE = "## No person on this chat (the business's setting)\nNobody from the team answers this chat. Never offer, promise or mention a person, a representative, a call or the team, and never set handoff. Answer from what you have; when you cannot, say so plainly in one sentence.";
@@ -1805,14 +1814,14 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   if (voiceRows.length) (trace as any).voice = { notes: voiceRows.length, heard: [...voice.texts.values()].filter(Boolean).length, empty: [...voice.texts.values()].filter((t) => !t).length, failed: voice.failed.map((f) => f.reason) };
   if (gotImages.attached.some((id) => earlierRows.some((m) => m.id === id))) (trace as any).imagesEarlier = gotImages.attached.filter((id) => earlierRows.some((m) => m.id === id)).length;
   if (gotImages.failed.length) (trace as any).imagesFailed = gotImages.failed.map((f) => f.reason);
-  const call = async (choice: any) => {
+  const call = async (choice: any, ceilingMs?: number) => {
     live();
     const s0 = d.now();
     const model = router === "micro" && trace.calls.length === 0 ? models.micro : models.main;
     // The call's own ceiling. The task budget decides whether ANOTHER call starts; a call that runs past its ceiling is
     // a hand-over, never an abort (2026-11-23, dev: the budget timer's abort read as "a newer turn took over" and the
     // turn's reply was dropped).
-    const ceiling = callCeilingMs();
+    const ceiling = ceilingMs ?? callCeilingMs();
     const ac = new AbortController();
     let timedOut = false;
     const onAbort = () => { if (!sideEffect) ac.abort(); };
@@ -1954,7 +1963,16 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const lastCall = trace.calls.length + 1 >= budget.calls || d.now() > deadline - 1500;
     let r: any;
     try { r = await call(lastCall ? { type: "function", function: { name: "respond" } } : "required"); }
-    catch (err: any) { if (err?.name === "CallTimeout") { trace.overBudget = true; handoffWhy = err.message; break; } throw err; }
+    catch (err: any) {
+      if (err?.name !== "CallTimeout") throw err;
+      // The model call timed out (2026-12-15, Support's audit: 3 of 16 gate hand-overs were "ran past 12000 ms" on the
+      // first call, "אפשר להגיע לאיסוף עצמי?"): a provider stall, not a hard question. Tried ONCE more, shorter and
+      // forced to answer, while nothing was written; a second stall is the hand-over, as before.
+      if ((trace as any).callRetried || sideEffect) { trace.overBudget = true; handoffWhy = err.message; break; }
+      (trace as any).callRetried = true;
+      try { r = await call({ type: "function", function: { name: "respond" } }, retryCeilingMs()); }
+      catch (err2: any) { if (err2?.name === "CallTimeout") { trace.overBudget = true; handoffWhy = err2.message; break; } throw err2; }
+    }
     const allCalls = (r.toolCalls ?? []) as ModelToolCall[];
     const resp = allCalls.find((c) => c.function?.name === "respond");
     // respond beside a real tool call is not the answer (2026-11-30, replay of Teva's turn: [respond, get_order] in one
@@ -2402,7 +2420,13 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
           && !(heldAsked && asksCollectedAgain(x, facts).length > 0)).join(" ").trim();
         // What is left once the failing sentences go; on small talk the fixed short line; otherwise the hand-over stands.
         // A short message that is not small talk ("56 סמ", 2026-12-03 replay) gets its own draft, never the greeting line.
-        const cutText = kept && kept !== lastDraft.reply && kept.split(/\s+/).filter(Boolean).length >= 2 ? kept : smallTalk(incoming) ? smallTalkLine(incoming, locale) : null;
+        const keptText = kept && kept !== lastDraft.reply && kept.split(/\s+/).filter(Boolean).length >= 2 ? kept : null;
+        const unsendable0 = (lastV.failed as any[]).some((f) => /^style: (?:source leak|foreign script)/.test(String(f.reason ?? "")));
+        // A detail the card holds asked again, and nothing else wrong in the draft (2026-12-15, Support's audit: "כן"
+        // after "התכוונת להזמנה שכבר נשלחה?" was handed over): asking again is a style fault, never a hand-over; the
+        // draft goes as it is, before the small-talk line (a "כן" is an answer, not small talk).
+        const heldOnly = !keptText && heldAsked && !teamSaid && !repeatSaid && !unsendable0 ? lastDraft.reply.trim() : "";
+        const cutText = keptText ?? (heldOnly || null) ?? (smallTalk(incoming) ? smallTalkLine(incoming, locale) : null);
         // Too little left on a real question (2026-11-29, prod Teva: "תרצה" twice, then the hand-over line, "it answers
         // once, then hands over"): the second draft goes with the code's own neutral address. A leak of a source id or
         // a reply in another script is never sent this way.
@@ -2413,7 +2437,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
           ?? (String(incoming ?? "").trim().split(/\s+/).length <= 6 && !cutOnly ? smallTalkLine(incoming, locale) : null);
         if (text) {
           out = { reply: text, claims: [], handoff: null, card: lastDraft.card };
-          (trace as any).styleOnlySent = text === kept ? "cut" : text === fixedDraft ? "fixed" : "template";
+          (trace as any).styleOnlySent = text === kept ? "cut" : text === heldOnly ? "held_asked" : text === fixedDraft ? "fixed" : "template";
           (trace as any).claimsDrafts = [...((trace as any).claimsDrafts ?? []), trace.claims];
           trace.claims = { declared: 0, verified: 0, failed: 0, reasons: [] };
         }
@@ -2634,6 +2658,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const sideBefore = sideEffect;
   let resolvedRound = false;
   // Every gate that turns a reply into a hand-over, in one place, so a resolve round can run them again.
+  let teamAsk: { question: string } | null = null;
+  let langKeepDraft = false;
   const decide = () => {
   handoff = out?.handoff ?? handoffWhy;
   // A dead end (same-channel.ts deadEnd; dev 3x of f51556d75): neither an answer nor a hand-over, only "you can keep
@@ -2702,6 +2728,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         reply = smallTalkLine(incoming, lang);
         out = { reply, claims: [], handoff: null };
         (trace as any).template = true;
+      } else if (!handoff && langKeepDraft) {
+        // Sent as it is after a failed rewrite (lang_rewrite_failed in the trace).
       } else if (!handoff) {
         handoff = "the reply was not in the customer's language";
         sideEffect = true;
@@ -2843,6 +2871,40 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     (trace as any).emptyReplyHandoff = true;
   }
   };
+  // One rewrite of a reply in the wrong script, in the customer's language, while time and no write allow it.
+  const rewriteInLanguage = async (lang: "he" | "en"): Promise<boolean> => {
+    if (!out || sideEffect || d.now() >= deadline + 3000) return false;
+    try {
+      messages.push({ role: "assistant", content: "", tool_calls: [{ id: "respond_lang", type: "function", function: { name: "respond", arguments: JSON.stringify({ reply: out.reply, claims: out.claims ?? [] }) } }] });
+      messages.push({ role: "tool", tool_call_id: "respond_lang", content: `Not sent: the reply is not in the customer's language (${lang === "he" ? "Hebrew" : lang === "en" ? "English" : lang}). Write the same reply, with the same facts and claims, in that language only.` });
+      const r3 = await call({ type: "function", function: { name: "respond" } }, retryCeilingMs());
+      const a = parseArgs(r3?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
+      const text = a && typeof a.reply === "string" ? a.reply.trim() : "";
+      if (!text || a.handoff || wrongScript(text, lang)) return false;
+      const next = { ...out, reply: text, claims: Array.isArray(a.claims) ? a.claims : [] };
+      const v3 = checkDraft ? checkDraft(next) : null;
+      if (!v3 || (!v3.ok && !sendableDespite(v3))) return false;
+      out = next;
+      return true;
+    } catch { return false; }
+  };
+  // Before the gates (decide() is synchronous): the same test as its language gate, so a rewrite that lands is what
+  // decide() then reads (2026-12-15, Support's audit: an English question answered in Hebrew was the bare hand-over line).
+  if (out && !skipModel && router !== "micro" && !out.handoff && !handoffWhy && out.reply?.trim()) {
+    const draft = withoutStrayLetter(out.reply.trim(), locale);
+    const wrote = [...inboundAll, incoming].some((m) => !/^\s*\[[^\]]*\]\s*$/.test(String(m ?? "")) && /\p{L}{2,}/u.test(String(m ?? "")));
+    const guessed = !wrote && locale === "en" && /[\u0590-\u05FF]/.test(draft);
+    if (!guessed && wrongScript(draft, locale)) {
+      if (await rewriteInLanguage(locale)) (trace as any).languageRewritten = true;
+      else {
+        // The rewrite failed or had no time: the draft goes as it is (Supervisor 2026-12-15, Omer's rule: a style
+        // failure is never a hand-over; sending beats handing over). Counted in the trace.
+        (trace as any).languageRewritten = false;
+        (trace as any).lang_rewrite_failed = true;
+        langKeepDraft = true;
+      }
+    }
+  }
   decide();
   // A picture the turn could not name (late or not found): its note asks for the item's name or a link. A reply that
   // only describes the picture leaves her with nothing to answer (2026-12-14, test org st-not-1917: "בתמונה נראה סט שחור
@@ -2945,6 +3007,19 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     // A hand-over the code forced for "nothing answers" (dead end, only not known, answered no): the line alone.
     const forced = !!((trace as any).deadEndHandoff || (trace as any).onlyNotKnownHandoff || (trace as any).answeredNoHandoff);
     reply = out?.handoff && kept && besideLine(kept) && !forced ? `${kept} ${line}` : line;
+    // A real part of the answer, and only a fact missing for the rest (B, 2026-12-15, Support's audit: 7 of the gate
+    // hand-overs answered part, then "מעבירים אותך..." for the rest): the part goes, the approved line says the rest is
+    // answered here, and the rest goes to the team as a question (the worker's team_question line). No hand-over: the
+    // AI keeps the conversation. Only with a claim of this turn that checked out, so "בודקת את המשלוח" is no part.
+    const verifiedClaims = realClaims(out?.claims).filter((c: any) => !checkClaim(c, sources)).length;
+    const question = String(handoff).replace(/^missing_fact:\s*/i, "").trim();
+    if (teamAskOn() && !skipModel && !forced && /^missing_fact\b/i.test(String(handoff)) && kept && reply !== line && verifiedClaims > 0
+      && kept.split(/\s+/).filter(Boolean).length >= 4 && !selfPromise(kept) && question.length >= 3) {
+      reply = `${kept} ${TEAM_ASK_LINE[locale]}`;
+      teamAsk = { question: question.slice(0, 300) };
+      (trace as any).teamAsk = { question: teamAsk.question, instead: String(handoff).slice(0, 120) };
+      handoff = null;
+    }
   }
   // No availability sentence here (2026-12-02, prod Amazonas 96013: "נציג יהיה זמין היום בשעה 10:00." and then the
   // owner's "נציג אנושי יחזור אליך בשעות פעילות"): the hand-over path (escalateToHuman) adds the one line, the owner's
@@ -3247,7 +3322,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     // No customer's phone number in the audit (2026-11-27): masked in the hand-over reasons the model writes.
     metadata: { turnId: input.turnId ?? null, inboundIds: input.inboundIds ?? [], ms: d.now() - t0, reply, escalation: result.escalation ? { ...result.escalation, reason: maskPersonal(result.escalation.reason, personNames) } : null, trace: maskTracePhones(trace, personNames) },
   });
-  return { reply, claims: out?.claims ?? [], handoff: handoff ? { reason: handoff } : null, actions, card, sideEffect, trace, result, structuredMessages, ...(quickReplies.length ? { quickReplies } : {}), auditId: row?.id ?? null };
+  return { reply, claims: out?.claims ?? [], handoff: handoff ? { reason: handoff } : null, actions, card, sideEffect, trace, result, structuredMessages, ...(quickReplies.length ? { quickReplies } : {}), ...(teamAsk && !handoff ? { teamAsk } : {}), auditId: row?.id ?? null };
 }
 
 /** The audit row of a v3 turn (the shape replay and the dashboards read: engine, stageMs, calls, tokens, claims). */
