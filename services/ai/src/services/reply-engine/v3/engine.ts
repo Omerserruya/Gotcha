@@ -1433,6 +1433,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // Her own earlier messages, this one left out (the history may hold it last), for a question asked again (asksAgain).
   const earlierAsks = (() => { const a = inboundAll.slice(-5); return a.length && a.at(-1) === incoming ? a.slice(0, -1) : a; })();
   const askedAgain = asksAgain(incoming, earlierAsks);
+  // The order pair asked for again (item 2): on a mismatch or a part still missing it is the reply, never a repeat.
+  const pairAskAgain = pairGate.kind === "mismatch" || pairGate.kind === "ask_contact";
   const openQ = /[?？]/.test(lastOut) || !!(state.facts as any)?.["_v3.openQuestion"];
   const answersBot = smallTalk(said) && (YES_NO.test(String(said ?? "").trim()) || openQ);
   const kw0 = answersBot ? keywordCues(`${lastOut}\n${spokenOnly(incoming)}`.slice(-400), { stage: state.stage }) : keywordCues(spokenOnly(incoming), { stage: state.stage, pendingOrder: (state.pending ?? []).length > 0 && /order|הזמנ/i.test(JSON.stringify(state.pending)) });
@@ -2342,12 +2344,13 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       // with Smoovee's owner rule): name the closest options from the context, or ask what she needs.
       // A search, a check or a reply promised for later (2026-11-25, replay: "היי! אחפש משטח במידה הזו."): there is no
       // later. Search now with a tool, answer, or set handoff.
-      if (again) st.push(`the reply asks again for what the customer cannot give ("${again.question.slice(0, 80)}"): never ask it again. Answer with the best match from the context: name the closest product and what its listed fits say${photoOffered() ? ", and do not ask for a photo again" : "; you may offer a photo once"}`);
-      if (!o.handoff && rest && repeatsPrevious(rest, lastBotLine)) st.push("the reply repeats your previous message word for word: answer what the customer just wrote, in other words, or set handoff");
+      // The pair asked again on a mismatch is the point (live test 2026-12-15: the repeat checks turned it into a hand-over).
+      if (again && !pairAskAgain) st.push(`the reply asks again for what the customer cannot give ("${again.question.slice(0, 80)}"): never ask it again. Answer with the best match from the context: name the closest product and what its listed fits say${photoOffered() ? ", and do not ask for a photo again" : "; you may offer a photo once"}`);
+      if (!o.handoff && !pairAskAgain && rest && repeatsPrevious(rest, lastBotLine)) st.push("the reply repeats your previous message word for word: answer what the customer just wrote, in other words, or set handoff");
       // Not style only (styleOnlyFailure does not list it): said again after the re-ask, the turn hands over, once,
       // instead of sending the same point a third time. A short line ("אפשר לכתוב את השאלה כאן?") is not judged here.
       // Not when she asked the same again: the earlier answer is the answer (asksAgain).
-      if (!o.handoff && !askedAgain && rest && repeatsRecent(rest, recentBotLines)) st.push("the reply says again what you already told the customer: do not repeat it. Answer what the customer just wrote with something new from the context; when what is needed is still missing, or a rule says a person handles it, set handoff (once) instead of saying it again");
+      if (!o.handoff && !askedAgain && !pairAskAgain && rest && repeatsRecent(rest, recentBotLines)) st.push("the reply says again what you already told the customer: do not repeat it. Answer what the customer just wrote with something new from the context; when what is needed is still missing, or a rule says a person handles it, set handoff (once) instead of saying it again");
       // What the courier shows, said with no courier read this turn: an invented fact (2026-11-30, replay of Teva's
       // turn on 0e47bfcb: "לא קיבלתי אותה במעקב המשלוחים" after get_order only).
       if (courier && COURIER_CLAIM.test(o.reply) && !records.some((r) => r.tool.startsWith(`${courier}.`) && r.outcome === "ok")) st.push(`the reply says what the courier shows, and the courier was not read this turn: say nothing about the delivery's state; answer from what was read, or set handoff`);
@@ -2637,11 +2640,13 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // it is not, ONE re-ask says so, and the answer goes when it checks out. Otherwise the hand-over stands.
   // The order-and-contact flow never hands over unless the customer asks for a person (2026-12-15, Omer). A hand-over
   // there: ONE re-ask that says so; the second answer goes when it does not hand over, else the hand-over stands.
-  const pairTurn = pairFlow(pairGate) || (!!noIdentityNote && !readOrderVerification(config.interactiveMessages).enabled);
+  // Matched too (live test 2026-12-15): the model answered the status from the order, then handed over for a tracking
+  // link the order does not have. What the order holds is the answer; a person only when the customer asks.
+  const pairTurn = pairFlow(pairGate) || pairGate.kind === "matched" || openOrders.length > 0 || (!!noIdentityNote && !readOrderVerification(config.interactiveMessages).enabled);
   if (out?.handoff && !skipModel && pairTurn && !asksForPerson(incoming) && !CALL_ME.test(incoming) && d.now() < deadline + 3000) {
     const prec: any = { from: String(out.handoff).slice(0, 80) };
     messages.push({ role: "assistant", content: "", tool_calls: [{ id: respondId ?? "respond_1", type: "function", function: { name: "respond", arguments: JSON.stringify(out) } }] });
-    messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: "Not sent: do not hand this over. The customer did not ask for a person. Follow the order note above: ask for what it says to ask for, or say what it says to say. Set no handoff." });
+    messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: "Not sent: do not hand this over. The customer did not ask for a person. Follow the order note above: ask for what it says to ask for, or say what it says to say; with the order in front of you, answer from it and say plainly what it does not show (no tracking link, for example). Set no handoff." });
     const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
     const a2 = parseArgs(r2?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
     const second = a2 && typeof a2.reply === "string" && a2.reply.trim() && !a2.handoff ? { reply: a2.reply, claims: Array.isArray(a2.claims) ? a2.claims : [], handoff: null, card: a2.card ?? out.card, quickReplies: a2.quick_replies, sendVideo: a2.send_video, answered: a2.answered } : null;
