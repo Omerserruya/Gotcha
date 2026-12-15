@@ -1,6 +1,7 @@
 import axios from "axios";
 import { alertNoPerson } from "../services/no-person-alert";
 import { alertTeamQuestion, teamQuestionText } from "../services/team-question-alert";
+import { LATE_MATCH_DELAY_MS, LATE_MATCH_JOB, lateMatchEnabled, runLateMatchJob, askLateMatch, liveLock, liveUnlock, type LateMatchJob } from "./v3-late-match";
 import { isTransportFailure, UNREACHABLE_BACKOFF_MS } from "../lib/transport-failure";
 import { DelayedError, type Job } from "bullmq";
 import {
@@ -108,6 +109,8 @@ export interface V3BrainResult {
   structuredMessages?: Array<{ messageType: string; body: string; metadata: Record<string, unknown> }>;
   /** Options to tap after a narrowing question (web chat only; the engine checked them): stored on the reply's row. */
   quickReplies?: string[];
+  /** The picture's match was late and is still running (2026-12-15, Instagram-Team): one follow-up job is scheduled. */
+  lateMatch?: { pictureMessageId: string; cacheKey?: string } | null;
 }
 
 export class V3BrainAborted extends Error {
@@ -158,6 +161,8 @@ export interface V3TurnEffects {
   noPersonAlert?: (args: { tenantId: string; conversationId: string; kind: NoPersonAlert; aiAgentId?: string | null; engine: string }) => Promise<boolean>;
   /** The team question line and alert (team-question-alert.ts). Optional for older test effects. */
   teamQuestion?: (args: { tenantId: string; conversationId: string; question: string; aiAgentId?: string | null; engine: string }) => Promise<boolean>;
+  /** The late-match follow-up (v3-late-match.ts): one delayed job per picture. Optional for older test effects. */
+  scheduleLateMatch?: (job: LateMatchJob) => Promise<unknown>;
   now: () => number;
   timeoutMs: () => number;
   /** Aborted when the process is shutting down past its grace period. */
@@ -428,6 +433,12 @@ export async function runV3TurnJob(data: V3TurnJob, fx: V3TurnEffects): Promise<
       },
     });
     await setTurnStage(turnId, "done");
+    // The picture's match is still running: one follow-up, 20 s later (best-effort; the reply is already out).
+    const pic = result.lateMatch?.pictureMessageId;
+    if (outboxId && pic && fx.scheduleLateMatch && lateMatchEnabled(tenantId)) {
+      await fx.scheduleLateMatch({ tenantId, conversationId, aiAgentId, turnId, pictureMessageId: String(pic) })
+        .catch((err: any) => console.warn(`[v3] turn=${turnId}: late-match schedule failed: ${err?.message ?? err}`));
+    }
     return outboxId ? { kind: "replied", outboxId } : { kind: "failed" };
   } finally {
     await release();
@@ -589,6 +600,7 @@ export const liveEffects: V3TurnEffects = {
   awaitingApproval,
   noPersonAlert: (args) => alertNoPerson(args),
   teamQuestion: (args) => alertTeamQuestion(args),
+  scheduleLateMatch: (job) => v3TurnQueue().add(LATE_MATCH_JOB, job as any, { jobId: `late-${job.pictureMessageId}`, delay: LATE_MATCH_DELAY_MS, removeOnComplete: 1000, removeOnFail: 1000 }),
   now: () => Date.now(),
   timeoutMs: () => v3TurnTimeoutMs(),
   shutdown: shutdownController.signal,
@@ -602,6 +614,14 @@ export async function processV3TurnJob(
   requeue: (data: V3TurnJob, jobId: string, delayMs?: number) => Promise<unknown> = (data, jobId, delayMs) => v3TurnQueue().add("turn", data, { jobId, attempts: 3, backoff: { type: "fixed", delay: 1000 }, removeOnComplete: 1000, removeOnFail: 1000, ...(delayMs ? { delay: delayMs } : {}) }),
 ): Promise<void> {
   const started = Date.now();
+  // The late-match follow-up rides the same queue under its own job name.
+  if ((job as any).name === LATE_MATCH_JOB) {
+    await runLateMatchJob(job.data as unknown as LateMatchJob, {
+      stillOurs: fx.stillOurs, lock: liveLock, unlock: liveUnlock, ask: askLateMatch, writeOutbox: fx.writeOutbox,
+      timeoutMs: fx.timeoutMs, log: (l) => console.log(l),
+    });
+    return;
+  }
   const outcome = await runV3TurnJob(job.data, fx);
   // One line per job: an outcome that says nothing cannot be told from one that never ran.
   if (outcome.kind !== "wait") {
