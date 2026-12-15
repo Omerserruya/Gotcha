@@ -30,6 +30,7 @@ import {
   type StepButton,
 } from './graph';
 import styles from './Builder.module.css';
+import { MessageBox } from './MessageBox';
 import { assigneePreview } from './assignee-words';
 import { PostPicker } from './PostPicker';
 import { JudgeSection } from './JudgeSection';
@@ -718,10 +719,9 @@ function Message({
   };
   return (
     <Field label={label ?? t('inspector.message')}>
-      <textarea
+      <MessageBox
         ref={box}
         value={value}
-        rows={4}
         maxLength={4096}
         onChange={(e) => onChange(e.target.value)}
         dir="auto"
@@ -1074,9 +1074,8 @@ function StepFields({
       return (
         <>
           <Field label={t('inspector.prompt')}>
-            <textarea
+            <MessageBox
               value={str(d.prompt)}
-              rows={4}
               onChange={(e) => set({ prompt: e.target.value })}
               placeholder={t('inspector.promptHint')}
               dir="auto"
@@ -1231,9 +1230,8 @@ function StepFields({
                 testid="inspector-reply-writer"
               />
               <Field label={t('inspector.judge.instruction')}>
-                <textarea
+                <MessageBox
                   value={str(d.instructions)}
-                  rows={3}
                   maxLength={REPLY_INSTRUCTIONS_MAX}
                   onChange={(e) => set({ instructions: e.target.value })}
                   dir="auto"
@@ -1296,9 +1294,8 @@ function StepFields({
             />
           </Field>
           <Field label={t('inspector.taskBody')}>
-            <textarea
+            <MessageBox
               value={str(d.body)}
-              rows={3}
               onChange={(e) => set({ body: e.target.value })}
               dir="auto"
             />
@@ -1316,9 +1313,8 @@ function StepFields({
       return (
         <>
           <Field label={t('inspector.notification')}>
-            <textarea
+            <MessageBox
               value={str(d.message)}
-              rows={3}
               onChange={(e) => set({ message: e.target.value })}
               dir="auto"
               data-testid="inspector-notify"
@@ -1345,9 +1341,8 @@ function StepFields({
     case 'close_conversation':
       return (
         <Field label={t('inspector.closingMessage')}>
-          <textarea
+          <MessageBox
             value={str(d.message)}
-            rows={3}
             onChange={(e) => set({ message: e.target.value })}
             dir="auto"
           />
@@ -1923,10 +1918,10 @@ function HandoverSection({
       <label className={styles.fieldLabel} htmlFor="inspector-handover-line">
         {t('inspector.handover.line.title')}
       </label>
-      <textarea
+      <MessageBox
         id="inspector-handover-line"
         value={line}
-        rows={2}
+        minLines={2}
         maxLength={MAX_HANDOVER_MESSAGE}
         dir="auto"
         onChange={(e) => onChange(withHandoverMessage(h, e.target.value))}
@@ -1957,9 +1952,8 @@ function HandoverSection({
       </label>
       {message?.enabled ? (
         <>
-          <textarea
+          <MessageBox
             value={message.text}
-            rows={3}
             maxLength={MAX_HANDOVER_TEXT}
             dir="auto"
             aria-label={t('inspector.handover.firstMessage')}

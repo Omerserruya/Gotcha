@@ -5,6 +5,7 @@ import { useTranslations } from 'next-intl';
 import { useId, type ReactNode } from 'react';
 
 import styles from './Builder.module.css';
+import { MessageBox } from './MessageBox';
 import {
   addRule,
   choiceOf,
@@ -99,9 +100,8 @@ export function JudgeSection({
 
       <label className={styles.field}>
         <span className={styles.fieldLabel}>{t('instruction')}</span>
-        <textarea
+        <MessageBox
           value={typeof data.instruction === 'string' ? data.instruction : ''}
-          rows={4}
           maxLength={JUDGE_INSTRUCTION_MAX}
           dir="auto"
           onChange={(e) => set({ instruction: e.target.value || undefined })}
