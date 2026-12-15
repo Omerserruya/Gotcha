@@ -171,7 +171,15 @@
     background-color: color-mix(in srgb, currentcolor 8%, transparent);
   }
 
-  .quotaFix:focus-visible {
+  .quotaMore {
+    align-self: flex-start;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--intent-urgent-text);
+  }
+
+  .quotaFix:focus-visible,
+  .quotaMore:focus-visible {
     outline: 2px solid currentcolor;
     outline-offset: 2px;
   }

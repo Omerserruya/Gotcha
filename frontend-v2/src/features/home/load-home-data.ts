@@ -47,7 +47,12 @@ import {
   presenceEndpoints,
   integrationEndpoints,
 } from '@/api/endpoints/registry';
-import { integrationsSchema, isQuotaExceeded } from '@/api/contracts/integrations';
+import {
+  integrationHealthSchema,
+  integrationsSchema,
+  isQuotaExceeded,
+  type HealthKind,
+} from '@/api/contracts/integrations';
 import { currentUserSchema, isSoleHuman } from '@/api/contracts/identity';
 import { loadOpenConversations } from '@/features/inbox/load-inbox';
 import { inboxRelevanceOn } from '@/api/client/inbox-relevance';
@@ -161,12 +166,69 @@ export interface HomeData {
     readonly items: readonly NeedsYouItem[] | null;
   } | null;
   /**
-   * Connections paused at their provider's plan limit (Omer, 30.11; Backend:
-   * `lastErrorCode` QUOTA_EXCEEDED on `/api/integrations`), one alert each,
-   * by the catalogue's name. Empty when none is, or when the read failed:
-   * an unread list is no alert, never a claim that all is well elsewhere.
+   * Connections that need someone (Supervisor, 2026-12-15): refused
+   * credentials, a used-up plan, or failing calls - `/api/integrations/health`,
+   * worst first. Empty when none is, or when no read succeeded: an unread
+   * list is no alert, never a claim that all is well.
    */
-  readonly quotaPaused: readonly { readonly slug: string; readonly name: string }[];
+  readonly systemAlerts: readonly SystemAlert[];
+}
+
+export interface SystemAlert {
+  /** `integration:<id>`: the identity; two connections may share a slug. */
+  readonly key: string;
+  readonly slug: string;
+  /** The catalogue's name; the slug when the row had none. */
+  readonly name: string;
+  readonly kind: HealthKind;
+  /** Errored calls in the window. */
+  readonly failures: number;
+  readonly windowHours: number;
+}
+
+/**
+ * The alerts, from `/health`. Until that route is on every ai (it shipped
+ * 2026-12-15, after Home's quota line), a failed read falls back to what Home
+ * read before - QUOTA_EXCEEDED on `/api/integrations` - so the swap can never
+ * take the one alert that already worked away.
+ */
+async function loadSystemAlerts(
+  api: ReturnType<typeof serverApi>,
+): Promise<readonly SystemAlert[]> {
+  try {
+    const { items } = await api.get({
+      endpoint: integrationEndpoints.health(),
+      payload: integrationHealthSchema,
+    });
+    return items.map((item) => ({
+      key: item.key,
+      slug: item.slug,
+      name: item.name.trim() || item.slug,
+      kind: item.kind,
+      failures: item.failures,
+      windowHours: item.windowHours,
+    }));
+  } catch (cause) {
+    logger.warn('home.integration_health_failed', { cause });
+    const list = await api.get({
+      endpoint: integrationEndpoints.list(),
+      payload: integrationsSchema,
+    });
+    return list.flatMap((entry) =>
+      isQuotaExceeded(entry.tenantConnection)
+        ? [
+            {
+              key: `integration:${entry.tenantConnection?.id ?? entry.slug}`,
+              slug: entry.slug,
+              name: entry.name,
+              kind: 'quota' as const,
+              failures: 0,
+              windowHours: 6,
+            },
+          ]
+        : [],
+    );
+  }
 }
 
 /** How many open conversations Home's card shows, as the queue's four. */
@@ -274,7 +336,7 @@ export async function loadHomeData(): Promise<HomeData> {
     signals,
     presence,
     open,
-    quotaPaused,
+    systemAlerts,
   ] = await Promise.all([
     api
       .get({
@@ -374,14 +436,7 @@ export async function loadHomeData(): Promise<HomeData> {
       .get({ endpoint: presenceEndpoints.roster(), payload: presenceRosterSchema })
       .catch(degrade<readonly AgentPresence[]>('home.presence_failed', [])),
     loadSoloOpen(api),
-    api
-      .get({ endpoint: integrationEndpoints.list(), payload: integrationsSchema })
-      .then((list) =>
-        list
-          .filter((entry) => isQuotaExceeded(entry.tenantConnection))
-          .map((entry) => ({ slug: entry.slug, name: entry.name })),
-      )
-      .catch(degrade<HomeData['quotaPaused']>('home.integrations_failed', [])),
+    loadSystemAlerts(api).catch(degrade<HomeData['systemAlerts']>('home.integrations_failed', [])),
   ]);
 
   return {
@@ -407,7 +462,7 @@ export async function loadHomeData(): Promise<HomeData> {
     isQuiet: open ? open.count === 0 : queue !== null && queue.waiting === 0,
     gate,
     open,
-    quotaPaused,
+    systemAlerts,
   };
 }
 

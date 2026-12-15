@@ -1057,6 +1057,11 @@ export type ConnectFlow = (typeof CONNECT_FLOWS)[number];
 
 export const integrationEndpoints = {
   list: () => endpoint('/api/integrations'),
+  /**
+   * The connections that need someone (Backend, 2026-12-15): auth, quota or
+   * failing, worst first, one per connection. `{ data: { items } }`.
+   */
+  health: () => endpoint('/api/integrations/health'),
   detail: (slug: string) => endpoint('/api/integrations/{slug}', { slug }),
   tools: (slug: string) => endpoint('/api/integrations/{slug}/tools', { slug }),
   /**

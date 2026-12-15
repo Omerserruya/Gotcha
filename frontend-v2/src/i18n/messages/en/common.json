@@ -57,8 +57,21 @@
   },
   "integrationQuota": {
     "paused": "{name} has reached your plan’s usage limit, so it’s paused. You can upgrade the plan with {name}.",
-    "short": "Usage limit reached",
-    "title": "{name} is paused",
-    "fix": "Fix it"
+    "short": "Usage limit reached"
+  },
+  "integrationAlert": {
+    "quota": {
+      "title": "{name} is paused"
+    },
+    "auth": {
+      "title": "{name} is disconnected",
+      "text": "{name} no longer accepts our access, so its actions are paused. Reconnect it to continue."
+    },
+    "failing": {
+      "title": "{name} keeps failing",
+      "text": "{count, plural, one {# action} other {# actions}} failed in the last {hours} hours."
+    },
+    "fix": "Fix it",
+    "more": "{count, plural, one {One more system needs attention} other {# more systems need attention}}"
   }
 }
