@@ -25,6 +25,41 @@ import { awaitInboundNear, personWroteBefore, AUTO_ECHO_SOURCE, AUTO_ECHO_WAIT_M
  *    "connecting you with a representative" after the representative already
  *    answered is worse than saying nothing.
  */
+/** The Meta app ids that are GOTCHA itself: an echo sent by one of them is our own send. */
+export function ourMetaAppIds(env: NodeJS.ProcessEnv = process.env): Set<string> {
+  return new Set([env.META_APP_ID, env.INSTAGRAM_APP_ID, env.FACEBOOK_APP_ID].map((v) => String(v ?? "").trim()).filter(Boolean));
+}
+
+/** How far back a send of ours that has not stored its mid yet can explain an Instagram echo. */
+export const OWN_SEND_WINDOW_MS = 2 * 60_000;
+
+/**
+ * Instagram mirrors EVERY message the business account sends, ours included (2026-12-15). An echo is ours when its
+ * app is ours, or when this conversation has an outbound row of ours from the last two minutes with the same text and
+ * no mid yet (the send had not returned when the echo was read). The mid itself is checked before this.
+ */
+export async function isOwnInstagramSend(
+  echo: { appId?: string; body: string; timestamp: string },
+  conversationId: string | null,
+  db: any = prisma,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<boolean> {
+  if (echo.appId && ourMetaAppIds(env).has(echo.appId)) return true;
+  if (!conversationId) return false;
+  const at = new Date(echo.timestamp).getTime();
+  const row = await db.message.findFirst({
+    where: {
+      conversationId,
+      direction: "OUTBOUND",
+      externalMessageId: null,
+      body: echo.body,
+      createdAt: { gte: new Date((Number.isFinite(at) ? at : Date.now()) - OWN_SEND_WINDOW_MS) },
+    },
+    select: { id: true },
+  });
+  return !!row;
+}
+
 export async function processOutboundEcho(job: Job<OutboundEchoJob>): Promise<void> {
   const { tenantId, channel, channelAccountId, echo } = job.data;
 
@@ -79,6 +114,9 @@ export async function processOutboundEcho(job: Job<OutboundEchoJob>): Promise<vo
     },
     orderBy: { createdAt: "desc" },
   });
+
+  // Instagram: our own send, mirrored back. Never a person, never a takeover.
+  if (channel === "INSTAGRAM" && (await isOwnInstagramSend(echo, conversation?.id ?? null))) return;
 
   // An automatic message from the app (its away or greeting message), not the
   // owner typing: it lands within seconds of the customer's inbound, before any
@@ -139,7 +177,8 @@ export async function processOutboundEcho(job: Job<OutboundEchoJob>): Promise<vo
   let mediaError: string | undefined;
   // metadata.media, as on the inbound path (2026-10-09).
   let media: MediaFacts | undefined;
-  if (echo.mediaUrl && channelAccount) {
+  // WhatsApp hands a media id; an Instagram echo's attachment stays as its text line for now.
+  if (echo.mediaUrl && channelAccount && channel === "WHATSAPP") {
     let worker: typeof import("../workers/incoming.worker") | undefined;
     try {
       worker = await import("../workers/incoming.worker");
@@ -179,13 +218,16 @@ export async function processOutboundEcho(job: Job<OutboundEchoJob>): Promise<vo
       direction: "OUTBOUND",
       body: echo.body,
       messageType: echo.messageType,
-      senderName: channelAccount?.displayName || "WhatsApp Business App",
+      senderName: channelAccount?.displayName || (channel === "INSTAGRAM" ? "Instagram app" : "WhatsApp Business App"),
       status: "DELIVERED",
       createdAt: new Date(echo.timestamp),
       mediaUrl: resolvedMediaUrl,
       fileName: resolvedFileName,
       metadata: {
+        // "whatsapp_business_app" is read everywhere as "a person on the business side wrote from their app" (the
+        // engine's bot lines, the inbox's person replies): Instagram keeps that value and says its app beside it.
         source: automatic ? AUTO_ECHO_SOURCE : "whatsapp_business_app",
+        ...(channel === "INSTAGRAM" ? { app: "instagram" } : {}),
         echo: true,
         ...(automatic ? { autoReason } : {}),
         ...(echo.businessExternalId ? { businessExternalId: echo.businessExternalId } : {}),
@@ -243,7 +285,9 @@ export async function processOutboundEcho(job: Job<OutboundEchoJob>): Promise<vo
 
   // Explain the takeover on the inbox timeline. Without the divider the thread
   // shows an outbound message from nobody and an AI that silently stopped.
-  if (aiWasDriving && !createdConversation) {
+  // WhatsApp only: its label names the WhatsApp Business app. An Instagram answer is handled like a reply from our
+  // inbox, which adds no divider: the person's message and the hand-over are the record (2026-12-15).
+  if (aiWasDriving && !createdConversation && channel === "WHATSAPP") {
     await prisma.message.create({
       data: {
         tenantId,

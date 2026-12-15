@@ -192,10 +192,13 @@ export interface IncomingCommentJob {
 // conversation away from the AI because a human just spoke in it.
 export interface OutboundEchoJob {
   tenantId: string;
-  channel: "WHATSAPP";
+  /** WhatsApp Coexistence, or Instagram (the business answering from the Instagram app, 2026-12-15). */
+  channel: "WHATSAPP" | "INSTAGRAM";
   channelAccountId: string;
   echo: {
     externalMessageId: string;
+    /** Instagram: the Meta app that sent it, when Meta says (our own sends are echoed too). */
+    appId?: string;
     /** The customer that was written TO - the conversation key. */
     customerExternalId: string;
     /** The business number the message came FROM. Audit only. */
