@@ -104,6 +104,7 @@ describe("★ lines from other records (2026-12-15, Frontend contract)", () => {
   it("tag_added: the tag name, byName the person, null for the AI", () => {
     expect(tagAction({ key: "c_t", tagName: "VIP", addedBy: "u1", addedAt: "2026-12-15T10:00:00Z" }, nameOf)).toMatchObject({ kind: "tag_added", status: "done", detail: { tag: "VIP", byName: "Dana" } });
     expect(tagAction({ key: "c_t", tagName: "VIP", addedBy: "ai", addedAt: "2026-12-15T10:00:00Z" }, nameOf).detail).toEqual({ tag: "VIP", byName: null });
+    expect(tagAction({ key: "c_t", tagName: "VIP", addedBy: "ai_agent", addedAt: "2026-12-15T10:00:00Z" }, nameOf).detail).toEqual({ tag: "VIP", byName: null });
     expect(kindForLabel("tagging_customer")).toBe("tag_added");
   });
   it("★ the AI's tag tool: one line, the tag from its own tag argument (it tags the store, not GOTCHA's tag tables)", () => {

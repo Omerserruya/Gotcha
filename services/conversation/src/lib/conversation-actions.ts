@@ -216,9 +216,12 @@ export function handoverAction(h: { id: string; toHandler: string; actorUserId?:
   return { id: `ho_${h.id}`, phase: "live", kind: "handover", status: "done", integration: "internal", labelKey: "handing_to_team", tool: "handover", detail, at: ISO(h.at) ?? new Date(0).toISOString() };
 }
 
-/** A tag put on the conversation or on its customer (conversation_tags, contact_tags). addedBy "ai" (or none) is the AI. */
+/**
+ * A tag put on the conversation or on its customer (conversation_tags, contact_tags). addedBy "ai_agent" (the AI
+ * employee's tag, 2026-12-15), "ai" or none is the AI.
+ */
 export function tagAction(t: { key: string; tagName: string; addedBy?: string | null; addedAt: Date | string }, nameOf: (userId: string) => string | null): ConversationAction {
-  const byAi = !t.addedBy || t.addedBy === "ai";
+  const byAi = !t.addedBy || t.addedBy === "ai" || t.addedBy === "ai_agent";
   return { id: `tag_${t.key}`, phase: "live", kind: "tag_added", status: "done", integration: "internal", labelKey: "tagging_customer", tool: "tag", detail: { tag: clip(t.tagName), byName: byAi ? null : nameOf(String(t.addedBy)) }, at: ISO(t.addedAt) ?? new Date(0).toISOString() };
 }
 
