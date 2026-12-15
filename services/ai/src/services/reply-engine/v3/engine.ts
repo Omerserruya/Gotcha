@@ -119,6 +119,7 @@ export const LATE_FOLLOW_UP_NOTE = [
   "## The store's photo check has now finished",
   "You already answered the customer's last message without knowing which store product is in her picture. The check above has now found it.",
   "Write ONE short follow-up message: say you found the item in her picture and name it by its name from the note (its card is shown with the message). Do not repeat what you already said, do not greet again, do not ask her to wait, and never set handoff.",
+  "Keep the voice of your first reply (\"we\" unless it said \"I\"), and speak to the customer in the plural unless the context says her address.",
 ].join("\n");
 
 /** The message row a picture to match came from (its id is the follow-up's key). */
@@ -955,6 +956,39 @@ const pageKey = (u: string): string => {
   try { x = decodeURI(x); } catch { /* as it is */ }
   return x.replace(/[?#].*$/, "").replace(/\/+$/, "").replace(/^https?:\/\/(?:www\.)?/i, "").toLowerCase();
 };
+/**
+ * The customer's voice fixes of a reply, in code (Supervisor 2026-12-15, the late-match proof):
+ * - look-alikes (a medium match) never open with a yes: "כן, זה נראה כמו X או Y" says we have her item;
+ * - a past-tense "you" in the singular ("איזה מהם התכוונת?") to a customer whose address is not known: the plural,
+ *   as the rest of the reply speaks to her ("התכוונתם");
+ * - our own voice in the plural where the turn speaks as "we" ("אנחנו בודקים", then "לא הצלחתי"): "לא הצלחנו".
+ */
+const YES_OPENING = /^\s*(?:כן|yes|yep|yeah)\s*(?:[,.!:\-–]\s*|\s+(?=[\u0590-\u05FFA-Za-z]))/iu;
+export function withoutYesOpening(reply: string): string {
+  const t = String(reply ?? "");
+  return YES_OPENING.test(t) ? t.replace(YES_OPENING, "") : t;
+}
+/** Second-person singular past forms that are nothing else (no noun spelled the same), to their plural. */
+const YOU_PAST_PLURAL: Record<string, string> = {
+  התכוונת: "התכוונתם", חיפשת: "חיפשתם", רצית: "רציתם", ראית: "ראיתם", התעניינת: "התעניינתם", קנית: "קניתם", ביקשת: "ביקשתם", שלחת: "שלחתם", בחרת: "בחרתם",
+};
+const YOU_PAST = new RegExp(`(?<![\u0590-\u05FF])([וש]?)(${Object.keys(YOU_PAST_PLURAL).join("|")})(?![\u0590-\u05FF])`, "gu");
+export function pluralPastYou(reply: string): string {
+  return String(reply ?? "").replace(YOU_PAST, (_m, lead: string, w: string) => `${lead}${YOU_PAST_PLURAL[w]}`);
+}
+/** Our own first-person singular past forms, to "we". */
+const WE_PAST_PLURAL: Record<string, string> = {
+  הצלחתי: "הצלחנו", מצאתי: "מצאנו", בדקתי: "בדקנו", זיהיתי: "זיהינו", ראיתי: "ראינו", חיפשתי: "חיפשנו", הבנתי: "הבנו", שלחתי: "שלחנו", הספקתי: "הספקנו",
+};
+const WE_PAST = new RegExp(`(?<![\u0590-\u05FF])([וש]?)(${Object.keys(WE_PAST_PLURAL).join("|")})(?![\u0590-\u05FF])`, "gu");
+export function ourVoicePlural(reply: string): string {
+  return String(reply ?? "").replace(WE_PAST, (_m, lead: string, w: string) => `${lead}${WE_PAST_PLURAL[w]}`);
+}
+/** The bot's earlier lines speak as "I" (then the follow-up keeps "I"); otherwise "we" is the voice. */
+export function speaksAsI(bodies: string[]): boolean {
+  const t = bodies.join("\n");
+  return /(?<![\u0590-\u05FF])(?:אני|[וש]?(?:בדקתי|מצאתי|הצלחתי|ראיתי|אבדוק|אחפש))(?![\u0590-\u05FF])/u.test(t) && !/(?<![\u0590-\u05FF])(?:אנחנו|בודקים|נבדוק|מצאנו)(?![\u0590-\u05FF])/u.test(t);
+}
 /** The reply without the links of the products its cards show (each card carries its own); a colon left before a cut
  * link goes too. Links of anything else stay. */
 export function withoutCardLinks(reply: string, cards: Array<{ messageType?: string; metadata?: unknown }>): { text: string; dropped: number } {
@@ -3352,6 +3386,14 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   if (structuredMessages.length && reply && !handoff) {
     const cut = withoutCardLinks(reply, structuredMessages);
     if (cut.dropped) { reply = cut.text; (trace as any).cardLinkCut = cut.dropped; }
+  }
+  // The voice fixes (withoutYesOpening, pluralPastYou, ourVoicePlural), Hebrew only and never on a hand-over line.
+  if (reply && !handoff && locale === "he") {
+    const before = reply;
+    if (matched?.confidence === "medium" && matched.products.length > 1) reply = withoutYesOpening(reply);
+    if (!feminine) reply = pluralPastYou(reply);
+    if (input.lateFollowUp && !speaksAsI(input.lateFollowUp.sentBodies)) reply = ourVoicePlural(reply);
+    if (reply !== before) (trace as any).voiceFixed = true;
   }
   if (!(trace as any).cardIds && Array.isArray(out?.products) && (out!.products as unknown[]).length) (trace as any).cardIds = { given: (out!.products as unknown[]).length, why: "why" in cardChoice ? cardChoice.why : "no_pick" };
   // Not "cards": v2's trace.cards is its list of PRODUCT_n keys, and the replay report reads both.
