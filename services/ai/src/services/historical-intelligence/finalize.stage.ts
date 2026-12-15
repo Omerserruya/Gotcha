@@ -11,6 +11,7 @@ import {
   type EmailJobData,
 } from "@chatcenter/shared";
 import { recordEvent, type StageResult } from "./stage-utils";
+import { importNoNotify } from "./llm";
 
 /**
  * Close the import and tell the owner, once.
@@ -88,9 +89,11 @@ export async function runFinalizeStage(args: {
   }
 
   // A Glassix import gets its own words (Omer approved the copy 2026-12-07, "GOTCHA למד").
-  const recipients = await resolveOwners(tenantId);
+  // The A/B harness runs real imports on a test tenant: no email (HISTORICAL_IMPORT_NO_NOTIFY, 2026-12-15).
+  const noNotify = importNoNotify();
+  const recipients = noNotify ? [] : await resolveOwners(tenantId);
   if (recipients.length === 0) {
-    await recordEvent(importId, "EMAIL", "SKIPPED", "no owner to notify");
+    await recordEvent(importId, "EMAIL", "SKIPPED", noNotify ? "no-notify flag" : "no owner to notify");
   } else {
     const summary = (importRow.summary ?? {}) as Record<string, any>;
     const topics = Array.isArray(importRow.topTopics) ? (importRow.topTopics as any[]) : [];

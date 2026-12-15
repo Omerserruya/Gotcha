@@ -243,6 +243,7 @@ export async function runBrandVoiceStage(args: {
     system: VOICE_SYSTEM_PROMPT + languageDirective(language),
     user: `${renderVoiceStats(stats)}\n\n${renderSituationEvidence(pairs)}`,
     feature: "historical_brand_voice",
+    tier: "voice",
     maxTokens: 2000,
   });
   // Critique, don't copy: what is left is the business at its best; guidance with no line left means nothing usable.
