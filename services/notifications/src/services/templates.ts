@@ -217,7 +217,10 @@ const TEMPLATES: Record<SystemEventType, TemplateFn> = {
       : kind === "auth"
         ? { title: `${name || "מערכת מחוברת"}: צריך לחבר מחדש`, body: `${name || "המערכת המחוברת"} דחתה את הגישה של GOTCHA, ולכן אי אפשר להשתמש בה עד שתחובר מחדש.` }
         : { title: `${name || "מערכת מחוברת"}: הפניות נכשלות`, body: `רוב הפניות ל${name ? `-${name}` : "מערכת המחוברת"} בשעות האחרונות נכשלו. כדאי לבדוק את החיבור.` };
-    return { en, he, link: "/settings/systems" };
+    // The same place as the Home card's Fix (Supervisor 2026-12-15); the systems page only when the slug is unknown.
+    const slug = String(e.data.slug ?? "").toLowerCase();
+    const link = /^[a-z0-9_-]{1,40}$/.test(slug) ? `/studio/capabilities?system=${slug}` : "/settings/systems";
+    return { en, he, link };
   },
 
   "integration.check_failed": (e) => {
