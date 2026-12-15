@@ -18,12 +18,22 @@ import { prisma } from "@chatcenter/shared";
 import { matchProductFromImage, type MatchResult } from "../../visual-match.service";
 import { analyzeVideo, type VideoAnalysis } from "../../video-analysis.service";
 
+/**
+ * A wait from the env: a number of ms, or the default when the var is absent OR blank (2026-12-15, P0 on dev: the var
+ * was "unset" as VISUAL_MATCH_WAIT_MS= in .env, Number("") is 0, and every photo turn waited 0 ms for its match).
+ */
+function envMs(raw: unknown): number | null {
+  const t = String(raw ?? "").trim();
+  if (!t) return null;
+  const n = Number(t);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
 export function visualMatchWaitMs(env: NodeJS.ProcessEnv = process.env): number {
-  const n = Number(env.VISUAL_MATCH_WAIT_MS);
+  const n = envMs(env.VISUAL_MATCH_WAIT_MS);
   // 15 s (2026-12-14, test org live set: with 10 s the match was late on 11 of 22 photos, and the reply then said 7 times
   // that the store does not carry an item it does). The reply itself takes 12 to 22 s, so the wait adds time only when
   // the match is slower than the reply. Only a turn with a picture waits for it.
-  return Number.isFinite(n) && n >= 0 ? n : 15000;
+  return n ?? 15000;
 }
 /**
  * A video's wait (2026-12-15, P0, Omer's story reply on dev: frames, speech and a description took 17 s, the 15 s photo
@@ -32,8 +42,7 @@ export function visualMatchWaitMs(env: NodeJS.ProcessEnv = process.env): number 
  * its time after it: set it to 40 s where videos are matched.
  */
 export function visualVideoWaitMs(env: NodeJS.ProcessEnv = process.env): number {
-  const n = Number(env.VISUAL_MATCH_VIDEO_WAIT_MS);
-  return Number.isFinite(n) && n >= 0 ? n : Math.max(22000, visualMatchWaitMs(env));
+  return envMs(env.VISUAL_MATCH_VIDEO_WAIT_MS) ?? Math.max(22000, visualMatchWaitMs(env));
 }
 /** A look's items carded with the reply, at most (Backend-Team 12-14: medium stays at 3). */
 export const LOOK_CARDS_MAX = 4;

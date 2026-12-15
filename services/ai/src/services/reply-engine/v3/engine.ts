@@ -1320,8 +1320,11 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // a photo of her last few messages (a question a turn later is about it; a late match finished since is cached by
   // message id, so it comes back at once). Only for tenants with product cards on; a turn the model skips ignores it.
   const ownTurnRows: any[] = (picked as any[]).length ? (picked as any[]) : (history as any[]).filter((m) => m.direction === "INBOUND").slice(-1);
+  // Her last few MESSAGES, not rows (2026-12-15, P0 cf72710c: the reply and its card took two of four rows, and the
+  // story she asked about a turn later fell out of reach, so no match ran and the reply denied the item).
+  const ownPic = visualMatchOn() && messagingCardsEnabled(input.tenantId) ? pictureToMatch(ownTurnRows) : null;
   const matchPic = visualMatchOn() && messagingCardsEnabled(input.tenantId)
-    ? pictureToMatch(ownTurnRows) ?? pictureToMatch((history as any[]).slice(-PHOTO_FOLLOW_UP_ROWS).filter((m) => m?.direction === "INBOUND"))
+    ? ownPic ?? pictureToMatch((history as any[]).filter((m) => m?.direction === "INBOUND").slice(-PHOTO_FOLLOW_UP_ROWS))
     : null;
   const matchStarted = Date.now();
   const matchP = matchPic ? matchTurnPicture(input.tenantId, matchPic, ownTurnRows.map((m) => String(m?.body ?? "")).filter(Boolean).join("\n") || null, d.visual) : null;
@@ -3290,6 +3293,10 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const tCards = d.now();
   const cardChoice = await (async (): Promise<{ pt: any; refs: CardRef[]; inPlay: ShownProduct[] } | { why: string }> => {
     if (handoff || !reply || skipModel || router !== "main" || discovery.hold || discovery.noCards || (trace as any).damaged) return { why: "not_an_answer" };
+    // A new picture in this turn whose match is not in (2026-12-15, P0 0b9623da: the striped shirt's "we're checking"
+    // went out with the bomber jacket of an earlier turn, carded from state): the picture is the focus now, and no
+    // earlier product is carded with it. Its products come with the follow-up.
+    if (ownPic && !matched && !input.lateFollowUp) return { why: "picture_pending" };
     const tPt = d.now();
     const pt = await productTurnP;
     stageMs.post_product_turn_ms = d.now() - tPt;
