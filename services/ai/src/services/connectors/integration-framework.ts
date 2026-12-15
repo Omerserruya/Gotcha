@@ -1282,6 +1282,9 @@ export async function executeAdapterTool(opts: {
       if (noSelector && opts.conversationId) {
         return { ok: false, failure: "refused", reason: guard.noIdentityReason(await guard.orderVerificationOn(opts.tenantId, opts.conversationId)) };
       }
+      // An order opened by a pair is read, never changed (2026-12-15).
+      const readOnly = guard.pairOnlyRefusal(guardIdentity, slug, toolName);
+      if (readOnly) return { ok: false, failure: "refused", reason: readOnly };
       // A phone number given as the order number is never one (2026-12-15).
       const ref = (opts.args as any)?.order_id ?? (opts.args as any)?.order_number ?? (opts.args as any)?.order_name;
       if (ref != null && guard.phoneShapedOrderRef(ref)) {
@@ -1312,6 +1315,8 @@ export async function executeAdapterTool(opts: {
           args: opts.args as Record<string, any>,
           provider: slug === "woocommerce" ? "woocommerce" : "shopify",
         });
+        const ask = await guard.pairAskFor(guardIdentity, opts.tenantId, opts.conversationId);
+        if (ask) return { ok: false, failure: "refused", reason: ask };
         return {
           ok: false,
           failure: "refused",
@@ -1549,6 +1554,8 @@ export async function executeAdapterTool(opts: {
           args: opts.args as Record<string, any>,
           provider: slug === "woocommerce" ? "woocommerce" : "shopify",
         });
+        const ask = await guard.pairAskFor(guardIdentity, opts.tenantId, opts.conversationId);
+        if (ask) return { ok: false, failure: "refused", reason: ask };
         return {
           ok: false,
           failure: "refused",
@@ -1558,7 +1565,8 @@ export async function executeAdapterTool(opts: {
             "to the contact details already stored on that account, or a human agent.",
         };
       }
-      result = post.result;
+      // An order opened by its number and the phone or email on it: never its personal details (2026-12-15).
+      result = guard.redactPairOrder(guardIdentity, post.result, slug === "woocommerce" || slug === "konimbo" ? "woocommerce" : "shopify");
       // A guest order of theirs may carry another identifier of theirs (the
       // checkout email): link it the way any identifier is linked. Off the
       // reply's path.

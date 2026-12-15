@@ -77,14 +77,32 @@ const run = (tool: string, args: Record<string, unknown>) =>
   executeAdapterTool({ tenantId: "t1", conversationId: "conv1", accessScope: "customer", toolFunctionName: `woocommerce.${tool}`, args });
 
 describe("★ my orders on a channel that proves nothing", () => {
-  it("verification off: refused before the store is asked; the model may ask for nothing it cannot use", async () => {
+  it("★ verification off: refused before the store is asked; the ask is the order number AND the phone or email on it, no hand-over (Omer 2026-12-15)", async () => {
     conversation("WEBCHAT", "web-visitor-1", false);
     const r: any = await run("list_customer_orders", {});
     expect(r).toMatchObject({ ok: false, failure: "refused" });
     expect(r.reason).toMatch(/^no_customer_identity:/);
-    expect(r.reason).toContain("Do not ask for an order number, a phone number or an email address");
-    expect(r.reason).toContain("hand the order question to the team");
+    expect(r.reason).toContain("Ask for both in one question: the order number, and the phone number or email the order was placed with");
+    expect(r.reason).toContain("do not look the order up yourself");
+    expect(r.reason).toContain("only if the customer asks for a person");
+    expect(r.reason).not.toMatch(/hand the order question to the team/);
     expect(calls).toHaveLength(0);
+  });
+
+  it("★ verification off: another customer's order fetched by number is refused with the same ask, never 'a person'", async () => {
+    conversation("WEBCHAT", "web-visitor-1", false);
+    store({ id: 5001, number: "5001", status: "processing", billing: { phone: "0529999999", email: "other@x.com" } });
+    const r: any = await run("get_order", { order_id: "5001" });
+    expect(r).toMatchObject({ ok: false, failure: "refused" });
+    expect(r.reason).toMatch(/^no_customer_identity:/);
+    expect(JSON.stringify(r)).not.toContain("other@x.com");
+  });
+
+  it("verification on: the cross-customer refusal keeps its words", async () => {
+    conversation("WEBCHAT", "web-visitor-1", true);
+    store({ id: 5001, number: "5001", status: "processing", billing: { phone: "0529999999", email: "other@x.com" } });
+    const r: any = await run("get_order", { order_id: "5001" });
+    expect(r.reason).toMatch(/^access_denied_cross_customer/);
   });
 
   it("verification on: the order number is the one thing to ask for", async () => {
