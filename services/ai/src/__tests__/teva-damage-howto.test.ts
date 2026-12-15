@@ -5,11 +5,32 @@
  */
 import { describe, it, expect } from "vitest";
 import { damagedCase } from "../services/reply-engine/v3/edges";
-import { damagedItem } from "../services/reply-engine/gates";
+import { damagedItem, useRisk } from "../services/reply-engine/gates";
 import { tooLongForVoice, HOW_TO_ASK, howToLimit, tooLongLimit } from "../services/historical-intelligence/voice-examples";
 
 const T1 = "שלום, אני מנסה להתחבר מהמספר הזה לאתר ולא מצליח לגבי חבר מועדון";
 const T2 = "זה לא עובד לכן אני פונה";
+
+describe("★ Support's audit 2026-12-15: \"it doesn't work\" after our own login or invoice reply; the stop-use line only on a risk", () => {
+  it("our last reply was about logging in or the invoice: \"זה לא עובד\" is no damaged item", () => {
+    expect(damagedCase(T2, [], ["מתחברים עם מספר נייד. אם התקלה נמשכת, הזמנה באשראי טלפוני תטופל ידנית."])).toBe(false);
+    expect(damagedCase("זה לא עובד", [], ["החשבונית נשלחת במייל אחרי המשלוח."])).toBe(false);
+    expect(damagedCase("כרטיס האשראי לא עובד", [])).toBe(false);
+    // Our reply about a product: still damaged.
+    expect(damagedCase("זה לא עובד", [], ["הבלנדר מגיע עם שתי כוסות."])).toBe(true);
+  });
+  it("a damaged delivery is no risk in use; harm and a problem in use are", () => {
+    expect(useRisk(["הי השטיח הגיע פגום עם חתך הצד לכל האורך"])).toBe(false);
+    expect(useRisk(["המשטח הגיע סדוק. איך מחליפים אותו?"])).toBe(false);
+    expect(useRisk(["חסר צ׳ארם בהזמנה"])).toBe(false);
+    expect(useRisk(["המוצר הגיע שבור"])).toBe(false);
+    expect(useRisk(["כאשר אני פותחת המכסה, המכשיר מתהפך אחורה"])).toBe(true);
+    expect(useRisk(["הילד נחתך מהקצה של המשטח"])).toBe(true);
+    expect(useRisk(["יצא עשן מהמכשיר"])).toBe(true);
+    expect(useRisk(["it caught fire"])).toBe(true);
+    expect(useRisk(["it keeps slipping off the counter"])).toBe(true);
+  });
+});
 
 describe("★ (1) a login that does not work is not a damaged item", () => {
   it("the Teva turn: not damaged", () => {

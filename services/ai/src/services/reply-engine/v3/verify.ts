@@ -312,6 +312,20 @@ export function budgetFiguresSaidBack(reply: string, customerSaid: string | unde
   }
   return out;
 }
+/**
+ * Prices she listed herself, said back to her (2026-12-15, Support's audit: a supplier's own price list, "1590 ל-10
+ * סרטונים 2190-15 סרטונים", acknowledged back, was the hand-over line). Only a message of hers that states two or more
+ * figures and asks nothing: a single figure she suggests ("300?") still needs a source.
+ */
+export function listedFiguresOfHers(customerSaid: string | undefined): Set<string> {
+  const out = new Set<string>();
+  for (const line of String(customerSaid ?? "").split(/\n+/)) {
+    if (/[?？]/.test(line)) continue;
+    const figs = [...customerFigures(line)].filter((n) => Number(n) >= 10);
+    if (figs.length >= 2) for (const n of figs) out.add(n);
+  }
+  return out;
+}
 const PRICE_IN_TEXT = /(?:₪\s*\d|\d[\d,.]*\s*(?:₪|ש"ח|ש״ח|שח|nis|ils|\$|usd|eur|€))/iu;
 
 /**
@@ -564,6 +578,7 @@ export function verifyTurn(i: { reply: string; claims: V3Claim[]; sources: Map<s
     // "בתקציב של עד 10,000 ש״ח" and was cut to a bare question): a figure she wrote, in a sentence about her budget, is
     // hers. Never a product's price she suggested ("300?" "כן, 300 ש״ח" still needs a source).
     for (const n of budgetFiguresSaidBack(reply, i.customerSaid)) have.add(n);
+    for (const n of listedFiguresOfHers(i.customerSaid)) have.add(n);
     if (!said.length || !said.every((n) => have.has(n))) failed.push({ reason: "the reply states a price it did not declare as a claim with its source" });
   }
   // Every other sensitive fact found in the text in code (2026-11-23, prod replay: 124 of 150 turns declared no

@@ -114,76 +114,38 @@ describe("★ v3 checks the business's length, its opening, and a range the know
     expect((d.generate.mock.calls[1] as any)[0].messages.at(-1).content).toMatch(/opens a conversation with a greeting/);
     expect(r.reply).toBe("היי! קיבלנו את המידות, תודה.");
   });
-  it("★ far longer than the business writes: re-asked, and the trace says how long each draft was", async () => {
+  it("★ a long reply is never re-asked for its length (2026-12-15, Support's audit): one call, sent as it is", async () => {
     H.company = { organizationName: "ALEA", observedVoice: voice5 };
     H.history = [{ direction: "OUTBOUND", body: "היי!", createdAt: new Date(Date.now() - 60_000) }];
-    // Past the 30-word floor (2026-11-29): a reply under it is never "far longer".
-    const long = "היי, תודה רבה על הפנייה שלך אלינו היום, אנחנו שמחים מאוד לעזור לך בכל שאלה שיש לך על המוצרים ואנחנו כאן בשבילך גם בטלפון, במייל ובצ׳אט באתר, בכל ימות השבוע מהבוקר ועד הערב, עם צוות שמכיר היטב את כל המוצרים שלנו";
-    const d = deps([respond({ reply: long }), respond({ reply: "היי! בשמחה, על מה רציתם לשאול?" }, "r2")]);
+    const long = "תודה רבה על הפנייה שלך אלינו היום, אנחנו שמחים מאוד לעזור לך בכל שאלה שיש לך על המוצרים ואנחנו כאן בשבילך גם בטלפון, במייל ובצ׳אט באתר, בכל ימות השבוע מהבוקר ועד הערב, עם צוות שמכיר היטב את כל המוצרים שלנו";
+    const d = deps([respond({ reply: long })]);
     const r = await runV3Turn({ ...IN, incomingMessage: "רציתי לשאול משהו" } as any, d);
-    expect((d.generate.mock.calls[1] as any)[0].messages.at(-1).content).toMatch(/far longer than this business writes/);
-    const t = (r.trace as any).tooLong;
-    expect(t.fired).toBe(true);
-    expect(t.firstWords).toBeGreaterThan(12);
-    expect(t.sentWords).toBe(String(r.reply).split(/\s+/).filter(Boolean).length);
-    expect(t.sentWords).toBeLessThan(t.firstWords);
-  });
-});
-
-describe("★ length is style, never a hand-over (2026-11-26, replay of 3470dd85, Teva \"יש מבצעים או הטבות למועדון?\")", () => {
-  beforeEach(() => {
-    H.company = { organizationName: "Teva", observedVoice: renderObservedVoice({ summary: "קצר וחם.", guidance: "- היי", emojiPalette: [] }, [], { medianWords: 5 }) };
-  });
-  const turn = (q: string) => { H.history = [{ direction: "OUTBOUND", body: "היי!", createdAt: new Date(Date.now() - 60_000) }]; return { ...IN, incomingMessage: q } as any; };
-  const LONG = "היי! אפשר להצטרף למועדון הלקוחות שלנו דרך האתר, ומי שמצטרפים מקבלים עדכונים על מבצעים, הטבות לחברי המועדון, הנחות מיוחדות לחגים ולימי הולדת, וגם גישה מוקדמת למוצרים חדשים שמגיעים לחנות לפני כולם, כך שכדאי מאוד להצטרף כבר עכשיו.";
-  it("★ too long twice: the second draft goes out, no hand-over", async () => {
-    const LONG2 = LONG.replace("כבר עכשיו", "היום באתר שלנו");
-    const d = deps([respond({ reply: LONG }), respond({ reply: LONG2 })], { knowledge: vi.fn(async () => "") });
-    const r = await runV3Turn(turn("יש מבצעים או הטבות למועדון?"), d);
-    // Our "היי!" a minute ago: the repeated opener goes (2026-11-28, no greeting mid-conversation).
-    expect(r.reply).toBe(LONG2.replace(/^היי! /, ""));
-    expect((r.trace as any).lengthAccepted).toBe(true);
+    expect(d.generate).toHaveBeenCalledTimes(1);
+    expect(r.reply).toBe(long);
+    expect((r.trace as any).tooLong).toBeUndefined();
     expect(r.trace.outcome).not.toBe("handoff");
-  });
-  it("too long, then a shorter draft with a gendered address: since 2026-12-03 it is made neutral in code and goes; never a hand-over", async () => {
-    const d = deps([respond({ reply: LONG }), respond({ reply: "היי! מה צריך?" })], { knowledge: vi.fn(async () => "") });
-    const r = await runV3Turn(turn("יש מבצעים או הטבות למועדון?"), d);
-    expect(r.handoff).toBeNull();
-    expect(String(r.reply)).not.toMatch(/צריך\?/);
-    expect((r.trace as any).addressFixed).toBeGreaterThanOrEqual(1);
-  });
-  it("too long, then short: the short one, as before", async () => {
-    const d = deps([respond({ reply: LONG }), respond({ reply: "היי! אפשר להצטרף למועדון באתר ולקבל הטבות." })], { knowledge: vi.fn(async () => "") });
-    const r = await runV3Turn(turn("יש מבצעים או הטבות למועדון?"), d);
-    expect(r.reply).toBe("אפשר להצטרף למועדון באתר ולקבל הטבות.");
-    expect((r.trace as any).lengthAccepted).toBeUndefined();
+    // No word-count target anywhere in what the model reads; the voice's other lines stay.
+    const sent = JSON.stringify((d.generate.mock.calls[0] as any)[0].messages);
+    expect(sent).not.toMatch(/Reply length/);
+    expect(sent).toMatch(/קצר וחם/);
+    expect(sent).toMatch(/reasonable length and to the point/);
   });
 });
 
-describe("★ the length re-ask gives its target (2026-11-28, replay of 0af15c3e: 5 second drafts still too long)", () => {
-  it("the word limit, and one short reply of theirs as its measure; the reason keeps its start", async () => {
-    const { lengthReason, styleOnlyFailure } = await import("../services/reply-engine/v3/engine");
-    const r = lengthReason(5, ["היי! כן, יש במלאי 🙂", "בוקר טוב, ההזמנה יוצאת היום ותגיע תוך יומיים לכתובת שמסרת לנו בהזמנה באתר", "כן"]);
-    expect(r).toMatch(/^the reply is far longer than this business writes/);
-    // 2N + 2 with a floor of 8 (2026-11-29 at 30; 16 on 2026-11-30; 8 since 2026-12-01): N = 5 gives 12.
-    expect(r).toContain("at most 12 words");
-    expect(r).toContain("\"היי! כן, יש במלאי 🙂\"");
-    expect(r).not.toContain("ההזמנה יוצאת");
-    expect(styleOnlyFailure({ failed: [{ reason: r }] })).toBe(true);
-    expect(lengthReason(5, [])).toContain("at most 12 words");
-    expect(lengthReason(20, [])).toContain("at most 42 words");
-  });
-  it("★ on the turn: the re-ask the model gets says the number", async () => {
-    H.company = { organizationName: "Teva", observedVoice: renderObservedVoice({ summary: "קצר וחם.", guidance: "- היי", emojiPalette: [] }, [], { medianWords: 5 }) };
-    H.history = [];
-    const LONG = "אפשר להצטרף למועדון הלקוחות שלנו דרך האתר, ומי שמצטרפים מקבלים עדכונים על מבצעים, הטבות לחברי המועדון, הנחות מיוחדות לחגים ולימי הולדת, וגם גישה מוקדמת למוצרים חדשים ואנחנו כאן בשבילך גם בטלפון, במייל ובצ׳אט באתר, בכל ימות השבוע מהבוקר ועד הערב, עם צוות שמכיר היטב את כל המוצרים שלנו.";
-    const d = deps([respond({ reply: LONG }), respond({ reply: "אפשר להצטרף באתר ולקבל הטבות." }, "r2")], { knowledge: vi.fn(async () => "") });
-    await runV3Turn({ ...IN, incomingMessage: "יש הטבות למועדון?" } as any, d);
-    expect((d.generate.mock.calls[1] as any)[0].messages.at(-1).content).toMatch(/at most 12 words/);
+describe("★ no word-count target reaches the model (2026-12-15: a learned \"usually 4 words\" gave telegraphic replies)", () => {
+  it("the voice's length line is dropped, and the reply rule asks for a reasonable, full answer", async () => {
+    const { voiceWithoutLength } = await import("../services/historical-intelligence/voice-examples");
+    const v = renderObservedVoice({ summary: "קצר וחם.", guidance: "- היי", emojiPalette: [] }, [], { medianWords: 4 });
+    expect(v).toMatch(/- Reply length: usually 4 words/);
+    expect(voiceWithoutLength(v)).not.toMatch(/Reply length/);
+    expect(voiceWithoutLength(v)).toMatch(/קצר וחם/);
+    expect(voiceWithoutLength(null)).toBeNull();
+    const { V3_RULES } = await import("../services/reply-engine/v3/prompt");
+    expect(V3_RULES).toMatch(/reasonable length and to the point/);
   });
 });
 
-describe("★ length beside a failed fact never hands over by itself (2026-11-28, replay of 1f69cbef: \"size not declared\" + \"far longer\")", () => {
+describe("★ a long draft with a failed fact never hands over by itself (2026-11-28, replay of 1f69cbef: \"size not declared\" + \"far longer\")", () => {
   it("statesUndeclared finds the sentence by the check's own pattern", async () => {
     const { statesUndeclared } = await import("../services/reply-engine/v3/verify");
     const r = "the reply states a size it did not declare as a claim with its source";
@@ -191,7 +153,7 @@ describe("★ length beside a failed fact never hands over by itself (2026-11-28
     expect(statesUndeclared(r, "אפשר להזמין באתר.")).toBe(false);
     expect(statesUndeclared("the reply states a price it did not declare as a claim with its source", "זה 99 ש״ח.")).toBe(true);
   });
-  it("★ twice a size undeclared and too long: the size sentence goes, the rest is sent long, no hand-over", async () => {
+  it("★ twice a size undeclared in a long draft: the size sentence goes, the rest is sent, no hand-over", async () => {
     H.company = { organizationName: "Teva", observedVoice: renderObservedVoice({ summary: "קצר וחם.", guidance: "- היי", emojiPalette: [] }, [], { medianWords: 5 }) };
     H.history = [];
     const D = "המשטח מגיע במידות 50 ס״מ. אפשר להזמין אותו באתר שלנו בקלות, לבחור את הצבע שמתאים לכם, ולקבל אותו עד הבית תוך כמה ימי עסקים בלבד, עם אפשרות להחזרה אם משהו לא מתאים ואנחנו כאן בשבילך גם בטלפון, במייל ובצ׳אט באתר, בכל ימות השבוע מהבוקר ועד הערב, עם צוות שמכיר היטב את כל המוצרים שלנו.";
@@ -200,7 +162,6 @@ describe("★ length beside a failed fact never hands over by itself (2026-11-28
     expect(r.trace.outcome).not.toBe("handoff");
     expect(r.reply).not.toMatch(/50 ס״מ/);
     expect(r.reply).toMatch(/אפשר להזמין אותו באתר/);
-    expect((r.trace as any).lengthAccepted).toBe(true);
   });
 });
 

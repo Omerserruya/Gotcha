@@ -17,7 +17,7 @@ export const V3_OWNER_HANDOVER_HOW =
   "When one of these is the reason, set handoff with a short reason that names the rule's number (\"owner rule 1: ...\"). " +
   "Write nothing about a person or the team: the code adds the hand-over line. When none of them is the reason, answer as usual.";
 
-export const V3_PROMPT_VERSION = "reply-engine-v3.15";
+export const V3_PROMPT_VERSION = "reply-engine-v3.16";
 
 /** The respond tool's products field (shadow, 2026-12-09): V3_CARD_IDS=off drops it and its rule (the drift replay's A side). */
 export const cardIdsOn = () => String(process.env.V3_CARD_IDS ?? "").toLowerCase() !== "off";
@@ -33,7 +33,9 @@ Answer with ONE call of the respond tool, unless the context lacks something a c
 that tool first, and respond after its result. Never call a tool for a greeting, a thanks or a yes/no.
 
 respond fields:
-- reply: the message to the customer, short, in the customer's language.
+- reply: the message to the customer, in the customer's language. A reasonable length and to the point: no rambling,
+  no filler, nothing the customer did not ask about; but a full answer when one is needed (every step of a how-to,
+  every item she asked about).
 - answered: "yes" when a source answers what the customer asked, "partly" when a source answers part of it and you say
   the rest is not stated, "no" when no source answers it, "asking" for a greeting, small talk or one question back.
   "no" with handoff null is never right: when nothing answers it, set handoff (missing_fact) and write no "not stated".
