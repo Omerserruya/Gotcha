@@ -12,7 +12,7 @@ describe('notifiable events', () => {
   it('offers exactly the 24 that are both templated and emitted', () => {
     // 23 since conversation.waiting (Backend 2ac65631); 24 with
     // member.joined_by_domain (self sign-up's domain join, 2026-11-22).
-    expect(NOTIFIABLE_EVENTS).toHaveLength(24);
+    expect(NOTIFIABLE_EVENTS).toHaveLength(25);
   });
 
   it('★ a domain join is work, named in the approved words', () => {

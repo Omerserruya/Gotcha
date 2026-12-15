@@ -40,7 +40,8 @@
       "waiting": "A customer is waiting for a reply"
     },
     "integration": {
-      "check_failed": "A business system's credentials were rejected"
+      "check_failed": "A business system's credentials were rejected",
+      "alert": "A business system needs attention: disconnected, out of plan, or failing again and again"
     },
     "broadcast": {
       "completed": "A campaign finishes sending"

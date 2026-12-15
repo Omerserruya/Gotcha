@@ -76,6 +76,13 @@ export const NOTIFIABLE_EVENTS: readonly NotifiableEvent[] = [
    * that does not exist.
    */
   { type: 'integration.check_failed', family: 'systems', hasSourceCaveat: true },
+  /*
+   * Backend 503533da7 (2026-12-15): a connected system starts needing someone
+   * - its credentials refused, its plan used up, or its calls failing (the
+   * rules of /api/integrations/health). Rung where the change is seen, once
+   * per system and kind a day. In-app, to admins. This one IS the watch.
+   */
+  { type: 'integration.alert', family: 'systems' },
 
   // ── Commerce ──────────────────────────────────────────────────────
   /*

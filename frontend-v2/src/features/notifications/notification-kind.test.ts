@@ -12,6 +12,8 @@ describe('★ 01d - kinds from the catalogue’s keys, never guessed', () => {
     ['conversation.escalated', 'decision'],
     ['tool.action_failed', 'broken'],
     ['integration.check_failed', 'broken'],
+    // A system starts needing someone (Backend 503533da7): broken, like its test failing.
+    ['integration.alert', 'broken'],
     ['credit.auto_purchase_failed', 'broken'],
     ['broadcast.completed', null],
     ['lead.created', null],
