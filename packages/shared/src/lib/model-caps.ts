@@ -146,7 +146,8 @@ export function classifyRefusal(err: any, req: Record<string, any> = {}): Refusa
   }
   // The responses route's wording names the refused value, not the param ("'minimal' is not supported with the
   // 'gpt-6-luna' model. Supported values are: ..."): the request's own effort, quoted, is the param.
-  const effortQuoted = typeof req.reasoning_effort === "string" && message.includes(`'${req.reasoning_effort}'`) && /supported values are/i.test(message);
+  const refusedValue = /'([a-z]+)' is not supported/i.exec(message)?.[1]?.toLowerCase();
+  const effortQuoted = typeof req.reasoning_effort === "string" && refusedValue === req.reasoning_effort.toLowerCase() && /supported values are/i.test(message);
   const param = unsupportedParam(err) ?? (effortQuoted && /unsupported_value|unsupported value/i.test(String(err?.code ?? "") + " " + message) ? "reasoning_effort" : null);
   if (param === "reasoning_effort" && /unsupported_value|unsupported value/i.test(String(err?.code ?? "") + " " + message)) {
     const list = /supported values are:([^.]*)/i.exec(message)?.[1] ?? "";
