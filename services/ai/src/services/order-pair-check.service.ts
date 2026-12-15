@@ -55,7 +55,26 @@ export function pairIn(text: string, orderRefIn: (t: string) => string | null): 
   const phone = phoneIn(rest);
   // The phone's pieces leave the text, so none of them is read as the order number.
   if (phone) for (const piece of phone.split(" ")) rest = rest.replace(new RegExp(`(?<![\\d])${piece.replace(/[+()\-]/g, (c) => `\\${c}`)}(?![\\d])`), " ");
-  return { ref: orderRefIn(rest), phone, email };
+  return { ref: orderRefIn(rest) ?? pairRefIn(rest), phone, email };
+}
+
+/** An order word, then its number: "הזמנה 5001", "order no. 5001". */
+const CUED_REF = /(?:הזמנה|order)[^\d\n]{0,16}?(?<![\d₪$])(\d{3,12})(?![\d.,%₪$])(?!\s*(?:ש"ח|ש״ח|₪|שקל|nis|ils))/iu;
+/** A number standing alone, never a price, a date or a part of one. */
+const LONE_NUMBER = /(?<![\d.,:/\-+₪$])\d{3,12}(?![\d.,:/\-%₪$])/g;
+
+/**
+ * A short order number (Woo's are often 4 digits) that orderRefIn reads only with a "#". The pair is read only on
+ * an order question, so here a number after an order word, or the one number left once the phone and email are out,
+ * is the order number. Two numbers and no order word: none (never a guess).
+ */
+export function pairRefIn(rest: string): string | null {
+  const cued = CUED_REF.exec(rest)?.[1];
+  if (cued) return cued;
+  // Only in a short message ("5001", "5001 050..."): in a sentence a lone number is as likely a model or a size.
+  if (rest.trim().split(/\s+/).filter(Boolean).length > 4) return null;
+  const lone = rest.match(LONE_NUMBER) ?? [];
+  return lone.length === 1 ? lone[0] : null;
 }
 
 /** Every phone (as its last 9 digits) and email the store keeps on the order. */

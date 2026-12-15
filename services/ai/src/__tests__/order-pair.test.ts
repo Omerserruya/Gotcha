@@ -35,6 +35,11 @@ describe("the pair in the customer's words", () => {
     ["+972 52 999 9999 order 77001", { ref: "77001", phone: "+972 52 999 9999", email: null }],
     ["0529999999", { ref: null, phone: "0529999999", email: null }],
     ["המספר הזמנה 5001", { ref: "5001", phone: null, email: null }],
+    ["5001", { ref: "5001", phone: null, email: null }],
+    ["order no. 5001 dana@example.com", { ref: "5001", phone: null, email: "dana@example.com" }],
+    ["ההזמנה עלתה 350 ש\"ח", { ref: null, phone: null, email: null }],
+    ["5001 5002", { ref: null, phone: null, email: null }],
+    ["יש לכם את דגם 4410 במידה אחרת בבקשה", { ref: null, phone: null, email: null }],
   ])("%s", (text, want) => expect(pairIn(text, orderRefIn)).toEqual(want));
   it("an order number beside a phone stays the order number", () => {
     expect(phoneIn("12345 050 123 4567")).toBe("050 123 4567");
