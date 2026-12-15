@@ -1054,6 +1054,7 @@ describe("★ buttons: a branch per button and URL buttons (Omer A5, A7, 2026-12
     expect(codes(t, reply({ text: "x".repeat(2200), textVariants: ["y".repeat(2200)] }))).toEqual([]);
     expect(codes(t, reply({ textVariants: ["y".repeat(2201)] })).map((c) => c[0])).toEqual(["text_too_long"]);
     expect(codes(t, reply({ text: "x".repeat(2201) })).map((c) => c[0])).toEqual(["text_too_long"]);
+    expect(validateAutomation(t, reply({ text: "x".repeat(2201) }).nodes, reply({}).edges).errors[0]).toMatchObject({ code: "text_too_long", reason: "comment_reply", nodeId: "r" });
   });
 });
 

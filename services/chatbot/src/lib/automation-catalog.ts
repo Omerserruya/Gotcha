@@ -726,7 +726,7 @@ function nodeIssues(n: ANode, trigger: { type: string; config?: any } | null, ch
           else if (d.textVariants.length > COMMENT_TEXT_VARIANTS_MAX) out.push(err("too_many_text_variants", `At most ${COMMENT_TEXT_VARIANTS_MAX} other wordings.`));
         }
         const wordings = [d.text, ...(Array.isArray(d.textVariants) ? d.textVariants : [])].filter((t: unknown): t is string => typeof t === "string");
-        if (replyIn !== "dm" && wordings.some((t) => t.trim().length > COMMENT_REPLY_TEXT_MAX)) out.push(err("text_too_long", `A public reply is at most ${COMMENT_REPLY_TEXT_MAX} characters.`));
+        if (replyIn !== "dm" && wordings.some((t) => t.trim().length > COMMENT_REPLY_TEXT_MAX)) out.push({ ...err("text_too_long", `A public reply is at most ${COMMENT_REPLY_TEXT_MAX} characters.`), reason: "comment_reply" } as GraphIssue);
         if (replyIn !== "public" && empty(d.dmText)) out.push(err("dm_text_required", "Write the private message."));
       }
       break;
