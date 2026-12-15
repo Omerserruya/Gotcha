@@ -3256,6 +3256,22 @@ describe("★ which store product is in her picture: a fixed note, only when the
     expect((r.trace as any).mediumNamesAdded).toEqual(["2793", "2557"]);
     expect((sendShopifyProducts.mock.calls[0] as any)[0].products).toEqual([{ productId: "2793" }, { productId: "2557" }]);
   });
+  it("★ a sure match the reply names: its card only, not its whole family (Omer's retest db62c082: 1 named, 4 carded)", async () => {
+    const FAM = [["1047", "חולצת ואלרי פסים בז'/אפור"], ["1112", "חולצת ואלרי פסים שמנת/שחור"], ["1084", "חולצת ואלרי פסים חאקי/שמנת"], ["1023", "חולצת ואלרי פסים חום/כחול"]].map(([ref, title]) => ({ ref, title, url: null, handle: null }));
+    const said = "כן, זו חולצת ואלרי פסים בז׳/אפור. הקישור אליה מופיע בכרטיס.";
+    const d = photoTurn({ match: vi.fn(async () => result("high", [["1047", "חולצת ואלרי פסים בז'/אפור"]])) }, said);
+    const sendShopifyProducts = vi.fn(async () => ({ ok: true }));
+    (d as any).productTurn = vi.fn(async () => ({ sendShopifyProducts }));
+    (d as any).catalogue = vi.fn(() => FAM);
+    await runV3Turn({ ...IN, incomingMessage: "יש קישור לחולצה?" }, d);
+    expect(cardsOf(sendShopifyProducts)).toEqual(["1047"]);
+  });
+  it("★ a picture of her own in the turn: the product in play from earlier turns is not the focus (P0 4f6fac07)", async () => {
+    H.state = { ...H.state, facts: { "_v3.focus": "ג'קט בומבר דאלי חום כהה" }, offeredItems: [{ ref: "2849", title: "ג'קט בומבר דאלי חום כהה", at: new Date().toISOString() }] };
+    const d = photoTurn({ match: vi.fn(async () => result("high", [["1047", "חולצת ואלרי פסים בז'/אפור"]])) }, "זו חולצת ואלרי פסים בז׳/אפור.");
+    const r = await runV3Turn({ ...IN, incomingMessage: "ויש קישור לחולצה הזו?" }, d);
+    expect((r.trace as any).inPlay).toBeNull();
+  });
   it("★ look-alikes: the cards are exactly the options the text names (Supervisor 12-15, dev …9b8: 2 named, 4 carded)", async () => {
     const said = "החולצה נראית כמו אחת מאלה: חולצת ואלרי פסים בז׳/אפור או חולצת ואלרי פסים שמנת/שחור. איזו מהן?";
     const d = photoTurn({ match: vi.fn(async () => result("medium", [["1047", "חולצת ואלרי פסים בז׳/אפור"], ["1112", "חולצת ואלרי פסים שמנת/שחור"], ["1084", "חולצת ואלרי פסים חאקי/שמנת"]])) }, said);

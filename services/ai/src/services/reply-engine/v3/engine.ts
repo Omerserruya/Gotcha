@@ -988,6 +988,12 @@ export function speaksAsI(bodies: string[]): boolean {
   const t = bodies.join("\n");
   return /(?<![\u0590-\u05FF])(?:אני|[וש]?(?:בדקתי|מצאתי|הצלחתי|ראיתי|אבדוק|אחפש))(?![\u0590-\u05FF])/u.test(t) && !/(?<![\u0590-\u05FF])(?:אנחנו|בודקים|נבדוק|מצאנו)(?![\u0590-\u05FF])/u.test(t);
 }
+/** The text holds the product's whole title (one family's titles share most words: a loose match names them all). */
+const normTitle = (t: string) => String(t ?? "").replace(/[׳'`"״]/g, "").replace(/\s+/g, " ").trim();
+export function fullTitleIn(text: string, title: string): boolean {
+  const t = normTitle(title);
+  return t.length >= 3 && normTitle(text).includes(t);
+}
 /** The reply without the links of the products its cards show (each card carries its own); a colon left before a cut
  * link goes too. Links of anything else stay. */
 export function withoutCardLinks(reply: string, cards: Array<{ messageType?: string; metadata?: unknown }>): { text: string; dropped: number } {
@@ -1498,14 +1504,17 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   mark("cues");
 
   // ── Prefetch ──
-  const focus = String((state.facts as any)?.["_v3.focus"] ?? "");
+  // A picture of her own in this turn (a photo, a story or a post she shared) is what the turn is about (2026-12-15,
+  // P0 4f6fac07: the shared post's "and the link to this shirt?" was answered with the earlier shirt in play and its
+  // link): the product in play from earlier turns is not the focus.
+  const focus = ownPic ? "" : String((state.facts as any)?.["_v3.focus"] ?? "");
   // Its id from the products the card says were shown.
   // No focus set: the last product shown is the one in play (2026-11-23, replay: "איך נראה כל צבע" after the lipsticks
   // were discussed had no product to read; v2 read it from its state).
-  const lastShown: any = replyFocus ?? ((state.offeredItems ?? []) as any[]).at(-1) ?? null;
+  const lastShown: any = ownPic ? null : replyFocus ?? ((state.offeredItems ?? []) as any[]).at(-1) ?? null;
   // A focus title no longer among the shown products falls back to the last shown, never to none.
-  const focusRef = replyFocus ? String(replyFocus.ref) : (focus ? String(((state.offeredItems ?? []) as any[]).filter((o) => String(o?.title ?? "") === focus).at(-1)?.ref ?? "") : "") || String(lastShown?.ref ?? "");
-  const focusTitle = replyFocus ? String(replyFocus.title) : focus || String(lastShown?.title ?? "");
+  const focusRef = ownPic ? "" : replyFocus ? String(replyFocus.ref) : (focus ? String(((state.offeredItems ?? []) as any[]).filter((o) => String(o?.title ?? "") === focus).at(-1)?.ref ?? "") : "") || String(lastShown?.ref ?? "");
+  const focusTitle = ownPic ? "" : replyFocus ? String(replyFocus.title) : focus || String(lastShown?.title ?? "");
   // The products the last reply showed: the shown items with the latest time.
   const offeredNow = ((state.offeredItems ?? []) as any[]);
   const lastAt = offeredNow.length ? String(offeredNow.at(-1)?.at ?? "") : "";
@@ -3323,13 +3332,19 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       const pool = mediumPicks.map((p) => ({ ref: String(p.productId), title: p.title }));
       // A full title in the text names it (one family's titles share most words, so a loose match names them all);
       // no full title at all: the loose match (cards.ts namedInReply).
-      const norm = (t: string) => String(t ?? "").replace(/[׳'`"״]/g, "").replace(/\s+/g, " ").trim();
-      const text = norm(reply);
-      const exact = pool.filter((p) => norm(p.title).length >= 3 && text.includes(norm(p.title)));
+      const exact = pool.filter((p) => fullTitleIn(String(reply ?? ""), p.title));
       const named = new Set((exact.length ? exact : namedInReply(reply, pool)).map((p) => String(p.ref)));
       const shown = named.size ? mediumPicks.filter((p) => named.has(String(p.productId))) : mediumPicks;
       if (pick.refs.some((r) => !r.productId || !shown.some((p) => String(p.productId) === r.productId))) (trace as any).mediumCardsKept = shown.map((p) => String(p.productId));
       pick.refs = shown.map((p) => ({ productId: String(p.productId) }));
+    } else if (matchedTop && !lookPicks.length && namedInReply(String(reply ?? ""), [{ ref: String(matchedTop.productId), title: String(matchedTop.title) }]).length) {
+      // A sure match the reply names (2026-12-15, Omer's retest db62c082: one shirt named, the carousel showed its
+      // whole family of four): its card, and only another product the text names by its full title.
+      const byRef = new Map<string, string>([...pf.shown, ...(catalogue ?? [])].map((p) => [String(p.ref), String(p.title)] as [string, string]));
+      const top = String(matchedTop.productId);
+      const others = pick.refs.filter((r) => r.productId && r.productId !== top && fullTitleIn(String(reply ?? ""), byRef.get(r.productId) ?? ""));
+      if (pick.refs.some((r) => r.productId !== top && !others.includes(r))) (trace as any).highCardsKept = [top, ...others.map((r) => String(r.productId))];
+      pick.refs = [{ productId: top }, ...others];
     } else if (mediumPicks.length) {
       const ids = new Set(mediumPicks.map((p) => String(p.productId)));
       pick.refs = [...mediumPicks.map((p) => ({ productId: String(p.productId) })), ...pick.refs.filter((r) => !r.productId || !ids.has(r.productId))].slice(0, Math.max(picturePicksMax, pick.refs.length));
