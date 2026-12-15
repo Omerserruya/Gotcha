@@ -9,7 +9,7 @@
  * each adapter stays small (one file, ~150-300 LOC of provider logic).
  */
 
-import { auditLaneTag } from "../run-lane";
+import { auditLaneTag, isBackgroundLane } from "../run-lane";
 import { prisma, encryptCredentials, decryptCredentials, isShopifyAuthorized, shopifyCapabilityForTool } from "@chatcenter/shared";
 import type { ShopifyCapability } from "@chatcenter/shared";
 import { withErrorCode, type KnownErrorCode } from "../../lib/error-code";
@@ -769,8 +769,96 @@ function checkRateLimit(tenantId: string, slug: string): { allowed: boolean; ret
   return { allowed: true };
 }
 
+/**
+ * A provider whose limit is per store and known gets its own bucket at that limit, and a call WAITS for a token
+ * instead of being refused (2026-12-15, Support: 77 of one store's customer lookups and its search_products and
+ * update_customer calls refused in 7 days by the 10-burst, 1-per-second default). Shopify's Admin REST limit is a
+ * 40-request bucket leaking 2 a second per store and app, so the
+ * bucket is 40 at 2 a second. Live calls wait up to LIVE_WAIT_MS; background calls (an import's lookups, the
+ * per-inbound identity link) leave `reserve` tokens to live calls and wait up to BACKGROUND_WAIT_MS.
+ */
+interface StoreLimit { burst: number; perSec: number; reserve: number }
+const STORE_LIMITS: Record<string, StoreLimit> = {
+  shopify: {
+    burst: Number(process.env.SHOPIFY_RATE_BURST ?? 40),
+    perSec: Number(process.env.SHOPIFY_RATE_PER_SEC ?? 2),
+    reserve: Number(process.env.SHOPIFY_RATE_LIVE_RESERVE ?? 20),
+  },
+};
+export const LIVE_WAIT_MS = 8_000;
+export const BACKGROUND_WAIT_MS = 120_000;
+
+/** One token from a store's bucket, waiting for it when it is not there yet. Refused only past the wait. */
+export async function acquireStoreToken(
+  tenantId: string,
+  slug: string,
+  opts: { background?: boolean; sleep?: (ms: number) => Promise<void>; now?: () => number } = {},
+): Promise<{ allowed: boolean; retryAfterMs?: number; waitedMs: number }> {
+  const limit = STORE_LIMITS[slug]!;
+  const now = opts.now ?? Date.now;
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const key = `${tenantId}:${slug}`;
+  const started = now();
+  const floor = opts.background ? Math.min(limit.reserve, limit.burst - 1) : 0;
+  const deadline = started + (opts.background ? BACKGROUND_WAIT_MS : LIVE_WAIT_MS);
+  const refillPerMs = limit.perSec / 1000;
+  for (;;) {
+    const t = now();
+    const b = RATE_BUCKETS.get(key) ?? { tokens: limit.burst, lastRefillMs: t };
+    b.tokens = Math.min(limit.burst, b.tokens + (t - b.lastRefillMs) * refillPerMs);
+    b.lastRefillMs = t;
+    RATE_BUCKETS.set(key, b);
+    if (b.tokens >= 1 + floor) {
+      b.tokens -= 1;
+      return { allowed: true, waitedMs: t - started };
+    }
+    const wait = Math.ceil((1 + floor - b.tokens) / refillPerMs);
+    if (t + wait > deadline) return { allowed: false, retryAfterMs: wait, waitedMs: t - started };
+    // Short steps, so a live call that arrives meanwhile is not queued behind a long background sleep.
+    await sleep(Math.min(wait, 250));
+  }
+}
+export const hasStoreLimit = (slug: string): boolean => !!STORE_LIMITS[slug];
+
+// ─── Customer lookup cache ───────────────────────────────────
+//
+// The same customer is looked up on every inbound (the identity link), by the reply engine and by the import, and
+// a store answered one prod tenant 2,721 phone lookups for about 1,000 numbers in 7 days (2026-12-15). A lookup's
+// answer, found or not found, is kept for a while per store and value; any write to the store forgets them all, so
+// a customer just created or changed is read fresh. A failed lookup is never kept.
+const LOOKUP_TOOLS: Record<string, ReadonlySet<string>> = {
+  shopify: new Set(["get_customer_by_phone", "get_customer_by_email"]),
+};
+export const LOOKUP_HIT_TTL_MS = 15 * 60_000;
+export const LOOKUP_MISS_TTL_MS = 10 * 60_000;
+const LOOKUP_MAX = 20_000;
+const LOOKUPS = new Map<string, { value: unknown; until: number }>();
+
+export function lookupCacheKey(tenantId: string, slug: string, toolName: string, args: Record<string, unknown>): string | null {
+  if (!LOOKUP_TOOLS[slug]?.has(toolName)) return null;
+  const v = String(args.phone ?? args.email ?? "").trim().toLowerCase();
+  return v ? `${tenantId}:${slug}:${toolName}:${v}` : null;
+}
+export function cachedLookup(key: string, now = Date.now()): { value: unknown } | null {
+  const e = LOOKUPS.get(key);
+  if (!e) return null;
+  if (e.until <= now) { LOOKUPS.delete(key); return null; }
+  return { value: e.value };
+}
+export function rememberLookup(key: string, value: unknown, now = Date.now()): void {
+  const found = value != null && !(Array.isArray(value) && value.length === 0);
+  LOOKUPS.delete(key);
+  LOOKUPS.set(key, { value, until: now + (found ? LOOKUP_HIT_TTL_MS : LOOKUP_MISS_TTL_MS) });
+  // Oldest first out: a Map keeps insertion order.
+  while (LOOKUPS.size > LOOKUP_MAX) LOOKUPS.delete(LOOKUPS.keys().next().value!);
+}
+export function forgetLookups(tenantId: string, slug: string): void {
+  const prefix = `${tenantId}:${slug}:`;
+  for (const k of LOOKUPS.keys()) if (k.startsWith(prefix)) LOOKUPS.delete(k);
+}
+
 /** Test-only: drop all rate buckets. */
-export function __resetRateLimits() { RATE_BUCKETS.clear(); QUOTA_PAUSES.clear(); }
+export function __resetRateLimits() { RATE_BUCKETS.clear(); QUOTA_PAUSES.clear(); LOOKUPS.clear(); }
 
 /**
  * A provider that says the account's quota or billing limit is used up (2026-11-30, prod, GOTCHA: 184 airtable
@@ -1199,8 +1287,16 @@ export async function executeAdapterTool(opts: {
   const paused = quotaPausedFor(opts.tenantId, slug);
   if (paused > 0) return { ok: false, failure: "refused", reason: `quota_exhausted:${slug}:retry_after_ms=${paused}` };
 
-  // Rate limit BEFORE loading the connection - denial is cheap.
-  const rl = checkRateLimit(opts.tenantId, slug);
+  // A customer lookup answered a moment ago is answered again from memory: no provider call, no token.
+  const lookupKey = lookupCacheKey(opts.tenantId, slug, toolName, opts.args ?? {});
+  const cached = lookupKey ? cachedLookup(lookupKey) : null;
+
+  // Rate limit BEFORE loading the connection - denial is cheap. A store with a known limit waits for its token.
+  const rl = cached
+    ? { allowed: true as const }
+    : hasStoreLimit(slug)
+      ? await acquireStoreToken(opts.tenantId, slug, { background: isBackgroundLane() })
+      : checkRateLimit(opts.tenantId, slug);
   if (!rl.allowed) {
     const reason = `rate_limited:${slug}:retry_after_ms=${rl.retryAfterMs}`;
     await auditAdapterCall({
@@ -1342,7 +1438,7 @@ export async function executeAdapterTool(opts: {
   try {
     let result: unknown;
     try {
-      result = await runExecute(fresh);
+      result = cached ? cached.value : await runExecute(fresh);
     } catch (err: any) {
       const message = err?.message || "execution_failed";
       if (!isAuthError(message)) throw err;
@@ -1359,12 +1455,18 @@ export async function executeAdapterTool(opts: {
       });
       result = await runExecute(refreshed);
     }
+    if (!cached) {
+      // A lookup's answer is kept; any write to the store forgets the store's lookups.
+      if (lookupKey) rememberLookup(lookupKey, result);
+      else if (toolDef.category !== "READ") forgetLookups(opts.tenantId, slug);
+    }
     // Success. If the integration was ERROR and we never had to refresh (token
     // was already valid), recover the status now.
-    if (conn.status === "ERROR") {
+    if (conn.status === "ERROR" && !cached) {
       await setConnectionStatus({ tenantIntegrationId: conn.tenantIntegrationId, status: "CONNECTED" });
     }
-    await auditAdapterCall({
+    // A cached answer made no provider call: no adapter.ok row, which counts provider calls.
+    if (!cached) await auditAdapterCall({
       tenantId: opts.tenantId, conversationId: opts.conversationId, contactId: opts.contactId,
       actingFor: opts.actingFor,
       toolFunctionName: opts.toolFunctionName, args: opts.args, ok: true,
