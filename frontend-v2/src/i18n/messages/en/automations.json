@@ -427,7 +427,6 @@
   "inspector": {
     "notListed": "A choice no longer in the list",
     "notListedNote": "The step still keeps it and runs with it. To replace it, choose from the list.",
-    "type": "Step type",
     "typeRefused": {
       "reply_pair": "A wait for the reply reads this step's buttons. Remove the wait first.",
       "terminal_has_next": "Nothing can follow that kind of step, and steps follow this one. Remove them first.",

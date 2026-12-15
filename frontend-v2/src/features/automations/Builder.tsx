@@ -1166,13 +1166,6 @@ export function Builder({
                 defaultRouteOf(automation) === null
               }
               automationName={name}
-              types={
-                catalog?.groups
-                  .filter((group) => group.key !== 'trigger')
-                  .flatMap((group) => group.items)
-                  .filter((item) => item.available)
-                  .map((item) => item.type) ?? []
-              }
               onNode={(next: AutomationNode) =>
                 setGraph({ ...graph, nodes: graph.nodes.map((n) => (n.id === next.id ? next : n)) })
               }

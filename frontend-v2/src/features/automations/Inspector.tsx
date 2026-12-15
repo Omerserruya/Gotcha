@@ -18,8 +18,6 @@ import { provisionWebhook } from './automation-actions';
 import {
   buttonsOf,
   cartFirstSend,
-  changeRefusal,
-  changeType,
   fileNameOf,
   TRIGGER_NODE,
   UNREACHABLE_HANDLE,
@@ -28,7 +26,6 @@ import {
   removeStep,
   viaOf,
   withButtonStep,
-  type ChangeRefusal,
   type Graph,
   type StepButton,
 } from './graph';
@@ -170,7 +167,6 @@ export function Inspector({
   statsRead,
   variables,
   choices,
-  types = [],
   reach = null,
   automationName = '',
   channelAccounts = false,
@@ -193,15 +189,12 @@ export function Inspector({
   readonly statsRead: boolean;
   readonly variables: readonly string[];
   readonly choices: Choices;
-  /** AU8: the step types this step may become - the catalogue's, available, no trigger. */
-  readonly types?: readonly string[];
   readonly onNode: (node: AutomationNode) => void;
   readonly onGraph: (graph: Graph) => void;
   readonly onTrigger: (trigger: Trigger) => void;
 }) {
   const t = useTranslations('automations');
   const [removing, setRemoving] = useState(false);
-  const [refused, setRefused] = useState<Exclude<ChangeRefusal, null> | null>(null);
   const d = node.data;
   const set = (patch: Record<string, unknown>) => onNode({ ...node, data: { ...d, ...patch } });
   const name =
@@ -226,41 +219,10 @@ export function Inspector({
       />
 
       {/*
-        ★★ AU8 (Omer, 2026-10-14): change what this step is - a message to a
-        file, and so on - in its place: its id and its lines stay
-        (graph.ts changeType). One it may not become says why, and nothing
-        changes.
+        ★ The type is fixed once added (Omer, 15.12): no select here. It is
+        the title (or the line under a name of its own); to change it, the
+        step's menu has "Replace" (Builder, AU8's changeType).
       */}
-      {node.type !== TRIGGER_NODE && types.length > 1 ? (
-        <Field label={t('inspector.type')}>
-          <select
-            value={node.type}
-            data-testid="inspector-type"
-            onChange={(e) => {
-              const type = e.target.value;
-              const why = changeRefusal(graph, node.id, type);
-              if (why === 'same') return;
-              const next = why === null ? changeType(graph, node.id, type) : null;
-              if (next) {
-                setRefused(null);
-                onGraph(next);
-              } else setRefused(why === null ? 'trigger' : why);
-            }}
-          >
-            {[...new Set([node.type, ...types])].map((type) => (
-              <option key={type} value={type}>
-                {t(`nodes.${type}` as 'nodes.wait')}
-              </option>
-            ))}
-          </select>
-        </Field>
-      ) : null}
-      {refused ? (
-        <p className={styles.why} role="alert" data-testid="inspector-type-refused">
-          {t(`inspector.typeRefused.${refused}`)}
-        </p>
-      ) : null}
-
       {node.type === TRIGGER_NODE ? (
         <TriggerFields
           trigger={trigger}
@@ -469,7 +431,7 @@ function StepTitle({
           maxLength={60}
           placeholder={typeName}
           aria-label={t('inspector.rename')}
-          // eslint-disable-next-line jsx-a11y/no-autofocus -- opened by the owner's own click, to type in
+          // Opened by the owner's own click, to type in.
           autoFocus
           onFocus={(e) => e.currentTarget.select()}
           onChange={(e) => setDraft(e.target.value)}

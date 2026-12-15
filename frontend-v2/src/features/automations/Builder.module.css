@@ -669,9 +669,11 @@
     color: var(--text-subtle);
   }
 
+  /* A long name wraps beside its pencil; it never pushes the pencil to a line of its own. */
   .inspectorTitle {
     flex: 0 1 auto;
     min-inline-size: 0;
+    max-inline-size: calc(100% - 32px);
     margin: 0;
     font-size: 14px;
     font-weight: 600;
