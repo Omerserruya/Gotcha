@@ -95,3 +95,13 @@ describe("computeSetupState", () => {
     expect(ids.indexOf("invite_team")).toBeGreaterThan(ids.indexOf("add_knowledge"));
   });
 });
+
+describe("★ a conditional step (complete_business_details, 2026-12-15)", () => {
+  const base = { isLive: false, trial: null };
+  it("absent unless the caller states it; stated, it is a step that never gates Go live", () => {
+    expect(computeSetupState({ ...base, completed: {} }).steps.some((s) => s.id === "complete_business_details")).toBe(false);
+    const st = computeSetupState({ ...base, completed: { complete_business_details: null } });
+    expect(st.steps.find((s) => s.id === "complete_business_details")).toMatchObject({ completedAt: null });
+    expect(st.goLive.blockedBy).not.toContain("complete_business_details");
+  });
+});

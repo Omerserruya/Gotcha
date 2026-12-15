@@ -27,6 +27,11 @@ export interface SetupStepDefinition {
   estimateMinutes: number;
   /** Whether Go live is sealed until this is done. */
   gatesGoLive: boolean;
+  /**
+   * Shown only when the caller states it (its `completed` entry is a Date or null). Left undefined, the step is
+   * not part of this workspace's setup at all (2026-12-15: complete_business_details, for a scan that ended PARTIAL).
+   */
+  conditional?: boolean;
 }
 
 /**
@@ -40,6 +45,8 @@ export const SETUP_STEPS: SetupStepDefinition[] = [
   { id: "connect_channel",   requires: [],                    estimateMinutes: 5,  gatesGoLive: true },
   { id: "connect_store",     requires: [],                    estimateMinutes: 5,  gatesGoLive: false },
   { id: "add_knowledge",     requires: [],                    estimateMinutes: 10, gatesGoLive: true },
+  // The returns, shipping and contact details the site scan could not read (it ended PARTIAL). Admins only.
+  { id: "complete_business_details", requires: [],             estimateMinutes: 5,  gatesGoLive: false, conditional: true },
   { id: "hire_employee",     requires: ["add_knowledge"],     estimateMinutes: 10, gatesGoLive: true },
   { id: "handover_rules",    requires: ["hire_employee"],     estimateMinutes: 5,  gatesGoLive: true },
   { id: "approval_limits",   requires: ["hire_employee"],     estimateMinutes: 3,  gatesGoLive: true },
@@ -83,6 +90,7 @@ export function computeSetupState(facts: SetupFacts): SetupState {
   let nextTaken = false;
 
   for (const def of SETUP_STEPS) {
+    if (def.conditional && facts.completed[def.id] === undefined) continue;
     const completedAt = facts.completed[def.id] ?? null;
     if (completedAt) {
       steps.push({
@@ -111,7 +119,7 @@ export function computeSetupState(facts: SetupFacts): SetupState {
 
   // What Go live is waiting on. Reported even when already live, so a screen
   // can explain a workspace that was taken back out of live mode.
-  const goLiveBlockers = SETUP_STEPS.filter((d) => d.gatesGoLive && !isDone(d.id)).map((d) => d.id);
+  const goLiveBlockers = SETUP_STEPS.filter((d) => d.gatesGoLive && !d.conditional && !isDone(d.id)).map((d) => d.id);
 
   return {
     steps,

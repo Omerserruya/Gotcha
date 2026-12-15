@@ -692,3 +692,14 @@ describe("★ 2026-12-15: a person's edit, the store's details, and the rescan",
     expect(H.jobPlan.retire.map((r: any) => r.id)).toEqual(["old1"]);
   });
 });
+
+describe("★ the gap panel saves into a row a blocked scan left bare (2026-12-15)", () => {
+  it("a pasted policy and a contact edit work on a row with nothing learned (never NOT_LEARNED)", async () => {
+    H.disc = { tenantId: "T", websiteDomain: O, job: { status: "PARTIAL" }, brand: null, business: null, knowledge: null, communication: null, technology: null, recommendation: null };
+    H.extract.policies = { kind: "policies", policies: [{ kind: "shipping", summary: "3 ימים", terms: {}, sourceUrl: "pasted" }] };
+    const v: any = await editLearned("T", { section: "policies", id: "shipping", value: { text: "משלוח תוך 3 ימי עסקים" } }, ai);
+    expect(v.policies.map((p: any) => p.id)).toEqual(["shipping"]);
+    const c: any = await editLearned("T", { section: "contact", value: { phones: ["03-1234567"] } }, ai);
+    expect(c.contact.phones).toEqual(["03-1234567"]);
+  });
+});

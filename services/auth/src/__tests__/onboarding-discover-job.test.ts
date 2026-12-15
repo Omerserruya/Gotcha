@@ -240,6 +240,18 @@ describe("★ a WordPress store behind a bot challenge is read through its REST 
   });
 });
 
+describe("★ a blocked run that read nothing still leaves the discovery row the gap panel saves into (2026-12-15)", () => {
+  it("PARTIAL, every gap, and the row is there with its domain", async () => {
+    const job = await startJob("T", O, "he");
+    await runDiscoverJob("T", job.jobId, { fetch: fetcher({}), fetchPage: pages({ [O]: "blocked" }) as any, concurrency: 1, learn: async () => {} });
+    const out = (await readJob("T"))!;
+    expect(out.status).toBe("PARTIAL");
+    expect(out.counts.pagesRead).toBe(0);
+    expect(out.gaps!.map((g) => g.field)).toEqual(["policies", "contact"]);
+    expect(H.rows.get("T")).toMatchObject({ tenantId: "T", websiteDomain: O });
+  });
+});
+
 describe("what counts as blocked", async () => {
   const { blockedReason } = await import("../services/site-crawl.service");
   it.each([
