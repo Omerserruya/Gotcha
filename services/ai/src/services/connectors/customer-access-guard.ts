@@ -143,9 +143,11 @@ export function noIdentityReason(verificationOn: boolean): string {
 /** Order verification on for this conversation's employee (the same setting the v3 order gate reads). */
 export async function orderVerificationOn(tenantId: string, conversationId: string): Promise<boolean> {
   try {
-    const conv = await (prisma as any).conversation.findFirst({ where: { id: conversationId, tenantId }, select: { aiAgentId: true } });
-    if (!conv?.aiAgentId) return false;
-    const agent = await (prisma as any).aIAgent.findFirst({ where: { id: conv.aiAgentId, tenantId }, select: { interactiveMessages: true } });
+    // The conversation's employee is assignedAiAgentId (2026-12-15: "aiAgentId" is no field; the read threw, the catch
+    // said off, and a verification-on chat was told to hand the order to the team).
+    const conv = await (prisma as any).conversation.findFirst({ where: { id: conversationId, tenantId }, select: { assignedAiAgentId: true } });
+    if (!conv?.assignedAiAgentId) return false;
+    const agent = await (prisma as any).aIAgent.findFirst({ where: { id: conv.assignedAiAgentId, tenantId }, select: { interactiveMessages: true } });
     return (agent?.interactiveMessages as any)?.orderVerification?.enabled === true;
   } catch {
     return false;
