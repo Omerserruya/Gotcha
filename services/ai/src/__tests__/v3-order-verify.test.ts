@@ -188,6 +188,7 @@ describe("★ an order question with no order number, on a chat that proves no i
   it("setting off: a pair turn (the number, no phone or email yet) reads no products", async () => {
     H.im = {};
     const d = deps([respond({ reply: "מה הטלפון או המייל שאיתם בוצעה הזמנה 12345?" })], gate());
+    d.pairGate = { check: vi.fn(async () => ({ outcome: "mismatch" })), granted: vi.fn(async () => false), open: vi.fn(async () => []) };
     const r = await runV3Turn(say("מה הסטטוס של הזמנה 12345?"), d);
     expect((r.trace as any).orderPair?.kind).toBe("ask_contact");
     expect((r.trace as any).cues.products).toBe(false);
