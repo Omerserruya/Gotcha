@@ -70,7 +70,7 @@ describe("★ v3 and the business's real example replies (2026-11-24)", () => {
     const r = await runV3Turn(say("היי, רציתי לשאול משהו"), d);
     const reask = (d.generate.mock.calls[1] as any)[0].messages.at(-1).content;
     expect(reask).toMatch(/copies one of the business's example replies/);
-    expect(r.reply).toBe("היי! מה בא לך לראות?");
+    expect(r.reply).toBe("היי! מה בא לכם לראות?"); // an unknown address: the plural (12-15)
   });
   it("the examples are in the prompt, under the style-only header", async () => {
     const d = deps([respond({ reply: "היי, איך אפשר לעזור?" })]);
@@ -84,7 +84,7 @@ describe("★ v3 and the business's real example replies (2026-11-24)", () => {
     ]);
     const r = await runV3Turn(say("היי, רציתי לשאול משהו"), d);
     expect(r.trace.reasked).toBe(true);
-    expect(r.reply).toBe("היי! מה בא לך לראות?");
+    expect(r.reply).toBe("היי! מה בא לכם לראות?"); // an unknown address: the plural (12-15)
   });
   it("★ an example is no source: a fact from it is not verified", () => {
     const stripped = voiceWithoutExamples(VOICE)!;

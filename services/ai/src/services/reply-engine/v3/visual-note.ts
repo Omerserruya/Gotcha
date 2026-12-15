@@ -176,8 +176,8 @@ export const LATE_PICTURE_NOTE = [
  */
 export const CHECKING_PICTURE_NOTE = [
   "## The customer's picture (the store's photo check is still running)",
-  "Say in a few words what you see in the picture, and say that you are checking it now, in the present and in the plural (\"we're checking it now\"): a follow-up message will come in a moment with what was found. Do not promise to come back, write again or send anything; the follow-up does that.",
-  "Do not ask for the item's name or a link, do not name any store product, never write a link, and do not say whether it is or is not sold here.",
+  "Write ONE short line and nothing else, in this exact form in Hebrew: \"שנייה, כבר מוצאים לכם את {item}\", where {item} is a short noun phrase for what is in the picture with הזה or הזאת (\"החולצה הזאת\", \"הג׳קט הזה\"), or \"זה\" when it cannot be told. In English: \"One moment, we're already finding {item} for you\". A follow-up message comes in a moment with what was found.",
+  "Do not describe the picture, do not ask for the item's name or a link, do not name any store product, never write a link, and do not say whether it is or is not sold here.",
 ].join("\n");
 
 /** The follow-up when the check found nothing sure (a none, or no result at all): the promise of a check is closed. */

@@ -985,6 +985,13 @@ const YOU_PAST = new RegExp(`(?<![\u0590-\u05FF])([וש]?)(${Object.keys(YOU_PAS
 export function pluralPastYou(reply: string): string {
   return String(reply ?? "").replace(YOU_PAST, (_m, lead: string, w: string) => `${lead}${YOU_PAST_PLURAL[w]}`);
 }
+/**
+ * "לך" in a question to her, when her address is not known: "לכם" (Supervisor 12-15, Omer's retest: "איזו מהן נראית
+ * לך?"). Only inside a sentence that asks her (ends in "?"); "לך" elsewhere ("לך ל..." as an order, "שלך") is left.
+ */
+export function pluralYouInQuestion(reply: string): string {
+  return String(reply ?? "").replace(/[^.!?\n]*\?/g, (q) => q.replace(/(?<![\u0590-\u05FF])(ו?)לך(?![\u0590-\u05FF])/gu, "$1לכם"));
+}
 /** Our own first-person singular past forms, to "we". */
 const WE_PAST_PLURAL: Record<string, string> = {
   הצלחתי: "הצלחנו", מצאתי: "מצאנו", בדקתי: "בדקנו", זיהיתי: "זיהינו", ראיתי: "ראינו", חיפשתי: "חיפשנו", הבנתי: "הבנו", שלחתי: "שלחנו", הספקתי: "הספקנו",
@@ -1003,6 +1010,22 @@ const normTitle = (t: string) => String(t ?? "").replace(/[׳'`"״]/g, "").repla
 export function fullTitleIn(text: string, title: string): boolean {
   const t = normTitle(title);
   return t.length >= 3 && normTitle(text).includes(t);
+}
+/** The late follow-up's fixed ask when the check found nothing sure and no draft could go (pending Omer's wording). */
+export const LATE_ASK_LINE = {
+  he: "לא הצלחנו לזהות בוודאות מהתמונה. אפשר לשלוח לנו את שם הפריט או קישור אליו?",
+  en: "We couldn't tell the item for sure from the picture. Could you send us its name or a link to it?",
+} as const;
+/**
+ * The checking reply, in Omer's wording (2026-12-15): "שנייה, כבר מוצאים לכם את {item}", {item} a short noun phrase for
+ * what is in the picture ("החולצה הזאת", "הג׳קט הזה"), "זה" when it cannot be told. Anything else the model wrote
+ * becomes the "זה" form. English keeps the model's line.
+ */
+const CHECKING_HE = /^שנייה, כבר מוצאים לכם את (?:[\u0590-\u05FF׳"'-]+\s?){1,4}[.!]?$/u;
+export function checkingLine(reply: string, locale: string): string {
+  const t = String(reply ?? "").trim();
+  if (locale !== "he") return t;
+  return CHECKING_HE.test(t) ? t : "שנייה, כבר מוצאים לכם את זה";
 }
 /** The reply without the links of the products its cards show (each card carries its own); a colon left before a cut
  * link goes too. Links of anything else stay. */
@@ -1916,7 +1939,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // The checking reply's own "we're checking it now" (no team, no person): the follow-up keeps it, so neither the team
   // check nor the last gate takes it as a push-back.
   const keepsCheck = (x: string) => pictureNote === CHECKING_PICTURE_NOTE && !/צוות|נציג|team|person|representative|agent/i.test(x)
-    && (selfPromise(x) || /(?<![\u0590-\u05FF])(?:בודקים|בודקות|בודקת|בודק|מבררים|מחפשים)(?![\u0590-\u05FF])|\b(?:we'?re|we are|i'?m|i am)\s+checking\b/iu.test(x));
+    && (selfPromise(x) || /(?<![\u0590-\u05FF])(?:בודקים|בודקות|בודקת|בודק|מבררים|מחפשים|מוצאים)(?![\u0590-\u05FF])|\b(?:we'?re|we are|i'?m|i am)\s+(?:checking|finding)\b/iu.test(x));
   const withoutOwnCheck = (t: string) => (String(t ?? "").match(/[^.!?？\n]+[.!?？]*/g) ?? []).filter((x) => !keepsCheck(x)).join(" ");
   // The product in her picture, read by its id (2026-12-14, test org ec0e14cc: "יש לכם את זה?" with a high match on a
   // blazer in stock, nothing read it, and the reply handed over for "no stock data"). The note says its price and stock
@@ -2392,7 +2415,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       // Not style only (styleOnlyFailure does not list it): said again after the re-ask, the turn hands over, once,
       // instead of sending the same point a third time. A short line ("אפשר לכתוב את השאלה כאן?") is not judged here.
       // Not when she asked the same again: the earlier answer is the answer (asksAgain).
-      if (!o.handoff && !askedAgain && !pairAskAgain && rest && repeatsRecent(rest, recentBotLines)) st.push("the reply says again what you already told the customer: do not repeat it. Answer what the customer just wrote with something new from the context; when what is needed is still missing, or a rule says a person handles it, set handoff (once) instead of saying it again");
+      // A late follow-up names the found product: that IS its point, even when an earlier turn named it (P0 16:14 b1b5ebbb).
+      if (!o.handoff && !askedAgain && !pairAskAgain && !input.lateFollowUp && rest && repeatsRecent(rest, recentBotLines)) st.push("the reply says again what you already told the customer: do not repeat it. Answer what the customer just wrote with something new from the context; when what is needed is still missing, or a rule says a person handles it, set handoff (once) instead of saying it again");
       // What the courier shows, said with no courier read this turn: an invented fact (2026-11-30, replay of Teva's
       // turn on 0e47bfcb: "לא קיבלתי אותה במעקב המשלוחים" after get_order only).
       if (courier && COURIER_CLAIM.test(o.reply) && !records.some((r) => r.tool.startsWith(`${courier}.`) && r.outcome === "ok")) st.push(`the reply says what the courier shows, and the courier was not read this turn: say nothing about the delivery's state; answer from what was read, or set handoff`);
@@ -3220,6 +3244,17 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       ({ handoff, reply, out, handoffWhy } = was);
     }
   }
+  // A late follow-up keeps the "we're checking" promise: never silent, never a hand-over (Supervisor 2026-12-15, P0
+  // 16:14 b1b5ebbb: the found shirt was "said again", the turn handed over, and nothing was sent). A match: its
+  // products by name (their cards come with them); none: the fixed ask for the name or a link.
+  if (handoff && input.lateFollowUp && !skipModel) {
+    const found = matched && matched.confidence !== "none" ? matched.products.filter((p) => p?.title).slice(0, MEDIUM_CARDS_MAX) : [];
+    reply = found.length ? found.map((p) => `• ${p.title}`).join("\n") : LATE_ASK_LINE[locale === "he" ? "he" : "en"];
+    out = out ? { ...out, reply, handoff: null } : out;
+    (trace as any).lateKeptFromHandoff = { why: String(handoffWhy ?? handoff).slice(0, 120), with: found.length ? "names" : "ask" };
+    handoff = null;
+    handoffWhy = null;
+  }
   if (handoff) {
     // Never sent elsewhere beside the line (2026-11-24, replay 11: "אפשר לבדוק מול העסק בטלפון 050-..." before it).
     // Never a "...לא מצוינים" sentence beside the line (2026-11-25, prod Alea: "פרטי תיאום הקמפיין וזמן ההגעה לא מצוינים.
@@ -3525,11 +3560,16 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const missing = uncardedNamed.filter((p) => !reply!.includes(String(p.url)));
     if (missing.length) { reply = `${reply.trim()}\n${missing.map((p) => `${p.title}: ${p.url}`).join("\n")}`; (trace as any).uncardedLinks = missing.map((p) => p.ref); }
   }
+  if (pictureNote === CHECKING_PICTURE_NOTE && reply && !handoff) {
+    const line = checkingLine(reply, locale);
+    if (line !== reply) { (trace as any).checkingLineFixed = true; reply = line; }
+  }
   // The voice fixes (withoutYesOpening, pluralPastYou, ourVoicePlural), Hebrew only and never on a hand-over line.
   if (reply && !handoff && locale === "he") {
     const before = reply;
     if (matched?.confidence === "medium" && matched.products.length > 1) reply = withoutYesOpening(reply);
-    if (!feminine) reply = pluralPastYou(reply);
+    // The engine's own fixed lines are approved wording and stay as written (productQuestionLine).
+    if (!feminine && !reply.includes(productQuestionLine("he"))) reply = pluralYouInQuestion(pluralPastYou(reply));
     if (input.lateFollowUp && !speaksAsI(input.lateFollowUp.sentBodies)) reply = ourVoicePlural(reply);
     if (reply !== before) (trace as any).voiceFixed = true;
   }
