@@ -2,7 +2,7 @@
  * The customer card's after-conversation timeline (2026-12-13): request rows as card lines, and the summary state.
  */
 import { describe, it, expect } from "vitest";
-import { projectAction, summaryState, integrationOfTool, kindForLabel, SUMMARY_STALE_MS } from "../lib/conversation-actions";
+import { projectAction, summaryState, integrationOfTool, kindForLabel, SUMMARY_STALE_MS, teamQuestionAction, handoverAction, tagAction, cardAction, dedupeHandovers, type ConversationAction } from "../lib/conversation-actions";
 
 const none = { includeLookups: false, fieldLabels: new Map<string, string>(), approvalFor: () => undefined };
 const at = new Date("2026-12-13T20:00:00.000Z");
@@ -77,5 +77,54 @@ describe("the summary state", () => {
     expect(summaryState(null, { stage: "CRM_WRITTEN", startedAt: at })?.status).toBe("running");
     expect(summaryState(null, { stage: "FAILED", finishedAt: at })).toMatchObject({ status: "failed", reason: "pipeline_failed" });
     expect(summaryState({ finalSummary: "Called back." }, { stage: "FAILED" })?.status).toBe("done");
+  });
+});
+
+describe("★ lines from other records (2026-12-15, Frontend contract)", () => {
+  const names = new Map([["u1", "Dana"]]);
+  const nameOf = (id: string) => names.get(id) ?? null;
+  it("team_question: live, done, internal; the question from metadata.teamQuestion", () => {
+    expect(teamQuestionAction({ id: "m1", createdAt: "2026-12-15T10:00:00Z", metadata: { systemEvent: "team_question", teamQuestion: "  Is the blue one back? " } })).toEqual({
+      id: "tq_m1", phase: "live", kind: "team_question", status: "done", integration: "internal", labelKey: "team_question", tool: "team_question",
+      detail: { question: "Is the blue one back?" }, at: "2026-12-15T10:00:00.000Z",
+    });
+    expect(teamQuestionAction({ id: "m2", createdAt: "2026-12-15T10:00:00Z", metadata: {} })).toBeNull();
+  });
+  it("★ handover: toName is the person who now drives (claimed or replied), never another actor", () => {
+    expect(handoverAction({ id: "h1", toHandler: "human", actorUserId: "u1", reason: "takeover", at: "2026-12-15T10:00:00Z" }, nameOf)?.detail).toEqual({ handoverTo: "human", toName: "Dana" });
+    expect(handoverAction({ id: "h1", toHandler: "human", actorUserId: "u1", reason: "human_replied", at: "2026-12-15T10:00:00Z" }, nameOf)?.detail).toEqual({ handoverTo: "human", toName: "Dana" });
+    // A manager stopping the AI, or an escalation: the actor is not the target, and the table names no target.
+    expect(handoverAction({ id: "h1", toHandler: "human", actorUserId: "u1", reason: "ai_stopped", at: "2026-12-15T10:00:00Z" }, nameOf)?.detail).toEqual({ handoverTo: "human", toName: null });
+    expect(handoverAction({ id: "h1", toHandler: "human", actorUserId: "u1", reason: "escalation", at: "2026-12-15T10:00:00Z" }, nameOf)?.detail).toEqual({ handoverTo: "human", toName: null });
+    expect(handoverAction({ id: "h2", toHandler: "human", actorUserId: null, at: "2026-12-15T10:00:00Z" }, nameOf)?.detail).toEqual({ handoverTo: "human", toName: null });
+    expect(handoverAction({ id: "h3", toHandler: "ai_agent", at: "2026-12-15T10:00:00Z" }, nameOf)?.detail).toEqual({ handoverTo: "ai_agent" });
+    expect(handoverAction({ id: "h4", toHandler: "weird", at: "2026-12-15T10:00:00Z" }, nameOf)).toBeNull();
+    expect(handoverAction({ id: "h1", toHandler: "flow", at: "2026-12-15T10:00:00Z" }, nameOf)).toMatchObject({ phase: "live", kind: "handover", status: "done", integration: "internal" });
+  });
+  it("tag_added: the tag name, byName the person, null for the AI", () => {
+    expect(tagAction({ key: "c_t", tagName: "VIP", addedBy: "u1", addedAt: "2026-12-15T10:00:00Z" }, nameOf)).toMatchObject({ kind: "tag_added", status: "done", detail: { tag: "VIP", byName: "Dana" } });
+    expect(tagAction({ key: "c_t", tagName: "VIP", addedBy: "ai", addedAt: "2026-12-15T10:00:00Z" }, nameOf).detail).toEqual({ tag: "VIP", byName: null });
+    expect(tagAction({ key: "c_t", tagName: "VIP", addedBy: "ai_agent", addedAt: "2026-12-15T10:00:00Z" }, nameOf).detail).toEqual({ tag: "VIP", byName: null });
+    expect(kindForLabel("tagging_customer")).toBe("tag_added");
+  });
+  it("★ the AI's tag tool: one line, the tag from its own tag argument (it tags the store, not GOTCHA's tag tables)", () => {
+    const row = (tool: string, args: any) => ({ id: "r9", conversationId: "c1", tool, status: "completed", args, proposedBy: { mode: "chat" }, proposedAt: "2026-12-15T10:00:00Z" });
+    const opts = { includeLookups: false, fieldLabels: new Map(), approvalFor: () => undefined };
+    expect(projectAction(row("shopify.add_tag", { customer_id: "gid://x", tag: " VIP " }), opts)).toMatchObject({ kind: "tag_added", detail: { tag: "VIP" } });
+    expect(projectAction(row("shopify.add_tag", { customer_id: "gid://x" }), opts)?.detail).toEqual({});
+    // A tag taken off is not a tag added.
+    expect(projectAction(row("shopify.remove_tag", { customer_id: "gid://x", tag: "VIP" }), opts)).toMatchObject({ kind: "crm_update", detail: {} });
+    // Nothing else of a live row's args comes out.
+    expect(JSON.stringify(projectAction(row("shopify.add_tag", { customer_id: "gid://secret", tag: "VIP" }), opts))).not.toContain("secret");
+  });
+  it("card_sent: live, done, internal", () => {
+    expect(cardAction({ id: "m9", messageType: "woo_product_carousel", createdAt: "2026-12-15T10:00:00Z" })).toMatchObject({ id: "card_m9", phase: "live", kind: "card_sent", status: "done", integration: "internal", tool: "woo_product_carousel" });
+  });
+  it("★ one hand-over, one line: the table row within 60 s drops the AI's tool line; a far one stays", () => {
+    const tool = (id: string, at: string): ConversationAction => ({ id, phase: "live", kind: "handover", status: "done", integration: "internal", labelKey: "handing_to_team", tool: "escalate_to_human", detail: {}, at });
+    const row = handoverAction({ id: "h1", toHandler: "human", actorUserId: "u1", at: "2026-12-15T10:00:30Z" }, nameOf)!;
+    const out = dedupeHandovers([tool("r1", "2026-12-15T10:00:00Z"), row, tool("r2", "2026-12-15T11:00:00Z")]);
+    expect(out.map((a) => a.id)).toEqual(["ho_h1", "r2"]);
+    expect(dedupeHandovers([tool("r1", "2026-12-15T10:00:00Z")]).map((a) => a.id)).toEqual(["r1"]);
   });
 });

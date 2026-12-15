@@ -7,7 +7,7 @@ import { visibilityClause } from "../lib/conversation-visibility";
 import { situationOf } from "../lib/situation";
 import { NOT_SAME, notSameKey, marksNaming } from "../lib/not-same";
 import { activityLabelKey } from "@chatcenter/shared/src/lib/ai-activity-labels";
-import { projectAction, summaryState, bareTool, type ConversationAction } from "../lib/conversation-actions";
+import { projectAction, summaryState, bareTool, teamQuestionAction, handoverAction, tagAction, cardAction, dedupeHandovers, type ConversationAction } from "../lib/conversation-actions";
 
 const router = Router();
 
@@ -1091,14 +1091,16 @@ router.get("/:id/conversation-actions", async (req: Request, res: Response) => {
       },
       orderBy: [{ lastMessageAt: "desc" }, { createdAt: "desc" }],
       take: asked.length ? CONVERSATION_ACTIONS_MAX_IDS : 20,
-      select: { id: true, channel: true },
+      select: { id: true, channel: true, customerExternalId: true, createdAt: true },
     });
     if (convos.length === 0) return res.json({ data: {} });
     const ids = convos.map((c) => c.id);
     const voiceIds = convos.filter((c) => String(c.channel) === "VOICE").map((c) => c.id);
 
     const p = prisma as any;
-    const [requests, analyses, sessions, approvals, fieldDefs] = await Promise.all([
+    const wantLive = phase !== "after";
+    const contactIds = (scope.channels ?? []).map((c: any) => c.contactId).filter(Boolean);
+    const [requests, analyses, sessions, approvals, fieldDefs, eventMsgs, handovers, convTags, contactTags, decided] = await Promise.all([
       p.toolExecutionRequest.findMany({
         where: { tenantId, conversationId: { in: ids } },
         orderBy: [{ proposedAt: "desc" }, { id: "desc" }],
@@ -1122,6 +1124,34 @@ router.get("/:id/conversation-actions", async (req: Request, res: Response) => {
         select: { id: true, conversationId: true, tool: true },
       }),
       p.fieldDefinition.findMany({ where: { tenantId }, select: { key: true, label: true } }),
+      // 2026-12-15 (Frontend contract): the team questions and the product cards, from the messages.
+      wantLive
+        ? p.message.findMany({
+            where: { tenantId, conversationId: { in: ids }, OR: [
+              { metadata: { path: ["systemEvent"], equals: "team_question" } },
+              { direction: "OUTBOUND", NOT: { messageType: "text" }, metadata: { path: ["outboxId"], not: null } },
+            ] },
+            orderBy: { createdAt: "desc" },
+            take: CONVERSATION_ACTIONS_MAX_ROWS,
+            select: { id: true, conversationId: true, messageType: true, metadata: true, createdAt: true },
+          })
+        : Promise.resolve([]),
+      wantLive
+        ? p.conversationHandover.findMany({ where: { tenantId, conversationId: { in: ids } }, orderBy: { at: "desc" }, take: CONVERSATION_ACTIONS_MAX_ROWS, select: { id: true, conversationId: true, toHandler: true, actorUserId: true, reason: true, at: true } })
+        : Promise.resolve([]),
+      wantLive
+        ? p.conversationTag.findMany({ where: { tenantId, conversationId: { in: ids } }, take: CONVERSATION_ACTIONS_MAX_ROWS, select: { conversationId: true, tagId: true, addedBy: true, addedAt: true, tag: { select: { name: true } } } })
+        : Promise.resolve([]),
+      wantLive && contactIds.length
+        ? p.contactTag.findMany({ where: { tenantId, contactId: { in: contactIds } }, take: CONVERSATION_ACTIONS_MAX_ROWS, select: { contactId: true, tagId: true, addedBy: true, addedAt: true, tag: { select: { name: true } } } })
+        : Promise.resolve([]),
+      // Who decided a tool request: the decided approval of the same conversation and tool.
+      p.approvalRequest.findMany({
+        where: { tenantId, conversationId: { in: ids }, status: { in: ["APPROVED", "REJECTED"] }, decidedBy: { not: null } },
+        orderBy: { decidedAt: "desc" },
+        take: CONVERSATION_ACTIONS_MAX_ROWS,
+        select: { conversationId: true, tool: true, decidedBy: true, decidedAt: true },
+      }),
     ]);
 
     const fieldLabels = new Map<string, string>((fieldDefs as any[]).map((f) => [String(f.key), String(f.label)]));
@@ -1134,14 +1164,57 @@ router.get("/:id/conversation-actions", async (req: Request, res: Response) => {
     const analysisBy = new Map<string, any>((analyses as any[]).map((a) => [a.conversationId, a]));
     const postCallBy = new Map<string, any>((sessions as any[]).filter((s) => s.postProcessing).map((s) => [s.conversationId, s.postProcessing]));
 
+    // The names of the people in these lines, read once (this tenant's users only).
+    const userIds = new Set<string>();
+    for (const h of handovers as any[]) if (h.toHandler === "human" && h.actorUserId) userIds.add(String(h.actorUserId));
+    for (const t of [...(convTags as any[]), ...(contactTags as any[])]) if (t.addedBy && t.addedBy !== "ai") userIds.add(String(t.addedBy));
+    for (const a of decided as any[]) if (a.decidedBy) userIds.add(String(a.decidedBy));
+    const users = userIds.size ? await p.user.findMany({ where: { tenantId, id: { in: [...userIds] } }, select: { id: true, name: true } }) : [];
+    const names = new Map<string, string>((users as any[]).map((u) => [String(u.id), String(u.name ?? "")]));
+    const nameOf = (id: string) => names.get(id) || null;
+    // A decided request's approval: same conversation and tool, decided closest to the request's own decision.
+    const decidedBy = (r: any): string | null | undefined => {
+      if (!["completed", "denied", "failed", "approved", "running"].includes(String(r.status))) return undefined;
+      const k = bareTool(r.tool);
+      const at = new Date(r.decidedAt ?? r.startedAt ?? r.completedAt ?? r.proposedAt).getTime();
+      let best: any = null;
+      for (const a of decided as any[]) {
+        if (a.conversationId !== r.conversationId || bareTool(a.tool) !== k) continue;
+        const d = Math.abs(new Date(a.decidedAt).getTime() - at);
+        if (d <= 10 * 60_000 && (!best || d < best.d)) best = { d, a };
+      }
+      return best ? nameOf(String(best.a.decidedBy)) : undefined;
+    };
+
     const data: Record<string, { summary: ReturnType<typeof summaryState>; actions: ConversationAction[] }> = {};
     for (const id of ids) data[id] = { summary: summaryState(analysisBy.get(id) ?? null, postCallBy.get(id) ?? null), actions: [] };
+    const push = (conversationId: string, a: ConversationAction | null) => {
+      if (!a || (phase !== "all" && a.phase !== phase)) return;
+      data[conversationId]?.actions.push(a);
+    };
     for (const r of requests as any[]) {
       const a = projectAction(r, { includeLookups, fieldLabels, approvalFor });
-      if (!a) continue;
-      if (phase !== "all" && a.phase !== phase) continue;
-      data[r.conversationId]?.actions.push(a);
+      if (a) { const by = decidedBy(r); if (by !== undefined) a.decidedByName = by; }
+      push(r.conversationId, a);
     }
+    for (const m of eventMsgs as any[]) {
+      push(m.conversationId, (m.metadata as any)?.systemEvent === "team_question" ? teamQuestionAction(m) : cardAction(m));
+    }
+    for (const h of handovers as any[]) push(h.conversationId, handoverAction(h, nameOf));
+    for (const t of convTags as any[]) push(t.conversationId, tagAction({ key: `${t.conversationId}_${t.tagId}`, tagName: t.tag?.name ?? "", addedBy: t.addedBy, addedAt: t.addedAt }, nameOf));
+    // A customer tag goes on that customer's conversation that was open when it was added (the latest one started before it).
+    const contactOf = new Map<string, any>((scope.channels ?? []).map((c: any) => [c.contactId, c]));
+    for (const t of contactTags as any[]) {
+      const c = contactOf.get(t.contactId);
+      if (!c || !t.tag?.name) continue;
+      const added = new Date(t.addedAt).getTime();
+      const conv = (convos as any[])
+        .filter((v) => String(v.channel) === String(c.channel) && v.customerExternalId === c.externalId && new Date(v.createdAt).getTime() <= added)
+        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())[0];
+      if (conv) push(conv.id, tagAction({ key: `${t.contactId}_${t.tagId}`, tagName: t.tag.name, addedBy: t.addedBy, addedAt: t.addedAt }, nameOf));
+    }
+    // Newest first, as the requests always were.
+    for (const id of ids) data[id].actions = dedupeHandovers(data[id].actions).sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
     res.json({ data });
   } catch (err: any) {
     console.error("[identity] conversation actions failed:", err?.message);
