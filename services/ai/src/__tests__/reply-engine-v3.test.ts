@@ -3363,7 +3363,7 @@ describe("★ which store product is in her picture: a fixed note, only when the
     const r = await runV3Turn({ ...IN, incomingMessage: "" }, d);
     expect(d.generate).toHaveBeenCalledTimes(2);
     expect(JSON.stringify((d.generate.mock.calls[1] as any)[0].messages.at(-1))).toContain("ask her for the item's name or a link");
-    expect(r.reply).toBe("בתמונה נראה סט שחור של טופ ספורט וטייץ. איך קוראים לפריט, או שיש לך קישור אליו?");
+    expect(r.reply).toBe("בתמונה נראה סט שחור של טופ ספורט וטייץ. איך קוראים לפריט, או שיש לכם קישור אליו?"); // her address unknown: the plural (12-15)
     expect((r.trace as any).pictureAskRound).toEqual({ ok: true });
   });
   it("not found, a reply that already asks: no round", async () => {
@@ -5051,6 +5051,9 @@ describe("voice fixes (Supervisor 12-15)", () => {
     expect(e.withoutYesOpening("Yes, it looks like X.")).toBe("it looks like X.");
     expect(e.pluralPastYou("איזה מהם התכוונת? ומה חיפשת?")).toBe("איזה מהם התכוונתם? ומה חיפשתם?");
     expect(e.pluralPastYou("התכוונתי לזה")).toBe("התכוונתי לזה");
+    expect(e.pluralYouInQuestion("הקישור בכרטיס. איזו מהן נראית לך?")).toBe("הקישור בכרטיס. איזו מהן נראית לכם?");
+    expect(e.pluralYouInQuestion("שלחתי לך את הקישור. מה דעתך?")).toBe("שלחתי לך את הקישור. מה דעתך?");
+    expect(e.pluralYouInQuestion("זה מתאים לך? ומה שלך?")).toBe("זה מתאים לכם? ומה שלך?");
     expect(e.ourVoicePlural("לא הצלחתי לזהות, ובדקתי שוב.")).toBe("לא הצלחנו לזהות, ובדקנו שוב.");
     expect(e.speaksAsI(["אני בודקת את זה עכשיו."])).toBe(true);
     expect(e.speaksAsI(["אנחנו בודקים את זה עכשיו."])).toBe(false);

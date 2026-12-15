@@ -975,6 +975,13 @@ const YOU_PAST = new RegExp(`(?<![\u0590-\u05FF])([וש]?)(${Object.keys(YOU_PAS
 export function pluralPastYou(reply: string): string {
   return String(reply ?? "").replace(YOU_PAST, (_m, lead: string, w: string) => `${lead}${YOU_PAST_PLURAL[w]}`);
 }
+/**
+ * "לך" in a question to her, when her address is not known: "לכם" (Supervisor 12-15, Omer's retest: "איזו מהן נראית
+ * לך?"). Only inside a sentence that asks her (ends in "?"); "לך" elsewhere ("לך ל..." as an order, "שלך") is left.
+ */
+export function pluralYouInQuestion(reply: string): string {
+  return String(reply ?? "").replace(/[^.!?\n]*\?/g, (q) => q.replace(/(?<![\u0590-\u05FF])(ו?)לך(?![\u0590-\u05FF])/gu, "$1לכם"));
+}
 /** Our own first-person singular past forms, to "we". */
 const WE_PAST_PLURAL: Record<string, string> = {
   הצלחתי: "הצלחנו", מצאתי: "מצאנו", בדקתי: "בדקנו", זיהיתי: "זיהינו", ראיתי: "ראינו", חיפשתי: "חיפשנו", הבנתי: "הבנו", שלחתי: "שלחנו", הספקתי: "הספקנו",
@@ -3434,7 +3441,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   if (reply && !handoff && locale === "he") {
     const before = reply;
     if (matched?.confidence === "medium" && matched.products.length > 1) reply = withoutYesOpening(reply);
-    if (!feminine) reply = pluralPastYou(reply);
+    // The engine's own fixed lines are approved wording and stay as written (productQuestionLine).
+    if (!feminine && !reply.includes(productQuestionLine("he"))) reply = pluralYouInQuestion(pluralPastYou(reply));
     if (input.lateFollowUp && !speaksAsI(input.lateFollowUp.sentBodies)) reply = ourVoicePlural(reply);
     if (reply !== before) (trace as any).voiceFixed = true;
   }
