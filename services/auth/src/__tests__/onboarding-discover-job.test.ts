@@ -261,7 +261,7 @@ describe("★ a dry run is write-free: the discovery row is byte-identical after
     const real = await startJob("T", O, "he");
     await runDiscoverJob("T", real.jobId, { fetch: fetcher({}), fetchPage: pages({ [O]: "blocked" }) as any, concurrency: 1, learn: async () => {} });
     const before = JSON.stringify(H.rows.get("T"));
-    const dry = await startJob("T", "https://other.example", "he", new Date(), { mode: "rescan", dryRun: true });
+    const dry = await startJob("T", O, "he", new Date(), { mode: "rescan", dryRun: true });
     await runDiscoverJob("T", dry.jobId, { fetch: fetcher(SITE), fetchPage: pages(PAGES) as any, concurrency: 1, learn: learnPlan });
     expect(JSON.stringify(H.rows.get("T"))).toBe(before);
     expect((await readJob("T"))!.jobId).toBe(real.jobId);
