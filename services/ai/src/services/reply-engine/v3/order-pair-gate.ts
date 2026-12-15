@@ -11,7 +11,7 @@
  *
  * Verification ON never reaches here: the order number, then a code (order-verify-gate).
  */
-import { IDENTITY_PROVING_CHANNELS, orderGrantScope } from "../../connectors/customer-access-guard";
+import { IDENTITY_PROVING_CHANNELS, orderGrantScope, stripPersonal } from "../../connectors/customer-access-guard";
 import { pairIn, checkOrderPair, type PairOutcome } from "../../order-pair-check.service";
 import type { OrderProvider } from "../../order-verification.service";
 import { orderRefIn } from "./order-verify-gate";
@@ -21,7 +21,7 @@ export type PairGate =
   | { kind: "none"; why: string }
   /** The order number given, the phone or email not yet. */
   | { kind: "ask_contact"; ref: string }
-  | { kind: Exclude<PairOutcome, "bad_ref">; ref: string; scope: string };
+  | { kind: Exclude<PairOutcome, "bad_ref">; ref: string; scope: string; order?: string };
 
 export interface PairGateDeps {
   check: typeof checkOrderPair;
@@ -66,15 +66,23 @@ export async function orderPairGate(i: {
   if (!scope) return { kind: "none", why: "bad_ref" };
   if (await deps.granted(i.tenantId, i.conversationId, scope)) return { kind: "none", why: "granted" };
   if (!phone && !email) return { kind: "ask_contact", ref };
-  const r = await deps.check({ tenantId: i.tenantId, conversationId: i.conversationId, channelSenderId: i.channelSenderId ?? null, provider: i.storePlatform, ref, phone, email });
+  let order: string | undefined;
+  const r = await deps.check({ tenantId: i.tenantId, conversationId: i.conversationId, channelSenderId: i.channelSenderId ?? null, provider: i.storePlatform, ref, phone, email,
+    onMatched: (o) => { order = orderForModel(o); } });
   if (r === "bad_ref") return { kind: "none", why: "bad_ref" };
-  return { kind: r, ref, scope };
+  return r === "matched" && order ? { kind: r, ref, scope, order } : { kind: r, ref, scope };
 }
 
-/** What the model is told after the gate (null: nothing). Never the order's details: the tools give those, stripped. */
+/** What the model is told after the gate (null: nothing). On a match, the order itself with its personal details out. */
 export function pairNote(g: PairGate): string | null {
   switch (g.kind) {
     case "matched":
+      // The order as the check read it, every personal field already out (live test 2026-12-15: told only to "read it
+      // with the tools", the model handed over for a missing fact instead).
+      if (g.order) return `## The customer gave order ${g.ref} with the phone number or email used on it, and they match\n` +
+        "This is that order as the store holds it now, with its personal details removed. Answer what they asked about it from this: its status, payment, shipping and tracking, and its items. " +
+        "Do not look it up again. Never write an address, a name, a phone or an email for it unless the customer wrote it in this chat. Do not say anything about the check itself.\n" +
+        g.order;
       return `## The customer gave order ${g.ref} with the phone number or email used on it, and they match\n` +
         "Read that order with the store's order tools and answer what they asked about it: its status, payment, shipping and tracking, and its items. " +
         "Never write its address, the name, phone or email on it, or any other personal detail of it, unless the customer wrote it in this chat. " +
@@ -105,6 +113,16 @@ An order question about it: read it with the store's order tools and answer. Nev
 }
 
 /** Whether the turn is part of this flow (the hand-over stays only when the customer asks for a person). */
+/** The order for the model: personal fields out (the guard's own rule), at most ORDER_FOR_MODEL_MAX characters. */
+export const ORDER_FOR_MODEL_MAX = 4000;
+export function orderForModel(o: Record<string, any>): string {
+  const text = JSON.stringify(stripPersonal(o));
+  return text.length > ORDER_FOR_MODEL_MAX ? `${text.slice(0, ORDER_FOR_MODEL_MAX)}...` : text;
+}
+
+/** A store tool that reads or acts on an order: hidden from the model while the pair is asked for or failed. */
+export const PAIR_ORDER_TOOL = /(^|[._])(?:get|list|search|find|lookup|track|check)_?[a-z_]*(?:order|shipment|tracking|fulfil?lment|refund|invoice)/i;
+
 export function pairFlow(g: PairGate): boolean {
   return g.kind !== "none" && g.kind !== "matched";
 }

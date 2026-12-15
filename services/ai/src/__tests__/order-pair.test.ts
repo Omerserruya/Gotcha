@@ -20,7 +20,7 @@ vi.mock("@chatcenter/shared", () => ({
 vi.mock("../services/order-verification.service", () => ({ liveReadOrder: vi.fn() }));
 
 import { pairIn, phoneIn, pairMatches, checkOrderPair, PAIR_MAX_FAILS, type PairDeps } from "../services/order-pair-check.service";
-import { orderPairGate, pairNote, pairFlow, type PairGateDeps } from "../services/reply-engine/v3/order-pair-gate";
+import { orderPairGate, pairNote, pairFlow, orderForModel, PAIR_ORDER_TOOL, type PairGateDeps } from "../services/reply-engine/v3/order-pair-gate";
 import { orderRefIn } from "../services/reply-engine/v3/order-verify-gate";
 import { resolveRequesterIdentity, redactPairOrder, pairOnlyRefusal, wooOrderOwned, checkResultAllowed, type RequesterIdentity } from "../services/connectors/customer-access-guard";
 
@@ -124,6 +124,24 @@ describe("★ the gate before the model", () => {
     const d = gdeps();
     expect(await orderPairGate({ ...G, incoming: "איפה ההזמנה 5001? הטלפון 0529999999" }, d)).toMatchObject({ kind: "matched", ref: "5001", scope: "order:woocommerce:5001" });
     expect(d.check).toHaveBeenCalledWith(expect.objectContaining({ ref: "5001", phone: "0529999999", email: null }));
+  });
+  it("★ a match hands the model the order it read, every personal detail out (live test 2026-12-15)", async () => {
+    const order = { id: 5001, number: "5001", status: "processing", total: "180.00", currency: "ILS", payment_method_title: "Credit card",
+      billing: { first_name: "Dana", phone: "0529999999", email: "dana@example.com", address_1: "Herzl 1" }, shipping: { city: "Haifa" },
+      shipping_lines: [{ method_title: "Courier" }], line_items: [{ name: "Hoodie", quantity: 2 }], customer_note: "leave at door", customer_ip_address: "1.2.3.4" };
+    const d = gdeps({ check: vi.fn(async (a: any) => { a.onMatched?.(order); return "matched" as const; }) });
+    const g: any = await orderPairGate({ ...G, incoming: "הזמנה 5001 0529999999" }, d);
+    expect(g.kind).toBe("matched");
+    for (const gone of ["Dana", "0529999999", "dana@example.com", "Herzl", "Haifa", "leave at door", "1.2.3.4"]) expect(g.order).not.toContain(gone);
+    for (const kept of ["processing", "180.00", "Courier", "Hoodie", "Credit card"]) expect(g.order).toContain(kept);
+    const note = pairNote(g)!;
+    expect(note).toContain("Do not look it up again");
+    expect(note).toContain("Hoodie");
+    expect(orderForModel({ big: "x".repeat(9000) }).length).toBeLessThan(4100);
+  });
+  it("the order tools the model loses during the pair; product tools stay", () => {
+    for (const t of ["woocommerce.get_order", "woocommerce.list_orders", "shopify.search_orders", "woocommerce.get_shipment_tracking", "shopify.get_fulfillment", "baldar.track_shipment"]) expect(PAIR_ORDER_TOOL.test(t)).toBe(true);
+    for (const t of ["woocommerce.search_products", "woocommerce.get_product", "search_knowledge", "continue_on_whatsapp"]) expect(PAIR_ORDER_TOOL.test(t)).toBe(false);
   });
   it("the number first, the phone in the next message: checked together", async () => {
     const d = gdeps({ check: vi.fn(async () => "mismatch" as const) });

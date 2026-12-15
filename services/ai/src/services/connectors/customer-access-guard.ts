@@ -222,7 +222,7 @@ export const ORDER_PAIR_METHOD = "order_pair";
  */
 const PAIR_HIDDEN_KEY = /^(billing|shipping|billing_address|shipping_address|customer|default_address|addresses|destination|origin_address|client_details|browser_ip|customer_ip_address|customer_user_agent|note|note_attributes|customer_note|meta_data|_links)$|(^|_)(email|phone|first_name|last_name|full_name|company|address[12]?|city|zip|postcode|province|province_code|country_code|latitude|longitude)$/i;
 
-function stripPersonal(v: unknown, depth = 0): unknown {
+export function stripPersonal(v: unknown, depth = 0): unknown {
   if (depth > 6 || v == null || typeof v !== "object") return v;
   if (Array.isArray(v)) return v.map((x) => stripPersonal(x, depth + 1));
   const out: Record<string, unknown> = {};
