@@ -5136,3 +5136,60 @@ describe("★ a variant option beats a material word in the title (2026-12-15, d
     expect(r.reply).toBe("כן, צמיד ה-ME קישורים קיים גם בזהב במידה 17.");
   });
 });
+
+describe("★ web chat cards are the products the text names by their own words (Supervisor 2026-12-15, demo2)", () => {
+  const T = ["צמיד פנדורה ME קישורים כסף סטרלינג", "צמיד טניס כסף סטרלינג נוצץ", "תליון כסף סטרלינג עיגול עם לב", "תליון ציפוי זהב 14K דבורה עם זרקונים",
+    "תליון כסף סטרלינג חמסה", "צמיד ציפוי זהב 14K שרשרת עם פלטה לחריטה", "צארמ כסף סטרלינג אות B", "צארמ כסף סטרלינג אות A", "צארמ כסף סטרלינג אות M", "צארמ כסף סטרלינג אות S",
+    "צמיד מומנטס כסף סטרלינג סוגר לב עץ משפחה", "צמיד מומנטס כסף סטרלינג סוגר הילה נוצץ", "צמיד שרשרת כסף סטרלינג פפיון ורוד", "דיסני, צארמ כסף סטרלינג סטיץ' עם ורד",
+    "תליון כסף סטרלינג מדליון מנעול", "תליון כסף סטרלינג לב לחריטה", "שרשרת כסף סטרלינג תליון הילה עגולה נוצצת", "שרשרת כסף סטרלינג חמישה לבבות נוצצים", "צארמ כסף סטרלינג לב נוצץ", "צארמ כסף סטרלינג לב ורוד"];
+  const names = async (text: string) => { const e = await import("../services/reply-engine/v3/engine"); return T.filter((t) => e.namesByOwnWords(text, t, T)); };
+  it("the real turns: only what the text names", async () => {
+    expect(await names("יש צמיד טניס מכסף סטרלינג, ואפשר לשלב איתו תליון לב עם זרקונים או חמסה. איזה תליון יותר מתאים לך?")).toEqual(["צמיד טניס כסף סטרלינג נוצץ", "תליון כסף סטרלינג חמסה"]);
+    expect(await names("לחברה ליום הולדת, צ'ארם הוא מתנה קטנה ומדויקת: סטיץ' עם ורד, לב מכסף או צ'ארם Family. יש לה כבר צמיד פנדורה?")).toEqual(["דיסני, צארמ כסף סטרלינג סטיץ' עם ורד"]);
+    expect(await names("משלוח עד הבית מגיע תוך עד 2 ימי עסקים. אם זו שרשרת עם חריטה, המשלוח יכול לקחת עד 5 ימי עסקים. רוצה שאציג לך שרשראות שמתאימות כמתנת יום הולדת?")).toEqual([]);
+    expect(await names("ליום הולדת אפשר לבחור שרשרת עם תליון לב או אות ✨ תרצי שאציג לך כמה אפשרויות?")).toEqual([]);
+    expect(await names("לא. לפני מקלחת או כניסה לים כדאי להוריד את הצמיד.")).toEqual([]);
+    expect(await names("יש כמה אפשרויות מכסף סטרלינג: צמיד מומנטס עם סוגר לב ועץ משפחה, צמיד עם פפיון ורוד, או צמיד טניס משובץ.")).toEqual(["צמיד טניס כסף סטרלינג נוצץ", "צמיד מומנטס כסף סטרלינג סוגר לב עץ משפחה", "צמיד שרשרת כסף סטרלינג פפיון ורוד"]);
+    expect(await names("כן, צמיד ME קישורים קיים גם בזהב ובמידה 17 ס״מ.")).toEqual(["צמיד פנדורה ME קישורים כסף סטרלינג"]);
+    expect(await names("גם תליון מדליון מנעול או תליון לב לחריטה עולים 299 ש״ח כל אחד.")).toEqual(["תליון כסף סטרלינג מדליון מנעול", "תליון כסף סטרלינג לב לחריטה"]);
+  });
+  it("an offer turn carries no card: the engine drops the product the text does not name", async () => {
+    const d = deps([respond({ reply: "משלוח עד הבית מגיע תוך עד 2 ימי עסקים, אבל אין התחייבות שיגיע עד שישי. רוצה שאציג לך שרשראות?", claims: [] })]);
+    const sendShopifyProducts = vi.fn(async () => ({ ok: true }));
+    (d as any).productTurn = vi.fn(async () => ({ sendShopifyProducts }));
+    (d as any).catalogue = vi.fn(() => T.map((title, n) => ({ ref: String(100 + n), title, url: null, handle: null })));
+    const r = await runV3Turn({ ...IN, incomingMessage: "אם אני מזמינה עכשיו שרשרת, זה יגיע עד שישי?" }, d);
+    expect(sendShopifyProducts).not.toHaveBeenCalled();
+    expect(r.reply).toContain("שאציג");
+  });
+});
+
+describe("★ a named product's colour or size: never \"not stated\" while its options are read (2026-12-15, demo2 18:50)", () => {
+  const LINE = 'woocommerce.list_products ok PRODUCT_1: "צמיד פנדורה ME קישורים כסף סטרלינג" | ILS 399 | in stock | within budget | store text: «מידה: 16 ס"מ, 17 ס"מ, 18 ס"מ, 19 ס"מ, 20 ס"מ, 21 ס"מ · צבע: זהב, זהב ורוד, כסף · צמיד מכסף סטרלינג בקישורים רחבים.»';
+  it("the option lists come from the search's store text and from a product JSON", async () => {
+    const e = await import("../services/reply-engine/v3/engine");
+    const l = e.productOptionLists([LINE]);
+    expect(l).toEqual([{ title: "צמיד פנדורה ME קישורים כסף סטרלינג", options: [{ name: "מידה", values: ["16 ס\"מ", "17 ס\"מ", "18 ס\"מ", "19 ס\"מ", "20 ס\"מ", "21 ס\"מ"] }, { name: "צבע", values: ["זהב", "זהב ורוד", "כסף"] }] }]);
+    const j = e.productOptionLists([JSON.stringify({ id: 1425, name: "X bracelet", attributes: [{ name: "Color", options: ["Gold", "Silver"] }] })]);
+    expect(j[0].options[0]).toEqual({ name: "Color", values: ["Gold", "Silver"] });
+    expect(e.deniedOptions("הוא לא מופיע בזהב", [LINE])).toEqual(["זהב"]);
+    const hit = e.askedOptionsOf("יש את צמיד ME קישורים גם בזהב? במידה 17", l, []);
+    expect(hit?.asked).toEqual(["17 ס\"מ", "זהב"]);
+    expect(e.optionsLine(l[0], "he")).toBe("צמיד פנדורה ME קישורים כסף סטרלינג קיים באפשרויות האלה: מידה: 16 ס\"מ, 17 ס\"מ, 18 ס\"מ, 19 ס\"מ, 20 ס\"מ, 21 ס\"מ; צבע: זהב, זהב ורוד, כסף.");
+  });
+  const turn = (drafts: string[]) => {
+    const d = deps(drafts.map((reply, n) => respond({ reply, claims: [] }, `r${n + 1}`)), { adapter: vi.fn(async () => ({ ok: true, result: [{ id: 1425, name: "צמיד פנדורה ME קישורים כסף סטרלינג", attributes: [{ name: "מידה", options: ["16 ס\"מ", "17 ס\"מ"] }, { name: "צבע", options: ["זהב", "זהב ורוד", "כסף"] }] }] })) } as any);
+    return runV3Turn({ ...IN, incomingMessage: "יש את צמיד ME קישורים גם בזהב? במידה 17" }, d);
+  };
+  it("a \"not stated\" draft is asked again with the list; the answer from it goes", async () => {
+    const r = await turn(["לא מצוין אם צמיד ה-ME קישורים קיים בזהב.", "כן, צמיד ה-ME קישורים קיים גם בזהב ובמידה 17."]);
+    expect(r.handoff).toBeNull();
+    expect(r.reply).toBe("כן, צמיד ה-ME קישורים קיים גם בזהב ובמידה 17.");
+  });
+  it("still \"not stated\" after the re-ask: the options from the read, never a hand-over", async () => {
+    const r = await turn(["לא מצוין אם צמיד ה-ME קישורים קיים בזהב.", "לא מצוין אם הוא קיים בזהב."]);
+    expect(r.handoff, JSON.stringify({ h: r.handoff, w: (r.trace as any).handoffWhy, o: (r.trace as any).optionsFromRead, c: (r.trace as any).claims })).toBeNull();
+    expect(r.reply).toBe("צמיד פנדורה ME קישורים כסף סטרלינג קיים באפשרויות האלה: מידה: 16 ס\"מ, 17 ס\"מ; צבע: זהב, זהב ורוד, כסף.");
+    expect((r.trace as any).optionsFromRead).toMatchObject({ asked: ["17 ס\"מ", "זהב"] });
+  });
+});
