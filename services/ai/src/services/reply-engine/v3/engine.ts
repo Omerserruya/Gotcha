@@ -1564,8 +1564,11 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // An invoice of her order (2026-12-02, Teva): her orders are read, and the invoice chain runs (invoice.ts).
   const invoiceTurn = !skipModel && storePlatform === "woocommerce" && invoiceAsk(incoming, inboundAll.slice(-5));
   const cues1 = invoiceTurn && !cues0.orders ? { ...cues0, orders: true, why: [...cues0.why, "orders:invoice"] } : cues0;
+  // A pair or order-code turn reads no products (2026-12-15, Supervisor; live pair runs 4 and 5: the matched turn
+  // carried the order and a product search, about 30k tokens, and two of four ran past the model's time limit).
+  const orderOnlyTurn = pairGate.kind !== "none" || orderGate.kind !== "none";
   const cues = skipModel ? { knowledge: false, products: false, orders: false, why: [`edge:${edge.action}`] }
-    : discovery.noCards ? { ...cues1, products: false } : cues1;
+    : discovery.noCards || orderOnlyTurn ? { ...cues1, products: false, ...(orderOnlyTurn ? { why: [...cues1.why, "products:order_turn"] } : {}) } : cues1;
   const type = taskType(incoming, cues);
   const budget = TASK_BUDGET[type];
   // The model's share of the turn: counted from when the context is ready.
@@ -1680,7 +1683,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // her words ranked 370 imported Q&As above it): the same knowledge search for the business's contact facts too, its
   // best two sources first.
   const factsSearch = d.knowledge === defaultKnowledgeDep ? (q: string) => businessFactsKnowledge(input.tenantId, q, config.id) : undefined;
-  const firstDeps: PrefetchDeps = BUSINESS_FACTS_ASK.test(incoming) ? { ...firstDeps0, knowledge: (q) => withBusinessFacts(q, firstDeps0.knowledge, factsSearch) } : firstDeps0;
+  const firstDeps1: PrefetchDeps = BUSINESS_FACTS_ASK.test(incoming) ? { ...firstDeps0, knowledge: (q) => withBusinessFacts(q, firstDeps0.knowledge, factsSearch) } : firstDeps0;
+  // No product the knowledge names and no product in focus either, on a pair or order-code turn (orderOnlyTurn).
+  const firstDeps: PrefetchDeps = orderOnlyTurn ? { ...firstDeps1, products: null, namedIn: null, focusProduct: null } : firstDeps1;
   // A category ask's whole shelf (2026-12-02, Amazonas: "איזה זוחלים יש כרגע במלאי?" was answered from the category's
   // newest six, a tarantula and a hermit crab among them, or from the knowledge when the slow store was late, and
   // differently every time): every product of the category the ask names, grouped by sub-category, from the store's

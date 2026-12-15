@@ -184,6 +184,13 @@ describe("★ an order question with no order number, on a chat that proves no i
     const d = deps([respond({ reply: "מה מספר ההזמנה, ומה הטלפון או המייל שאיתם הוזמנה?" })], gate());
     await runV3Turn(say("הזמנתי לפני שבוע, איפה ההזמנה שלי?"), d);
     expect(sys(d)).toContain("Ask for both in one question");
+  });
+  it("setting off: a pair turn reads no products (no search, no named or focus product)", async () => {
+    H.im = {};
+    const d = deps([respond({ reply: "מה מספר ההזמנה, ומה הטלפון או המייל שאיתם הוזמנה?" })], gate());
+    const r = await runV3Turn(say("הזמנתי לפני שבוע, איפה ההזמנה שלי?"), d);
+    expect((r.trace as any).cues.products).toBe(false);
+    expect((r.trace as any).cues.why).toContain("products:order_turn");
     expect(sys(d)).not.toContain("Do not ask for an order number, a phone number or an email address");
   });
   it("WhatsApp, a question that is not about an order, or no store: no such note", async () => {
