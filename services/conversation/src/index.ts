@@ -35,6 +35,7 @@ import { internalRelevanceRouter } from "./routes/internal-relevance";
 import { internalVoiceCallerRouter } from "./routes/internal-voice-caller";
 import { signedMediaHandler } from "./lib/media-serving";
 import { relayBusEvent } from "./lib/socket-bridge";
+import { relayPhaseToVisitor } from "./subscribers/visitor-phase-relay";
 import { relayToVisitor, relayConversationState } from "./subscribers/shopify-visitor-relay";
 
 const config = { name: "conversation-service", port: parseInt(process.env.PORT || "4002", 10) };
@@ -65,6 +66,8 @@ initSocket(httpServer);
 // `data` as a hint and THIS is the only code that can honour it.
 subscribeToEvents((event) => {
   try {
+    // The web chat's "what the bot is doing now" (2026-12-15): to the visitor's own room, as well.
+    relayPhaseToVisitor(getIO(), event);
     relayBusEvent(getIO(), event);
   } catch {
     // Socket not ready yet - event is dropped (acceptable per MVP spec)

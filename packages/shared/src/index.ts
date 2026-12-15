@@ -726,6 +726,7 @@ export {
   ORDER_STATUSES,
 } from "./lib/queue";
 export { publishEvent, subscribeToEvents, closeEventBus } from "./lib/event-bus";
+export { VISITOR_PHASES, AI_PHASE_EVENT, VISITOR_PHASE_EVENT, PHASE_CHANNELS, isVisitorPhase, phaseFrame, toolPhase, storeLatestPhase, latestPhase, PHASE_TTL_S, type VisitorPhase, type PhaseFrame } from "./lib/visitor-phase";
 export { createServiceApp, startService } from "./lib/service-app";
 export {
   LINK_IDENTIFIER_TOOL,

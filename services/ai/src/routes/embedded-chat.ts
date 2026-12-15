@@ -1,3 +1,4 @@
+import { latestPhase } from "@chatcenter/shared/src/lib/visitor-phase";
 import { Router, Request, Response } from "express";
 import rateLimit from "express-rate-limit";
 import {
@@ -1051,6 +1052,9 @@ router.get("/messages/:sessionId", pollLimiter, async (req: Request, res: Respon
       // widget stops its typing dots (2026-11-28, Teva: a bot hand-over left them on).
       // aiReplies (2026-12-02): whether the bot answers her messages here (shared visitorAiReplies); absent is true.
       conversation: { isHandedOver: (conversation as any).isHandedOver === true, aiReplies: await aiRepliesFor(conversation.tenantId, conversation as any) },
+      // What the bot is doing now, for a widget whose socket is blocked (2026-12-15): { turnId, phase, seq, at }, or
+      // null when no turn runs. Beside data (data stays the array older widgets read), like conversation.
+      phase: await latestPhase(sessionId),
     });
   } catch (err) {
     console.error("Embedded chat messages error:", (err as Error)?.message);
