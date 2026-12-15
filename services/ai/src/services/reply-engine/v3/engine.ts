@@ -65,7 +65,7 @@ import { toolPhase } from "@chatcenter/shared/src/lib/visitor-phase";
 import { pictureToMatch, matchTurnPicture, waitForMatch, visualNote, visualMatchOn, matchClock, visualMatchWaitMs, visualVideoWaitMs, PHOTO_FOLLOW_UP_ROWS, LATE_PICTURE_NOTE, NOT_FOUND_PICTURE_NOTE, CHECKING_PICTURE_NOTE, CHECKED_NOTHING_NOTE, LOOK_CARDS_MAX, type VisualDeps } from "./visual-note";
 import { continueOnWhatsapp, continueAvailability, readWhatsappContinue, websiteChatConfig, type ContinueResult } from "../../whatsapp-continue.service";
 import { orderVerifyGate, type OrderGate, type OrderGateDeps } from "./order-verify-gate";
-import { orderPairGate, pairNote, pairFlow, openOrderNote, PAIR_ORDER_TOOL, type PairGate, type PairGateDeps } from "./order-pair-gate";
+import { orderPairGate, pairNote, hasPairAsk, sparePairAsk, pairFlow, openOrderNote, PAIR_ORDER_TOOL, type PairGate, type PairGateDeps } from "./order-pair-gate";
 import { checkOrderPair, openOrderGrants } from "../../order-pair-check.service";
 import { IDENTITY_PROVING_CHANNELS, noIdentityReason } from "../../connectors/customer-access-guard";
 import { ORDER_VERIFY_LINES, readOrderVerification, startOrderVerification, confirmOrderCode, latestOrderChallengeFor, orderGranted } from "../../order-verification.service";
@@ -2786,9 +2786,18 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         const kept = verdict.broken.filter((b) => !(b.rule.source === "handover" && notFoundRule(b.rule.text)));
         if (kept.length !== verdict.broken.length) { rec.foundOverrides = verdict.broken.filter((b) => !kept.includes(b)).map((b) => b.rule.id); verdict = { ...verdict, broken: kept }; }
       }
+      // The pair ask is never cut on a turn that must ask for it (order-pair-gate.ts sparePairAsk).
+      const mustAskPair = pairAskAgain || (trace as any).noIdentity === "order_and_contact";
+      if (verdict && mustAskPair) {
+        const sp = sparePairAsk(verdict.broken);
+        if (sp.spared) { rec.pairAskSpared = sp.spared; verdict = { ...verdict, broken: sp.broken }; }
+      }
       if (verdict) {
         rec.broken = verdict.broken.map((b) => ({ rule: b.rule.id, person: b.needsPerson, sentences: b.sentences.map((x) => x.slice(0, 160)) }));
-        const applied = applyBrokenRules(out.reply, verdict.broken);
+        const applied0 = applyBrokenRules(out.reply, verdict.broken);
+        // A cut that would still leave the ask out (a quote that spans it): the reply as written.
+        const applied = applied0 && mustAskPair && !applied0.handoff && hasPairAsk(String(out.reply)) && !hasPairAsk(String(applied0.reply ?? "")) ? null : applied0;
+        if (applied0 && !applied) rec.pairAskKept = true;
         rec.outcome = !applied ? "sent" : applied.handoff ? (applied.reply ? "cut_handover" : "handover") : applied.reask ? "reask" : "cut_sent";
         if (applied && !applied.reask) {
           const reply = applied.reply;
