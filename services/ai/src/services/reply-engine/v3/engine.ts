@@ -80,7 +80,7 @@ import { BANNED_HE, fixInCode, withoutHedges } from "../../reply-style-check.ser
 import { renderCard, nextCard, HANDOFF, type CardUpdate } from "./card";
 import { beforeModel, damagedCase, CALL_ME, asksCollectedAgain, alreadyPending, STOP_USE_LINE, type EdgeDecision } from "./edges";
 import { hasStopUse, useRisk, claimsTeam, withoutTeamClaims, attributeGiven, saysNotKnown, defersCheck, neutralSecondPerson, dropSentencesBy } from "../gates";
-import { pickCards, stageV3Cards, COMPLEMENT_ASK, complementRefs, idShadow, namedByWord, namedInReply, shownLastIn, FOLLOW_UP_ASK, type CardTurn, type CardRef, type ShownProduct } from "./cards";
+import { pickCards, stageV3Cards, COMPLEMENT_ASK, complementRefs, idShadow, namedOptionsById, namedByWord, namedInReply, shownLastIn, FOLLOW_UP_ASK, type CardTurn, type CardRef, type ShownProduct } from "./cards";
 import { videoPool, pickVideoOffers, renderVideoOffers, chosenVideo, type VideoPool, type VideoOffer } from "../../product-video.service";
 import { heldCatalogue, loadWooCatalogue, wooCategoryNames, namesStoreWord, wooShippingRates, shippingRatesText, wooCategoryOverview, wooInStockSiblings } from "../../connectors/woocommerce.adapter";
 import { promoAsk, promoBlocks, wooRule, shopifyRule, type StoreRule } from "./promos";
@@ -3515,6 +3515,13 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       uncardedNamed = over.map((r) => (r.productId ? pool.get(r.productId) : undefined))
         .filter((p): p is ShownProduct => !!p?.title && !!p.url && namedInReply(String(reply ?? ""), [p]).length > 0);
       (trace as any).cardsOverLimit = { cap, over: over.map((r) => r.productId ?? `slug:${r.handle}`) };
+    }
+    // The options the shopper named, from the model's products, onto the cards they belong to (card-options.ts).
+    const named = namedOptionsById(out?.products, (id) => resolveProductRef(turnTools.envelope, id));
+    if (named.size) {
+      pick.refs = pick.refs.map((r) => (r.productId && named.has(r.productId) ? { ...r, options: named.get(r.productId) } : r));
+      const used = pick.refs.filter((r) => r.options).length;
+      if (used) (trace as any).cardOptions = used;
     }
     return { pt, refs: pick.refs, inPlay };
   })().catch(() => ({ why: "error" }));

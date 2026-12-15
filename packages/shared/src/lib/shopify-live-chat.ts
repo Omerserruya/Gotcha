@@ -846,6 +846,8 @@ export interface ProductSnapshot {
   selectedVariantId: string | null;
   /** Variant options the customer still has to choose. */
   optionNames: string[];
+  /** Options the shopper named that select no single in-stock variant, keyed by optionNames labels (card-options.ts). */
+  selectedOptions?: Record<string, string>;
   variants: ProductVariantSnapshot[];
   /** Optional short "why this one" line from the AI employee. */
   reason: string | null;
@@ -1232,6 +1234,7 @@ function projectCommerceForVisitor(
       published: p.status === "active",
       selectedVariantId: p.selectedVariantId,
       optionNames: p.optionNames,
+      ...(p.selectedOptions ? { selectedOptions: p.selectedOptions } : {}),
       reason: p.reason,
       variants: (p.variants ?? []).map((v) => ({
         variantId: v.variantId,

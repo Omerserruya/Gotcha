@@ -947,6 +947,8 @@ export interface SendShopifyProductsArgs {
     handle?: string | null;
     variantId?: string | null;
     reason?: string | null;
+    /** The options the shopper named, {<attribute label>: <term>} (card-options.ts). */
+    options?: Record<string, string> | null;
   }>;
 }
 

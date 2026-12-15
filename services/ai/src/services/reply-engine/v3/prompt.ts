@@ -169,7 +169,11 @@ export const V3_RESPOND_TOOL = {
           items: {
             type: "object",
             additionalProperties: false,
-            properties: { id: { type: "string" }, why: { type: "string" } },
+            properties: {
+              id: { type: "string" },
+              why: { type: "string" },
+              options: { type: "object", additionalProperties: { type: "string" }, description: "When the customer named a colour, size or other option for this product: {<the option's name>: <the value>}, in the store's words when its data shows them (e.g. {\"צבע\": \"זהב\", \"מידה\": \"17\"}); else omit." },
+            },
             required: ["id"],
           },
         },

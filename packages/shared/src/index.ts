@@ -1085,6 +1085,7 @@ export {
   type WooCardVariant,
   type WooCommercePayload,
 } from "./lib/woo-commerce-cards";
+export { chooseCardOptions, type OptionCard, type ChosenOptions } from "./lib/card-options";
 // The widget follows the customer's language (W10).
 export { isWidgetLocale, visitorLocaleOf, textLocaleOf, widgetTextsOf, textsToTranslate, type WidgetLocale } from "./lib/widget-language";
 // List-Unsubscribe on marketing email (RFC 2369 / 8058).

@@ -21,6 +21,7 @@ import {
   prisma,
   normalizeShopDomain,
   type ProductSnapshot,
+  chooseCardOptions,
 } from "@chatcenter/shared";
 import { executeAdapterTool, loadConnection } from "./connectors/integration-framework";
 
@@ -191,6 +192,8 @@ export interface GetProductOptions {
   selectedVariantId?: string | null;
   reason?: string | null;
   store?: ShopifyStoreBinding;
+  /** The options the shopper named (card-options.ts). */
+  options?: Record<string, string> | null;
 }
 
 /**
@@ -227,14 +230,18 @@ export async function getProductSnapshot(
   ]);
   if (!r.ok) return { ok: false, reason: r.reason };
 
-  const snapshot = buildProductSnapshot({
+  const build = (selectedVariantId: string | null) => buildProductSnapshot({
     swatchOverride,
     shopDomain: store.shopDomain,
     currency: store.currency,
     product: r.result as Record<string, any>,
-    selectedVariantId: opts.selectedVariantId ?? null,
+    selectedVariantId,
     reason: opts.reason ?? null,
   });
+  const first = build(opts.selectedVariantId ?? null);
+  // The options the shopper named: one in-stock variant for all of them is selected; else the ones it has pre-selected.
+  const chosen = first && !opts.selectedVariantId && opts.options ? chooseCardOptions(first, opts.options) : {};
+  const snapshot = chosen.selectedVariantId ? build(chosen.selectedVariantId) : first && chosen.selectedOptions ? { ...first, selectedOptions: chosen.selectedOptions } : first;
   return { ok: true, store, data: snapshot };
 }
 
@@ -245,7 +252,7 @@ export async function getProductSnapshot(
  */
 export async function getProductSnapshots(
   tenantId: string,
-  refs: Array<{ productId?: string | null; handle?: string | null; variantId?: string | null; reason?: string | null }>,
+  refs: Array<{ productId?: string | null; handle?: string | null; variantId?: string | null; reason?: string | null; options?: Record<string, string> | null }>,
   store?: ShopifyStoreBinding,
 ): Promise<CatalogResult<ProductSnapshot[]>> {
   const resolved = store ?? (await requireStore(tenantId));
@@ -259,6 +266,7 @@ export async function getProductSnapshots(
       handle: ref.handle ?? null,
       selectedVariantId: ref.variantId ?? null,
       reason: ref.reason ?? null,
+      options: ref.options ?? null,
       store: resolved,
     });
     if (r.ok && r.data) out.push(r.data);
