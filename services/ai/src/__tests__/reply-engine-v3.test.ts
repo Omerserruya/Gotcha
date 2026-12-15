@@ -207,15 +207,17 @@ describe("tools, budget, side effects", () => {
 });
 
 describe("★ the first dev turns (2026-11-23)", () => {
-  it("#1 a model call past its ceiling is a hand-over, never an abort (the reply was dropped as superseded)", async () => {
+  it("#1 a model call past its ceiling, twice (one retry since 2026-12-15): a hand-over, never an abort (the reply was dropped as superseded)", async () => {
     process.env.ENGINE_V3_CALL_TIMEOUT_MS = "1000";
+    process.env.ENGINE_V3_RETRY_TIMEOUT_MS = "1000";
     try {
       const slow = vi.fn((p: any) => new Promise((_, rej) => p.signal.addEventListener("abort", () => rej(Object.assign(new Error("Request was aborted."), { name: "APIUserAbortError" })))));
       const r = await runV3Turn(say("יש לכם משלוח חינם? ומה זמני המשלוח?"), deps([], { generate: slow }));
       expect(r.reply).toBe(HAND);
       expect(r.trace.overBudget).toBe(true);
       expect(r.handoff?.reason).toMatch(/ran past 1000 ms/);
-    } finally { delete process.env.ENGINE_V3_CALL_TIMEOUT_MS; }
+      expect(slow).toHaveBeenCalledTimes(2);
+    } finally { delete process.env.ENGINE_V3_CALL_TIMEOUT_MS; delete process.env.ENGINE_V3_RETRY_TIMEOUT_MS; }
   });
   it("#2 a slash form is a re-ask reason; twice on a greeting: the fixed short line", async () => {
     const long = "היי! איך אפשר לעזור היום? אם יש לך שאלה על משלוח, הזמנה, החזר או כל דבר אחר, ספר/י לי ואנסה לעזור מיד.";
@@ -1494,11 +1496,12 @@ describe("★ the customer's language (2026-11-25, live-build replay, Tehila: \"
     const r = await runV3Turn(say("תודה"), deps([respond({ reply: "You're welcome!" })]));
     expect(r.reply).toBe("בשמחה!");
   });
-  it("a real answer in the wrong language is never sent: a hand-over", async () => {
-    // No claim in it, so only the language stops it.
+  it("a real answer in the wrong language: rewritten once; when that fails it goes as it is, never a hand-over (2026-12-15, Supervisor)", async () => {
+    // No claim in it, so only the language stops it. The rewrite gets no answer here.
     const r = await runV3Turn(say("אפשר לשאול משהו על ההזמנה?"), deps([respond({ reply: "Sure, go ahead and ask.", claims: [] })], { knowledge: vi.fn(async () => "") }));
-    expect(r.reply).toBe(HAND);
-    expect((r.trace as any).wrongScript).toBe(true);
+    expect(r.reply).toBe("Sure, go ahead and ask.");
+    expect(r.handoff).toBeNull();
+    expect((r.trace as any).lang_rewrite_failed).toBe(true);
   });
   it("a Hebrew reply with English product names is Hebrew; a stray letter of the other script is dropped", async () => {
     expect(wrongScript("יש לנו Velvet Matte Lipstick ו-Glossy Lip Oil", "he")).toBe(false);
