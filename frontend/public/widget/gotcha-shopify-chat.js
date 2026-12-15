@@ -1252,7 +1252,9 @@ window.__gotchaShopifyChatApp = function (boot) {
 
     // Product cards
     // ★ The card (Omer, 15.12): 230 wide alone, 200 in a carousel; a square picture; one row; one 36px button.
-    ".card{box-sizing:border-box;border:1px solid #e6eaf0;border-radius:12px;overflow:hidden;background:#fff;width:230px;max-width:86%;}",
+    // A single card is only a little larger than a carousel card (Omer, demo2 desktop 15.12: 230 with a
+    // tall picture was too big): 55% of the message column, never under the carousel's 200 or over 220.
+    ".card{box-sizing:border-box;border:1px solid #e6eaf0;border-radius:12px;overflow:hidden;background:#fff;width:clamp(200px,55%,220px);max-width:100%;}",
     ".card-top{display:flex;flex-direction:column;}",
     ".card-mw{position:relative;display:block;width:100%;line-height:0;}",
     ".card-lk{display:block;color:inherit;text-decoration:none;}",
@@ -1319,7 +1321,7 @@ window.__gotchaShopifyChatApp = function (boot) {
      *   row of round dots that scrolls sideways (a value with no colour is a
      *   small word in the same row); every other option a native select.
      */
-    ".sws{display:flex;flex-wrap:nowrap;align-items:center;gap:6px;overflow-x:auto;padding:3px;margin:-3px;scrollbar-width:none;}",
+    ".sws{display:flex;flex-wrap:nowrap;align-items:center;gap:4px;overflow-x:auto;padding:3px;margin:-3px;scrollbar-width:none;}",
     ".sws::-webkit-scrollbar{display:none;}",
     ".sws .sw{flex:0 0 auto;}",
     ".sws[data-more='1']{-webkit-mask-image:linear-gradient(to " + (dir === "rtl" ? "left" : "right") + ",#000 calc(100% - 28px),transparent);mask-image:linear-gradient(to " + (dir === "rtl" ? "left" : "right") + ",#000 calc(100% - 28px),transparent);}",
