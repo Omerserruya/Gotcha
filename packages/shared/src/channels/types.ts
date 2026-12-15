@@ -331,6 +331,8 @@ export interface NormalizedOutboundEcho {
   businessExternalId?: string;
   timestamp: Date;
   content: MessageContent;
+  /** Instagram: the Meta app that sent it, when Meta includes it. Our own API sends are echoed too. */
+  appId?: string;
 }
 
 // ─── Historical import ───────────────────────────────────────
