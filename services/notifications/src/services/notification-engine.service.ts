@@ -263,7 +263,6 @@ export const EMAIL_BY_DEFAULT: ReadonlySet<string> = new Set([
   "tool.approval_required",
   "tool.action_failed",
   "integration.check_failed",
-  "integration.alert",
   "conversation.escalated",
   "conversation.assigned",
   "credit.threshold",
