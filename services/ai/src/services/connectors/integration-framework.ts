@@ -1132,6 +1132,9 @@ export function listAdapters(): ProviderAdapter[] {
 
 // ─── Tool execution wrapper ──────────────────────────────────
 
+/** "My orders": tools that find the customer's orders by who the customer is, not by an order number. */
+const OWN_ORDERS_TOOLS = new Set(["woocommerce.list_customer_orders", "shopify.find_latest_order", "shopify.get_customer_orders"]);
+
 /**
  * Top-level entry: dispatch a `<provider>.<tool>` call. Resolves the
  * adapter, loads the connection, refreshes tokens, executes, and returns
@@ -1242,6 +1245,24 @@ export async function executeAdapterTool(opts: {
       // ones, never asked for (2026-10-14; guest orders carry only these).
       if (slug === "woocommerce" && toolName === "list_customer_orders") {
         opts.args = guard.withOwnOrderSelectors(guardIdentity, opts.args as Record<string, any>);
+      }
+      // Nothing proves who this customer is, and the tool would look them up by who they are: say so, and say what
+      // to ask for (2026-12-15, Support's audit). Not a security event: the customer asked for their own orders.
+      const a = opts.args as Record<string, any>;
+      const noSelector = slug === "woocommerce"
+        ? toolName === "list_customer_orders" && a?.phone == null && a?.email == null && a?.customer_id == null
+        : OWN_ORDERS_TOOLS.has(`${slug}.${toolName}`) && guard.hasNoIdentity(guardIdentity);
+      if (noSelector && opts.conversationId) {
+        return { ok: false, failure: "refused", reason: guard.noIdentityReason(await guard.orderVerificationOn(opts.tenantId, opts.conversationId)) };
+      }
+      // A phone number given as the order number is never one (2026-12-15).
+      const ref = (opts.args as any)?.order_id ?? (opts.args as any)?.order_number ?? (opts.args as any)?.order_name;
+      if (ref != null && guard.phoneShapedOrderRef(ref)) {
+        return {
+          ok: false,
+          failure: "refused",
+          reason: "order_ref_is_phone: that is a phone number, not an order number. Ask for the order number as it appears in the order confirmation; never use a phone number as one.",
+        };
       }
       // From a customer conversation a coupon is only ever a store credit for
       // one of their own orders, limited to its customer (the adapter sets

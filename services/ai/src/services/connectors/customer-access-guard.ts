@@ -113,6 +113,58 @@ export interface RequesterIdentity {
 
 /** The channels whose sender id is a phone the channel itself proved. */
 export const PHONE_PROVING_CHANNELS = new Set(["WHATSAPP"]);
+/**
+ * The channels that prove who the customer is (2026-12-15, Support's audit): WhatsApp proves the phone, email
+ * proves the address the mail came from. Website chat, Instagram and Messenger prove neither; there an order is
+ * opened by the order-code verification, or not at all.
+ */
+export const IDENTITY_PROVING_CHANNELS = new Set(["WHATSAPP", "EMAIL"]);
+const EMAIL_SHAPE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** Nothing proves who this customer is: no phone, email, customer id or opened order. */
+export function hasNoIdentity(identity: RequesterIdentity): boolean {
+  return !identity.phoneSuffixes.size && !identity.emails.size && !identity.customerIds.size && !identity.grantedOrders?.size;
+}
+
+/**
+ * What the model is told when a customer's orders cannot be read because nothing proves who they are (2026-12-15,
+ * Support: on website chat it asked for a phone, then an email, both were thrown away, and it handed over;
+ * phone_email_or_customer_id_required 37, 23 and 16 times on three stores). A typed phone or email is never proof.
+ * With verification on, the order number is the one thing worth asking for; with it off, nothing is.
+ */
+export function noIdentityReason(verificationOn: boolean): string {
+  return verificationOn
+    ? "no_customer_identity: this chat cannot prove who the customer is, so their orders cannot be found by phone, email or name, and a phone number or email they type cannot be used. " +
+        "Ask only for the order number: a verification code then goes to the contact details stored on that order. Never ask for a phone number or an email address."
+    : "no_customer_identity: this chat cannot prove who the customer is, and order verification is off, so no order can be looked up here. " +
+        "Do not ask for an order number, a phone number or an email address: none of them can be used. Say the team will check the order, and hand the order question to the team.";
+}
+
+/** Order verification on for this conversation's employee (the same setting the v3 order gate reads). */
+export async function orderVerificationOn(tenantId: string, conversationId: string): Promise<boolean> {
+  try {
+    const conv = await (prisma as any).conversation.findFirst({ where: { id: conversationId, tenantId }, select: { aiAgentId: true } });
+    if (!conv?.aiAgentId) return false;
+    const agent = await (prisma as any).aIAgent.findFirst({ where: { id: conv.aiAgentId, tenantId }, select: { interactiveMessages: true } });
+    return (agent?.interactiveMessages as any)?.orderVerification?.enabled === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A phone number given as an order number (2026-12-15, Support: the model passed the customer's 10-digit mobile as
+ * order_id). Phone-shaped: a + or 00 prefix, a national number starting with 0 (9 or 10 digits), or 972 then 8 or 9
+ * digits, with or without dashes and spaces. A store's own long order ids (Shopify's 13 digits) are none of these.
+ */
+export function phoneShapedOrderRef(v: unknown): boolean {
+  const raw = String(v ?? "").trim();
+  if (!raw) return false;
+  if (/^\+/.test(raw) && /^\+[\d\s\-()]{7,}$/.test(raw)) return true;
+  const digits = raw.replace(/[\s\-().]/g, "");
+  if (!/^\d+$/.test(digits)) return false;
+  return /^00\d{8,15}$/.test(digits) || /^0\d{8,9}$/.test(digits) || /^972\d{8,9}$/.test(digits);
+}
 
 /** An order's grant key: provider plus its number or id, without "#" or spaces. */
 export function orderGrantKey(provider: string, ref: unknown): string | null {
@@ -178,6 +230,9 @@ export async function resolveRequesterIdentity(
   };
   const senderSuffix = senderIsPhone ? phoneSuffix(conv.customerExternalId) : null;
   if (senderSuffix) identity.phoneSuffixes.add(senderSuffix);
+  // An email conversation's sender is the address the mail came from: proven like a WhatsApp number (2026-12-15).
+  const sender = String(conv.customerExternalId ?? "").trim().toLowerCase();
+  if (String(conv.channel ?? "").toUpperCase() === "EMAIL" && EMAIL_SHAPE.test(sender)) identity.emails.add(sender);
 
   const contact = conv.customerExternalId
     ? await (prisma as any).contact.findFirst({
