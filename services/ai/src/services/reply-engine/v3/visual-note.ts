@@ -207,6 +207,7 @@ function productNote(o: VisualOutcome | null): string | null {
       "## The customer's picture (matched to the store's catalogue)",
       `The picture shows this store product: "${clean(p.title)}" (product id ${clean(p.productId)}). Treat it as the product the customer asks about.`,
       "Its price and stock come only from the store's live data, never from this note. Never say it is not sold here.",
+      CARD_LINK_LINE,
     ].join("\n");
   }
   if (o.look && o.look.length > 1) return lookNote(o.look);
@@ -214,11 +215,16 @@ function productNote(o: VisualOutcome | null): string | null {
   return [
     "## The customer's picture (look-alike matches in the store's catalogue)",
     `The picture shows one of these store products, which look alike: ${o.products.map((p) => `"${clean(p.title)}" (product id ${clean(p.productId)})`).join("; ")}.`,
-    "Offer all of them to the customer as options, each by its name (their cards are shown with the reply), and let the customer say which one it is. Do not single one out as the item in the picture. Never say an option is in stock until the customer has chosen it, and never say the item is not sold here.",
+    "Offer all of them to the customer as options, each by its name (their cards are shown with the reply), and let the customer say which one it is: say naturally that it looks like one of these, and name every one. Do not single one out as the item in the picture, not even when the customer asks for \"the link\" or \"the price\" of it: answer for each option, or ask which one. Never say an option is in stock until the customer has chosen it, and never say the item is not sold here.",
+    CARD_LINK_LINE,
     // c5 live 12-14: "יש כמה אפשרויות דומות בקטלוג".
     "Say nothing about the catalogue, a search or a match result: just name the options.",
   ].join("\n");
 }
+
+/** Every matched picture's products go out as cards, each with its own link (Omer 2026-12-15: a raw link with its
+ * tracking pasted beside the cards). */
+export const CARD_LINK_LINE = "Each product's link is on its card: never write a product link in the text. When the customer asks for the link, say it is on the card.";
 
 /**
  * An outfit or a set the customer named no one item of (Omer 12-14): every store item found in it, each by its name and
