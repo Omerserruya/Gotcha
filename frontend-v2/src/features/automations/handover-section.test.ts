@@ -213,6 +213,17 @@ describe('★★ the hand-over message (Omer, 29.11; Backend)', () => {
     });
   });
 
+  it('★★ a comment reply over its limit names 2,200 (Backend 69325b78f: reason "comment_reply")', () => {
+    const issue = issueSchema.parse({
+      severity: 'error',
+      code: 'text_too_long',
+      reason: 'comment_reply',
+      nodeId: 'r1',
+      message: 'x',
+    });
+    expect(issueWords(issue)).toEqual({ key: 'issues.text_too_long', values: { max: 2200 } });
+  });
+
   it('★ said in both languages', () => {
     for (const m of [he, en]) {
       expect(m.inspector.handover.line.title).toBeTruthy();

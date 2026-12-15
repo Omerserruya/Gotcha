@@ -31,6 +31,7 @@ import {
 } from './graph';
 import styles from './Builder.module.css';
 import { MessageBox } from './MessageBox';
+import { PUBLIC_REPLY_MAX, REPLY_VARIANTS_MAX } from './reply-limits';
 import { assigneePreview } from './assignee-words';
 import { PostPicker } from './PostPicker';
 import { JudgeSection } from './JudgeSection';
@@ -687,10 +688,6 @@ function AssigneeWords({
   );
 }
 
-/** Instagram's comment limit, per wording (Backend ecff984db: `text_too_long` past it). */
-export const PUBLIC_REPLY_MAX = 2200;
-/** The other wordings beside the first (Backend c257ef2d7: `textVariants`, at most 10). */
-export const REPLY_VARIANTS_MAX = 10;
 
 /**
  * ★ The public reply in several wordings (Omer, 15.12, like ManyChat): the
