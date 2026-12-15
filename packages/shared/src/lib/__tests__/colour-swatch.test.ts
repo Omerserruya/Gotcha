@@ -11,6 +11,12 @@ describe("★ colour swatch", () => {
     expect(dictionaryHex("Off-White")).toBe("#F5F2EA");
     expect(dictionaryHex("בז׳")).toBe("#D9C6A5");
   });
+  it("rose gold is one colour, though the Hebrew reads like two (2026-12-15)", () => {
+    for (const v of ["זהב ורוד", "רוז גולד", "Rose Gold", "rose-gold", "RoseGold", "זהב ורוד בהיר"]) expect(dictionaryHex(v)).toBe("#B76E79");
+    expect(dictionaryHex("זהב")).toBe("#C9A44C");
+    expect(dictionaryHex("ורוד")).toBe("#F2A6C0");
+    for (const v of ["זהב וכסף", "שחור ורוד", "gold and pink", "זהב/ורוד"]) expect(dictionaryHex(v)).toBeNull();
+  });
   it("never two colours, a pattern or a marketing name", () => {
     for (const v of ["שחור/לבן", "black & white", "שחור ולבן", "פסים", "Midnight Dream", ""]) expect(dictionaryHex(v)).toBeNull();
   });

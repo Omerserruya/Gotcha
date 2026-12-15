@@ -28,6 +28,8 @@ const NAMES: Array<[string[], string]> = [
   [["פחם", "גרפיט", "charcoal", "graphite"], "#3B3B3B"],
   [["כסף", "כסוף", "כסופה", "silver"], "#C0C0C0"],
   [["זהב", "זהוב", "זהובה", "gold"], "#C9A44C"],
+  // One colour, though the Hebrew reads "gold and pink" (2026-12-15): the dictionary is read before the two-colour rule.
+  [["זהב ורוד", "רוז גולד", "רוזגולד", "rose gold", "rosegold"], "#B76E79"],
   [["אדום", "אדומה", "red"], "#C62828"],
   [["בורדו", "יין", "burgundy", "wine", "maroon"], "#6D1A2B"],
   [["ורוד", "ורודה", "pink"], "#F2A6C0"],
@@ -73,11 +75,13 @@ const norm = (s: string) => s.toLowerCase().replace(/[׳`’]/g, "'").replace(/[
 /** The dictionary's hex for a plain colour name ("שחור", "כחול כהה", "Navy"), or null. Never for two colours. */
 export function dictionaryHex(value: string): string | null {
   const v = norm(String(value ?? ""));
-  if (!v || /[\/&+,]| ו(?=\S)| and /.test(v)) return null;
-  if (DICT.has(v)) return DICT.get(v)!;
+  if (!v) return null;
+  // A name the dictionary holds is one colour even when it reads like two ("זהב ורוד", rose gold).
   const words = v.split(" ").filter((w) => !SHADE.has(w));
   const base = words.join(" ");
-  return words.length && DICT.has(base) ? DICT.get(base)! : null;
+  if (DICT.has(v)) return DICT.get(v)!;
+  if (words.length && DICT.has(base)) return DICT.get(base)!;
+  return null;
 }
 
 /**
