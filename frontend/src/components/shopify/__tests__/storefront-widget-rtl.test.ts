@@ -506,6 +506,32 @@ describe("carousel in RTL", () => {
     expect(ltr.shadow.querySelector('[data-act="carousel-prev"]')?.textContent).toBe("‹");
   });
 
+  it("★ the arrows sit in the reading order: in Hebrew \"next\" (‹) on the left, \"previous\" (›) on the right (Supervisor, 15.12)", async () => {
+    // The row was laid out left to right, so the two chevrons pointed at each other: "› ‹".
+    const rtl = await bootCarousel();
+    const nav = rtl.shadow.querySelector(".car-nav") as HTMLElement;
+    expect(nav.getAttribute("dir")).toBe("rtl");
+    expect(Array.from(nav.children).map((b) => b.getAttribute("data-act"))).toEqual(["carousel-prev", "carousel-next"]);
+    // ‹ › are mirrored glyphs: in a Hebrew row each would draw as the other. Each button draws left to right.
+    expect(Array.from(nav.children).map((b) => b.getAttribute("dir"))).toEqual(["ltr", "ltr"]);
+    const ltr = await bootCarousel({ language: "en" }, "en");
+    expect(ltr.shadow.querySelector(".car-nav")!.getAttribute("dir")).toBe("ltr");
+  });
+
+  it("★ \"Powered by\" follows the widget's language", async () => {
+    const h = await boot();
+    const a = h.shadow.querySelector("a.pwl") as HTMLAnchorElement;
+    expect(a.textContent).toBe("מופעל על ידי");
+    expect(a.getAttribute("dir")).toBe("rtl");
+    expect(a.getAttribute("aria-label")).toBe("מופעל על ידי GOTCHA");
+  });
+
+  it("★ a colour row that runs past the card fades at its cut edge (the end, on the left in Hebrew)", async () => {
+    const h = await boot();
+    const css = Array.from(h.shadow.querySelectorAll("style")).map((x) => x.textContent).join("");
+    expect(css).toContain(".sws[data-more='1']{-webkit-mask-image:linear-gradient(to left,#000 calc(100% - 28px),transparent);");
+  });
+
   it("keeps arrow keys PHYSICAL so the keycap means what it says", async () => {
     const h = await bootCarousel();
     const strip = h.shadow.querySelector(".car-tr") as HTMLElement;

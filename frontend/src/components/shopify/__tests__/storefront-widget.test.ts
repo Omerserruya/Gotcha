@@ -2086,6 +2086,7 @@ describe("★★ design 7's panel (live widget L2)", () => {
     expect(a.getAttribute("target")).toBe("_blank");
     expect(a.getAttribute("dir")).toBe("ltr");
     expect(a.textContent).toBe("Powered by");
+    expect(a.getAttribute("aria-label")).toBe("Powered by GOTCHA");
     expect(a.querySelector("img")!.getAttribute("src")).toBe("https://app.gotcha.co.il/widget/gotcha-line-dark.png");
     expect(a.hidden).toBe(false);
   });

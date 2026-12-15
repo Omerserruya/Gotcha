@@ -474,6 +474,7 @@ window.__gotchaShopifyChatApp = function (boot) {
       pickSizeColour: "Pick a size and colour", pickSize: "Pick a size", pickColour: "Pick a colour", pickOption: "Pick an option",
       quantity: "Quantity",
       poweredBy: "Powered by GOTCHA",
+      poweredByLead: "Powered by",
       name: "Name",
       email: "Email",
       message: "Message",
@@ -572,6 +573,7 @@ window.__gotchaShopifyChatApp = function (boot) {
       pickSizeColour: "בחרו מידה וצבע", pickSize: "בחרו מידה", pickColour: "בחרו צבע", pickOption: "בחרו אפשרות",
       quantity: "כמות",
       poweredBy: "מופעל על ידי GOTCHA",
+      poweredByLead: "מופעל על ידי",
       name: "שם",
       email: "אימייל",
       message: "הודעה",
@@ -1294,6 +1296,7 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".sws{display:flex;flex-wrap:nowrap;align-items:center;gap:6px;overflow-x:auto;padding:3px;margin:-3px;scrollbar-width:none;}",
     ".sws::-webkit-scrollbar{display:none;}",
     ".sws .sw{flex:0 0 auto;}",
+    ".sws[data-more='1']{-webkit-mask-image:linear-gradient(to " + (dir === "rtl" ? "left" : "right") + ",#000 calc(100% - 28px),transparent);mask-image:linear-gradient(to " + (dir === "rtl" ? "left" : "right") + ",#000 calc(100% - 28px),transparent);}",
     ".sw-t{flex:0 0 auto;height:30px;border:1px solid #cbd5e1;background:#fff;border-radius:999px;padding:0 10px;font:inherit;font-size:12px;color:#0f172a;cursor:pointer;white-space:nowrap;}",
     ".sw-t[aria-pressed='true']{border-color:" + brand + ";box-shadow:inset 0 0 0 1px " + brand + ";}",
     ".sw-t:disabled{opacity:.4;cursor:not-allowed;text-decoration:line-through;}",
@@ -1898,8 +1901,9 @@ window.__gotchaShopifyChatApp = function (boot) {
   // Design 7: "Powered by" and our logo, linked - in both looks.
   var poweredBy = document.createElement("a");
   poweredBy.className = "pwl";
-  attr(poweredBy, { href: "https://gotcha.co.il", target: "_blank", rel: "noopener", dir: "ltr", "aria-label": T.poweredBy });
-  poweredBy.appendChild(el("span", null, "Powered by"));
+  // The words in the widget's language, then our logo (Supervisor, 15.12: never English in a Hebrew widget).
+  attr(poweredBy, { href: "https://gotcha.co.il", target: "_blank", rel: "noopener", dir: dir, "aria-label": T.poweredBy });
+  poweredBy.appendChild(el("span", null, T.poweredByLead));
   var poweredLogo = document.createElement("img");
   poweredLogo.src = ASSETS + "/widget/gotcha-line-dark.png";
   poweredLogo.alt = "";
@@ -3511,6 +3515,13 @@ window.__gotchaShopifyChatApp = function (boot) {
       });
       rowEl.appendChild(more);
     }
+    // A row wider than the card scrolls: the cut edge fades, so a half dot reads as "more this way".
+    function measure() {
+      var max = rowEl.scrollWidth - rowEl.clientWidth;
+      attr(rowEl, { "data-more": max - Math.abs(rowEl.scrollLeft) > 4 ? "1" : null });
+    }
+    on(rowEl, "scroll", measure);
+    setTimeout(measure, 0);
     return rowEl;
   }
 
@@ -3661,6 +3672,8 @@ window.__gotchaShopifyChatApp = function (boot) {
     });
 
     var nav = el("div", "car-nav");
+    // In the widget's direction: in Hebrew "previous" (›) sits on the right and "next" (‹) on the left, pointing outward.
+    attr(nav, { dir: dir });
     // The chevrons point along the reading order, so "previous" is the
     // one aiming back toward the start edge whichever side that is.
     var prev = el("button", "car-n", dir === "rtl" ? "›" : "‹");
@@ -3669,6 +3682,10 @@ window.__gotchaShopifyChatApp = function (boot) {
     attr(next, { type: "button", "aria-label": T.next, "data-act": "carousel-next" });
     on(prev, "click", function () { scrollStrip(strip, -1); });
     on(next, "click", function () { scrollStrip(strip, 1); });
+    // ‹ and › are mirrored glyphs: inside a Hebrew row each draws as the other, and both pointed inward.
+    // Drawn left to right, each points the way its button moves.
+    attr(prev, { dir: "ltr" });
+    attr(next, { dir: "ltr" });
     nav.appendChild(prev);
     nav.appendChild(next);
 
