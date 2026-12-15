@@ -774,7 +774,7 @@
     cursor: pointer;
   }
 
-  .postTile[aria-pressed='true'] {
+  .postTile[aria-checked='true'] {
     border-color: var(--action-base);
     box-shadow: 0 0 0 1px var(--action-base);
   }
@@ -795,17 +795,60 @@
     object-fit: cover;
   }
 
-  .postOn {
+  /* A checkbox on each tile (Omer, 15.12): empty, or filled and ticked. */
+  .postBox {
     position: absolute;
-    inset-block-start: 4px;
-    inset-inline-end: 4px;
+    inset-block-start: 6px;
+    inset-inline-end: 6px;
     display: grid;
     place-items: center;
     inline-size: 20px;
     block-size: 20px;
-    border-radius: 50%;
-    background-color: var(--action-base);
+    border: 1.5px solid var(--border-default);
+    border-radius: 5px;
+    background-color: var(--panel-base);
     color: var(--action-text);
+  }
+
+  .postBox[data-on] {
+    border-color: var(--action-base);
+    background-color: var(--action-base);
+  }
+
+  .postChosenThumb {
+    flex: none;
+    inline-size: 36px;
+    block-size: 36px;
+    border-radius: 6px;
+    background-color: var(--panel-field);
+    overflow: clip;
+  }
+
+  .postChosenThumb img {
+    display: block;
+    inline-size: 100%;
+    block-size: 100%;
+    object-fit: cover;
+  }
+
+  /*
+   * The grid scrolls, never the dialog: the dialog's own scroll fade would
+   * see through its bottom edge, under Confirm (15.12, measured at 390).
+   */
+  .postDialogBody {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    max-block-size: calc(100dvh - 240px);
+    margin-block: 16px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .postDialogActions {
+    display: flex;
+    gap: 8px;
+    justify-content: flex-end;
   }
 
   .postCaption {
@@ -836,7 +879,12 @@
     display: flex;
     gap: 8px;
     align-items: center;
-    justify-content: space-between;
+  }
+
+  .postChosen li > bdi,
+  .postChosen li > .postGone {
+    flex: 1;
+    min-inline-size: 0;
   }
 
   .postGone {

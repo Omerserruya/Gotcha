@@ -848,7 +848,7 @@
     "label": "Which posts",
     "any": "Any post",
     "chosen": "Chosen posts",
-    "noneYet": "Pick at least one post below. Until then it answers comments on any post.",
+    "noneYet": "Choose at least one post. Until then it answers comments on every post.",
     "count": "{count, plural, =1 {1 post chosen} other {# posts chosen}}",
     "account": "Account",
     "empty": "No posts on this account yet.",
@@ -872,6 +872,11 @@
       "expired": "The connection to this account has expired. Reconnect it in Channels.",
       "permission": "The account didn’t give us permission to read its posts.",
       "failed": "We couldn’t read the posts just now."
-    }
+    },
+    "choose": "Choose posts",
+    "change": "Change the posts",
+    "dialogTitle": "Choose posts",
+    "confirm": "{count, plural, =1 {Choose one post} other {Choose # posts}}",
+    "cancel": "Cancel"
   }
 }
