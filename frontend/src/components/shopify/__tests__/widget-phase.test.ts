@@ -124,6 +124,22 @@ describe("★★ while a reply is on its way", () => {
     expect(all[all.length - 1]).toBe(line(h));
   });
 
+  it("★ the card shapes are the carousel they stand for: a row of 200px, a square picture, a title line, the button (demo2 15.12)", async () => {
+    withSocket();
+    const h = await boot({ socket: true });
+    await say(h, "a silver bracelet");
+    await phase("t1", "searching_products", 1);
+    const shape = h.shadow.querySelector(".skc") as HTMLElement;
+    expect(Array.from(shape.children).map((c) => c.className)).toEqual(["skl skc-im", "skl skc-ti", "skl skc-bt"]);
+    const css = sheet(h);
+    // Side by side, not stacked (they inherited .row's column), at the real card's width and picture.
+    expect(css).toContain(".row.skc-row{flex-direction:row;");
+    expect(css).toContain(".skc{flex:0 0 200px;width:200px;");
+    expect(css).toContain(".car-tr>*{box-sizing:border-box;flex:0 0 200px;");
+    expect(css).toContain(".skc .skc-im{aspect-ratio:1/1;");
+    expect(css).toMatch(/\.card-im\{[^}]*aspect-ratio:1\/1/);
+  });
+
   it("★★ an order question never shows card shapes", async () => {
     withSocket();
     const h = await boot({ socket: true });

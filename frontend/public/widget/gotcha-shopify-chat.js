@@ -1216,11 +1216,14 @@ window.__gotchaShopifyChatApp = function (boot) {
     "@keyframes skw{from{background-position:100% 0}to{background-position:0 0}}",
     ".row[data-in='1']{animation:fin .18s ease-out both;}",
     // The card shapes: the card's own size, a 4:5 picture, a title line and the button.
-    ".skc-row{gap:10px;overflow:hidden;}",
-    ".skc{flex:0 0 auto;width:236px;max-width:70%;display:flex;flex-direction:column;gap:9px;padding-bottom:12px;border:1px solid #e6eaf0;border-radius:14px;overflow:hidden;}",
-    ".skc .skl{margin:0 12px;width:auto;}",
-    ".skc .skc-im{margin:0;aspect-ratio:4/5;height:auto;border-radius:0;}",
-    ".skc .skc-bt{height:36px;border-radius:6px;}",
+    // The carousel the cards land as (demo2 15.12: these stacked, each taller than a card): a row of
+    // 200px shapes, a square picture, the title line and the button where the real ones sit.
+    ".row.skc-row{flex-direction:row;align-items:flex-start;gap:10px;overflow:hidden;padding:2px 2px 8px;}",
+    ".skc{flex:0 0 200px;width:200px;box-sizing:border-box;display:flex;flex-direction:column;border:1px solid #e6eaf0;border-radius:12px;overflow:hidden;}",
+    ".skc .skl{margin:0;width:auto;}",
+    ".skc .skc-im{aspect-ratio:1/1;height:auto;border-radius:0;}",
+    ".skc .skc-ti{height:14px;margin:10px 10px 0;width:60%;border-radius:4px;}",
+    ".skc .skc-bt{height:36px;margin:12px 10px 10px;border-radius:6px;}",
     // A soft dark band runs across grey words, like a wave.
     ".onit{padding:2px 4px;}",
     ".onit-t{font-size:13.5px;font-weight:500;color:#64748b;background:linear-gradient(90deg,#94a3b8 0%,#94a3b8 35%,#0f172a 50%,#94a3b8 65%,#94a3b8 100%);background-size:300% 100%;" +
@@ -2766,7 +2769,7 @@ window.__gotchaShopifyChatApp = function (boot) {
         for (var sc = 0; sc < 2; sc++) {
           var skc = el("div", "skc");
           skc.appendChild(el("i", "skl skc-im"));
-          skc.appendChild(el("i", "skl"));
+          skc.appendChild(el("i", "skl skc-ti"));
           skc.appendChild(el("i", "skl skc-bt"));
           cardsRow.appendChild(skc);
         }
