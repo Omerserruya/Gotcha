@@ -1,5 +1,7 @@
 import {
   ArrowRightLeft,
+  CircleHelp,
+  LayoutTemplate,
   CalendarClock,
   ListTodo,
   MessageSquareMore,
@@ -48,7 +50,16 @@ const KIND_ICON: Readonly<Record<ActionKind, LucideIcon>> = {
   order_action: ShoppingBag,
   lookup: Search,
   tool: Wrench,
+  team_question: CircleHelp,
+  tag_added: Tag,
+  card_sent: LayoutTemplate,
 };
+
+/**
+ * Reasons a person can fix on the system's own page, so the line carries a
+ * way there (never a dead end): the same target as Home's alert.
+ */
+export const FIXABLE_REASONS = ['crm_auth_failed', 'no_crm_connected', 'rate_limited'] as const;
 
 /** Reason codes with words of their own. Any other code draws the state alone. */
 export const KNOWN_REASONS = [
@@ -93,6 +104,14 @@ export type AfterWords = {
   readonly t: (key: string, values?: Record<string, string | number>) => string;
   /** `inbox.wall.activity.label`: the live line's own words for a step. */
   readonly activity: (key: string) => string;
+  /** `customers.card.approval`: "Approved by {name}" / "Rejected by {name}", already approved copy. */
+  readonly approval: (key: 'APPROVEDBy' | 'REJECTEDBy', values: { name: string }) => string;
+  /** `inbox.stream.system.returned_to_ai`, approved. */
+  readonly returnedToAi: string;
+  /** `customers.card.handover`: the bare "Handed over", approved. */
+  readonly handedOver: string;
+  /** `common.integrationAlert.fix`, approved. */
+  readonly fix: string;
   readonly format: Pick<ReturnType<typeof createFormatter>, 'dateTime'>;
 };
 
@@ -114,7 +133,7 @@ export function ConversationAfter({
   readonly words: AfterWords;
 }) {
   if (!after || (after.summary === null && after.actions.length === 0)) return null;
-  const { t, activity, format } = words;
+  const { t, activity, approval, format } = words;
 
   const byTime = (a: ConversationAction, b: ConversationAction) => a.at.localeCompare(b.at);
   const ordered = [
@@ -180,7 +199,32 @@ export function ConversationAfter({
           ? t(`${k}.status_changeTo`, { status: isolate(detail.statusTo) })
           : t(`${k}.status_change`);
       case 'handover':
+        // A row from the handover table says where it went; the AI's own escalate call does not.
+        if (detail.handoverTo === 'ai_agent') return words.returnedToAi;
+        if (detail.handoverTo === 'human' && detail.toName?.trim())
+          return t('kind.handoverTo', { name: isolate(detail.toName.trim()) });
+        if (detail.handoverTo === 'flow') return words.handedOver;
         return t(`${k}.handover`);
+      case 'team_question': {
+        const question = detail.question?.trim();
+        return question
+          ? t('kind.team_question', { question: isolate(question) })
+          : t('kind.team_question_bare');
+      }
+      case 'tag_added':
+        // Done reads as what happened; anything else as the step, so a failed tag never reads "Tagged".
+        if (action.status === 'done' && detail.tag?.trim()) {
+          const tag = isolate(detail.tag.trim());
+          const by = detail.byName?.trim();
+          return by
+            ? t('kind.tag_addedBy', { name: isolate(by), tag })
+            : t('kind.tag_added', { tag });
+        }
+        return activity(labelOf(action.labelKey ?? 'tagging_customer'));
+      case 'card_sent':
+        return action.status === 'done'
+          ? t('kind.card_sent')
+          : activity(labelOf(action.labelKey ?? ''));
       case 'order_action':
       case 'lookup':
       case 'tool':
@@ -201,8 +245,20 @@ export function ConversationAfter({
     const Icon = KIND_ICON[action.kind];
     const tone = action.status ? TONE[action.status] : null;
     const reason = action.status === 'done' ? null : reasonOf(action.reason);
-    const state =
-      action.status && action.status !== 'done' ? t(`status.${action.status}`) : null;
+    const state = action.status && action.status !== 'done' ? t(`status.${action.status}`) : null;
+    // Who decided: on a decided request only, as the approvals list says it.
+    const decided =
+      action.decidedByName && (action.status === 'done' || action.status === 'running')
+        ? approval('APPROVEDBy', { name: action.decidedByName })
+        : action.decidedByName && action.status === 'denied'
+          ? approval('REJECTEDBy', { name: action.decidedByName })
+          : null;
+    const fixable =
+      (action.status === 'failed' || action.status === 'skipped') &&
+      action.reason !== null &&
+      (FIXABLE_REASONS as readonly string[]).includes(action.reason);
+    const system =
+      action.integration && action.integration !== 'internal' ? action.integration : null;
     return (
       <li
         key={action.id}
@@ -226,7 +282,15 @@ export function ConversationAfter({
             {t('live')}
           </span>
         ) : null}
-        {state ? (
+        {decided ? (
+          <span
+            className={styles.spineChip}
+            data-tone={action.status === 'denied' ? 'neutral' : undefined}
+            data-testid="after-decided"
+          >
+            {decided}
+          </span>
+        ) : state ? (
           action.status === 'awaiting_approval' && action.approvalId ? (
             <Link
               href={{ pathname: '/approvals', query: { id: action.approvalId } }}
@@ -241,6 +305,19 @@ export function ConversationAfter({
               {reason ? t('stateWithReason', { state, reason }) : state}
             </span>
           )
+        ) : null}
+        {fixable ? (
+          <Link
+            href={
+              system
+                ? { pathname: '/studio/capabilities', query: { system } }
+                : { pathname: '/studio/capabilities' }
+            }
+            className={styles.afterFix}
+            data-testid="after-fix"
+          >
+            {words.fix}
+          </Link>
         ) : null}
       </li>
     );
@@ -258,11 +335,7 @@ export function ConversationAfter({
     >
       <ol className={styles.afterList}>
         {summary ? (
-          <li
-            className={styles.afterLine}
-            data-testid="after-summary"
-            data-status={summary.status}
-          >
+          <li className={styles.afterLine} data-testid="after-summary" data-status={summary.status}>
             <span className={styles.afterIcon} aria-hidden="true">
               <Sparkles size={13} strokeWidth={1.8} />
             </span>

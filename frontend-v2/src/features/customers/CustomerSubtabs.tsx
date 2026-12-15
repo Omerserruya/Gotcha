@@ -253,9 +253,15 @@ export async function ConversationsTab({
   const afterOf = (id: string) => (afterRead.kind === 'ok' ? afterRead.byId[id] : undefined);
   const afterT = await getTranslations(AFTER_NAMESPACE);
   const activityT = await getTranslations(ACTIVITY_NAMESPACE);
+  const inboxT = await getTranslations('inbox');
+  const commonT = await getTranslations('common');
   const afterWords: AfterWords = {
     t: (key, values) => afterT(key as never, values as never),
     activity: (key) => activityT(key as never),
+    approval: (key, values) => t(`card.approval.${key}`, values),
+    returnedToAi: inboxT('stream.system.returned_to_ai'),
+    handedOver: t('card.handover'),
+    fix: commonT('integrationAlert.fix'),
     format,
   };
 

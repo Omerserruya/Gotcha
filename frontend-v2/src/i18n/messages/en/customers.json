@@ -428,7 +428,13 @@
         "followup_scheduledAt": "Follow-up message scheduled for {date} at {time}",
         "status_change": "Lead status updated",
         "status_changeTo": "Lead status set to {status}",
-        "handover": "Handed over to the team"
+        "handover": "Handed over to the team",
+        "team_question": "An open question for the team: {question}",
+        "team_question_bare": "An open question for the team",
+        "handoverTo": "Handed to {name}",
+        "tag_added": "Tagged: {tag}",
+        "card_sent": "Product card sent",
+        "tag_addedBy": "Tagged by {name}: {tag}"
       },
       "intent": {
         "crm_update": "Lead update",
