@@ -3366,7 +3366,21 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const pick = pickCards({ reply, shown: pf.shown, claims: out?.claims ?? [], sources, hosts, catalogue, focus: pf.focus ?? null, incoming, earlier: inboundAll.slice(-5).filter((m) => String(m ?? "").trim() !== String(incoming ?? "").trim()), anchor: complementTurn ? anchor : null });
     stageMs.post_pick_ms = d.now() - tPick;
     // The medium picture's products are carded first, whatever the reply's words matched (at most MEDIUM_CARDS_MAX).
-    if (mediumPicks.length) {
+    if (mediumPicks.length && !lookPicks.length) {
+      // Look-alikes: the cards are exactly the options the text names (Supervisor 2026-12-15, dev …9b8: the text named
+      // two Valerie shirts and the carousel showed four, the reply's family words having matched the rest). None
+      // named (the names line was not added): all of them.
+      const pool = mediumPicks.map((p) => ({ ref: String(p.productId), title: p.title }));
+      // A full title in the text names it (one family's titles share most words, so a loose match names them all);
+      // no full title at all: the loose match (cards.ts namedInReply).
+      const norm = (t: string) => String(t ?? "").replace(/[׳'`"״]/g, "").replace(/\s+/g, " ").trim();
+      const text = norm(reply);
+      const exact = pool.filter((p) => norm(p.title).length >= 3 && text.includes(norm(p.title)));
+      const named = new Set((exact.length ? exact : namedInReply(reply, pool)).map((p) => String(p.ref)));
+      const shown = named.size ? mediumPicks.filter((p) => named.has(String(p.productId))) : mediumPicks;
+      if (pick.refs.some((r) => !r.productId || !shown.some((p) => String(p.productId) === r.productId))) (trace as any).mediumCardsKept = shown.map((p) => String(p.productId));
+      pick.refs = shown.map((p) => ({ productId: String(p.productId) }));
+    } else if (mediumPicks.length) {
       const ids = new Set(mediumPicks.map((p) => String(p.productId)));
       pick.refs = [...mediumPicks.map((p) => ({ productId: String(p.productId) })), ...pick.refs.filter((r) => !r.productId || !ids.has(r.productId))].slice(0, Math.max(picturePicksMax, pick.refs.length));
     }

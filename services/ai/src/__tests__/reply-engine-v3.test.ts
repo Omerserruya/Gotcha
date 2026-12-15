@@ -3241,6 +3241,15 @@ describe("★ which store product is in her picture: a fixed note, only when the
     expect((r.trace as any).mediumNamesAdded).toEqual(["2793", "2557"]);
     expect((sendShopifyProducts.mock.calls[0] as any)[0].products).toEqual([{ productId: "2793" }, { productId: "2557" }]);
   });
+  it("★ look-alikes: the cards are exactly the options the text names (Supervisor 12-15, dev …9b8: 2 named, 4 carded)", async () => {
+    const said = "החולצה נראית כמו אחת מאלה: חולצת ואלרי פסים בז׳/אפור או חולצת ואלרי פסים שמנת/שחור. איזו מהן?";
+    const d = photoTurn({ match: vi.fn(async () => result("medium", [["1047", "חולצת ואלרי פסים בז׳/אפור"], ["1112", "חולצת ואלרי פסים שמנת/שחור"], ["1084", "חולצת ואלרי פסים חאקי/שמנת"]])) }, said);
+    const sendShopifyProducts = vi.fn(async () => ({ ok: true }));
+    (d as any).productTurn = vi.fn(async () => ({ sendShopifyProducts }));
+    const r = await runV3Turn({ ...IN, incomingMessage: "מה הקישור לחולצה?" }, d);
+    expect(r.reply).toBe(said);
+    expect(cardsOf(sendShopifyProducts)).toEqual(["1047", "1112"]);
+  });
   it("medium answered by name: the text stays as written, the cards still come", async () => {
     const said = "זו שמלת לילך שחורה או שמלת ארינה שחורה?";
     const d = photoTurn({ match: vi.fn(async () => result("medium", [["2793", "שמלת לילך שחורה"], ["2557", "שמלת ארינה שחורה"]])) }, said);
