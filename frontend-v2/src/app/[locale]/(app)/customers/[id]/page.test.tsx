@@ -12,6 +12,11 @@ vi.mock('server-only', () => ({}));
 const loadIdentityLinks = vi.hoisted(() => vi.fn(async () => ({ personId: null, linked: [] })));
 vi.mock('@/features/customers/load-links', () => ({ loadIdentityLinks }));
 vi.mock('@/i18n/navigation', () => ({ Link: 'a' }));
+type Perms = { permissions: string[]; roleKey?: string; status: string };
+const loadPermissions = vi.hoisted(() =>
+  vi.fn(async (): Promise<Perms> => ({ permissions: [], status: 'loaded' })),
+);
+vi.mock('@/shell/load-permissions', () => ({ loadPermissions }));
 
 import { ActionFilters, ActionsSide, CustomerActions } from '@/features/customers/CustomerActions';
 import { CustomerNotes, NoteFilters, NotesSide } from '@/features/customers/CustomerNotes';
@@ -215,5 +220,39 @@ describe('★★ F1 - the linked accounts are read on "All" only, and handed to 
     loadIdentityLinks.mockClear();
     await page('orders');
     expect(loadIdentityLinks).not.toHaveBeenCalled();
+  });
+});
+
+describe('★ the Fix link under a failed line: theirs who may reconnect a system (as Home)', () => {
+  const canFix = async (perms: Perms) => {
+    loadPermissions.mockResolvedValueOnce(perms);
+    return propsOf<{ canFixSystems: boolean }>(await page('conversations'), ConversationsTab)
+      ?.canFixSystems;
+  };
+
+  it('held: yes; not held: no', async () => {
+    expect(
+      await canFix({ permissions: ['integrations:connections:connect'], status: 'loaded' }),
+    ).toBe(true);
+    expect(await canFix({ permissions: ['integrations:connections:read'], status: 'loaded' })).toBe(
+      false,
+    );
+  });
+
+  it('system_admin holds everything', async () => {
+    expect(await canFix({ permissions: [], roleKey: 'system_admin', status: 'loaded' })).toBe(true);
+  });
+
+  it.each(['unavailable', 'signed_out'])(
+    'permissions %s: shown, the page enforces its own',
+    async (status) => {
+      expect(await canFix({ permissions: [], status })).toBe(true);
+    },
+  );
+
+  it('another tab: permissions not read', async () => {
+    loadPermissions.mockClear();
+    await page('orders');
+    expect(loadPermissions).not.toHaveBeenCalled();
   });
 });

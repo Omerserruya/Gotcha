@@ -36,6 +36,9 @@ import {
 import styles from '@/features/customers/Customers.module.css';
 import { loadCustomer } from '@/features/customers/load-customer';
 import { loadIdentityLinks } from '@/features/customers/load-links';
+import { PERMISSIONS } from '@/permissions/catalogue';
+import { PermissionSet } from '@/permissions/permission-set';
+import { loadPermissions } from '@/shell/load-permissions';
 import { PageContainer } from '@/shell/PageContainer';
 import { pageMetadata } from '@/shell/page-metadata';
 
@@ -78,10 +81,23 @@ export default async function Page({
   */
   const more = tab === 'conversations' ? parseMore(query.more) : 0;
   // F1: the linked accounts are 04b's side - read only on "All", beside the customer.
-  const [detail, links] = await Promise.all([
+  const [detail, links, access] = await Promise.all([
     loadCustomer(id, more > 0 ? { limit: timelineLimit(more) } : {}),
     tab === 'everything' ? loadIdentityLinks(id) : Promise.resolve(null),
+    // Only the conversations tab draws a Fix link.
+    tab === 'conversations' ? loadPermissions() : Promise.resolve(null),
   ]);
+  /*
+   * A failed line's Fix link goes to whoever may reconnect the system, as on
+   * Home (Supervisor, 2026-12-15). Unknown permissions show it: the page it
+   * opens enforces its own.
+   */
+  const canFixSystems =
+    !access ||
+    access.status !== 'loaded' ||
+    new PermissionSet(access.permissions, access.roleKey).has(
+      PERMISSIONS.integrations.connections.connect,
+    );
 
   if (tab === 'everything') {
     return (
@@ -139,7 +155,13 @@ export default async function Page({
         <div className={styles.cardBody}>
           <div className={styles.subMain}>
             {tab === 'conversations' ? (
-              <ConversationsTab detail={detail} contactId={id} channel={channel} more={more} />
+              <ConversationsTab
+                detail={detail}
+                contactId={id}
+                channel={channel}
+                more={more}
+                canFixSystems={canFixSystems}
+              />
             ) : null}
             {tab === 'orders' ? (
               <OrdersTab

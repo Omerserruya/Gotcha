@@ -110,8 +110,11 @@ export type AfterWords = {
   readonly returnedToAi: string;
   /** `customers.card.handover`: the bare "Handed over", approved. */
   readonly handedOver: string;
-  /** `common.integrationAlert.fix`, approved. */
-  readonly fix: string;
+  /**
+   * `common.integrationAlert.fix`, approved. `null` for a viewer who may not
+   * reconnect systems: the line keeps its reason and draws no link.
+   */
+  readonly fix: string | null;
   readonly format: Pick<ReturnType<typeof createFormatter>, 'dateTime'>;
 };
 
@@ -306,7 +309,7 @@ export function ConversationAfter({
             </span>
           )
         ) : null}
-        {fixable ? (
+        {fixable && words.fix ? (
           <Link
             href={
               system

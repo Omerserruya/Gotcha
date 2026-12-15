@@ -209,12 +209,15 @@ export async function ConversationsTab({
   contactId,
   channel,
   more,
+  canFixSystems = true,
 }: {
   readonly detail: CustomerDetail;
   readonly contactId: string;
   readonly channel: string | null;
   /** How many times the page has asked for older ones - see `MAX_MORE`. */
   readonly more: number;
+  /** May reconnect a system: a failed line's Fix link is theirs only (the app page reads it). */
+  readonly canFixSystems?: boolean;
 }) {
   const t = await getTranslations('customers');
   const names = await getTranslations('channels');
@@ -261,7 +264,7 @@ export async function ConversationsTab({
     approval: (key, values) => t(`card.approval.${key}`, values),
     returnedToAi: inboxT('stream.system.returned_to_ai'),
     handedOver: t('card.handover'),
-    fix: commonT('integrationAlert.fix'),
+    fix: canFixSystems ? commonT('integrationAlert.fix') : null,
     format,
   };
 

@@ -500,6 +500,29 @@ describe('★★ the team and GOTCHA after the conversation: questions, hand-ove
     expect(fix('done')).toBeNull();
   });
 
+  it('★ a viewer who may not reconnect systems: the reason, no link', async () => {
+    const { container } = render(
+      <ConversationAfter
+        conversationId="c1"
+        after={parse({
+          summary: null,
+          actions: [
+            action({
+              id: 'auth',
+              kind: 'crm_update',
+              status: 'failed',
+              reason: 'crm_auth_failed',
+              integration: 'monday',
+            }),
+          ],
+        })}
+        words={{ ...words, fix: null }}
+      />,
+    );
+    expect(within(container).queryByTestId('after-fix')).toBeNull();
+    expect(container.textContent).toContain(customers.card.after.reason.crm_auth_failed);
+  });
+
   it('a row from before these fields parses as it did', () => {
     const parsed = parse({
       summary: null,
