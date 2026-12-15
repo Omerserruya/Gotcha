@@ -865,13 +865,21 @@ export function rememberLookup(key: string, value: unknown, now = Date.now()): v
   // Oldest first out: a Map keeps insertion order.
   while (LOOKUPS.size > LOOKUP_MAX) LOOKUPS.delete(LOOKUPS.keys().next().value!);
 }
+/** Lookups on their way to the provider, by cache key: a second identical one waits for the first (it settles always). */
+const LOOKUPS_INFLIGHT = new Map<string, Promise<void>>();
+function sharedLookup(): { promise: Promise<void>; settle: () => void } {
+  let settle!: () => void;
+  const promise = new Promise<void>((r) => { settle = r; });
+  return { promise, settle };
+}
+export const __lookupsInflight = () => LOOKUPS_INFLIGHT.size;
 export function forgetLookups(tenantId: string, slug: string): void {
   const prefix = `${tenantId}:${slug}:`;
   for (const k of LOOKUPS.keys()) if (k.startsWith(prefix)) LOOKUPS.delete(k);
 }
 
 /** Test-only: drop all rate buckets. */
-export function __resetRateLimits() { RATE_BUCKETS.clear(); QUOTA_PAUSES.clear(); LOOKUPS.clear(); }
+export function __resetRateLimits() { RATE_BUCKETS.clear(); QUOTA_PAUSES.clear(); LOOKUPS.clear(); LOOKUPS_INFLIGHT.clear(); }
 
 /**
  * A provider that says the account's quota or billing limit is used up (2026-11-30, prod, GOTCHA: 184 airtable
@@ -1329,7 +1337,16 @@ export async function executeAdapterTool(opts: {
 
   // A customer lookup answered a moment ago is answered again from memory: no provider call, no token.
   const lookupKey = lookupCacheKey(opts.tenantId, slug, toolName, opts.args ?? {});
-  const cached = lookupKey ? cachedLookup(lookupKey) : null;
+  let cached = lookupKey ? cachedLookup(lookupKey) : null;
+  // The same lookup already on its way (2026-12-15, support item 1): wait for its answer instead of a second call.
+  // Kept per store and value; a failed one gives nothing and this call goes on its own.
+  if (!cached && lookupKey) {
+    const pending = LOOKUPS_INFLIGHT.get(lookupKey);
+    if (pending) { await pending; cached = cachedLookup(lookupKey); }
+  }
+  const inflight = !cached && lookupKey && !LOOKUPS_INFLIGHT.has(lookupKey) ? sharedLookup() : null;
+  if (inflight) LOOKUPS_INFLIGHT.set(lookupKey!, inflight.promise);
+  try {
 
   // Rate limit BEFORE loading the connection - denial is cheap. A store with a known limit waits for its token.
   const rl = cached
@@ -1615,6 +1632,10 @@ export async function executeAdapterTool(opts: {
       durationMs: Date.now() - start,
     });
     return { ok: false, failure: "errored", reason };
+  }
+  } finally {
+    // The shared lookup always settles: a lookup that waited on this one makes its own call when it failed.
+    if (inflight) { if (LOOKUPS_INFLIGHT.get(lookupKey!) === inflight.promise) LOOKUPS_INFLIGHT.delete(lookupKey!); inflight.settle(); }
   }
 }
 

@@ -26,7 +26,7 @@ vi.mock("@chatcenter/shared", () => ({
 }));
 
 import {
-  executeAdapterTool, registerAdapter,
+  executeAdapterTool, registerAdapter, __lookupsInflight,
   acquireStoreToken, hasStoreLimit, lookupCacheKey, cachedLookup, rememberLookup, forgetLookups,
   __resetRateLimits, LIVE_WAIT_MS, BACKGROUND_WAIT_MS, LOOKUP_HIT_TTL_MS, LOOKUP_MISS_TTL_MS,
 } from "../services/connectors/integration-framework";
@@ -147,6 +147,29 @@ describe("★ through executeAdapterTool", () => {
     await executeAdapterTool({ tenantId: "T", toolFunctionName: "shopify.update_customer", args: { customer_id: "1" } });
     await lookup("+1");
     expect(execute.mock.calls.map((c: any) => c[0].toolName)).toEqual(["get_customer_by_phone", "update_customer", "get_customer_by_phone"]);
+  });
+
+  it("★ the same lookup in flight together shares one provider call (store + value); a different value does not", async () => {
+    const out = await Promise.all([lookup("+77"), lookup("+77"), lookup("+77"), lookup("+78")]);
+    expect(out.every((r) => r.ok)).toBe(true);
+    expect(execute.mock.calls.map((c: any) => c[0].args.phone).sort()).toEqual(["+77", "+78"]);
+    expect(audits()).toBe(2);
+    expect(__lookupsInflight()).toBe(0);
+  });
+
+  it("★ the shared call failed: the ones that waited make their own call, and nothing is left in flight", async () => {
+    let n = 0;
+    execute.mockImplementation((async ({ args }: any) => { n++; if (n === 1) throw new Error("shopify_500: boom"); return { id: args.phone }; }) as any);
+    try {
+      const out = await Promise.all([lookup("+66"), lookup("+66")]);
+      expect(out[0]).toMatchObject({ ok: false });
+      expect(out[1]).toEqual({ ok: true, result: { id: "+66" } });
+      expect(execute).toHaveBeenCalledTimes(2);
+      expect(__lookupsInflight()).toBe(0);
+    } finally {
+      execute.mockReset();
+      execute.mockImplementation((async ({ toolName, args }: any) => (toolName === "get_customer_by_phone" ? (args.phone === "+1" ? { id: "gid-1" } : null) : { ok: true })) as any);
+    }
   });
 
   it("★ 50 lookups at once (40 is the bucket) are never refused: the last 10 wait for the store's leak", async () => {
