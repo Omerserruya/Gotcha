@@ -12,7 +12,7 @@
  * store.
  */
 import { safeFetch } from "@chatcenter/shared";
-import { GOTCHA_CRAWLER_UA, decodeEntities } from "../site-crawl.service";
+import { GOTCHA_CRAWLER_UA, decodeEntities, htmlToText } from "../site-crawl.service";
 
 export interface FetchResult { ok: boolean; status: number; text: string; contentType?: string }
 export type Fetcher = (url: string, opts?: { timeoutMs?: number; accept?: string }) => Promise<FetchResult | null>;
@@ -179,6 +179,102 @@ const WOO_PAGE_SIZE = 100;
 const WOO_MAX_PAGES = 5;
 
 /**
+ * The WordPress pages a customer asks about, by title or address, most asked first (2026-12-15: a Woo store's
+ * returns, shipping and terms pages were found only when the sitemap's own words hit them; one store got a single
+ * 663-char document). Generic words in Hebrew and English, never a store's own.
+ */
+const WP_POLICY_RULES: Array<[number, RegExp]> = [
+  [0, /return|refund|exchange|cancel|החזר|החלפ|ביטול|זיכוי/i],
+  [1, /shipping|delivery|משלוח|משלוחים|הספק|אספק|איסוף/i],
+  [2, /terms|conditions|תקנון|תנאי/i],
+  [3, /faq|questions|שאלות/i],
+  [4, /contact|צור[\s-]*קשר|יצירת[\s-]*קשר|צרו[\s-]*קשר/i],
+  [5, /about|אודות|עלינו|מי[\s-]*אנחנו/i],
+  [6, /polic|מדיניות/i],
+];
+/** Pages no customer question is answered from, even when a word above matches ("privacy policy", "my account"). */
+const WP_NOT_POLICY = /privacy|cookie|accessib|gdpr|cart|checkout|my[-\s]?account|wishlist|login|פרטיות|עוגיות|נגישות|עגלה|קופה|תשלום|החשבון[\s-]*שלי|התחברות/i;
+
+/** How much a customer asks about a page (0 most), or null when its words name none of it. */
+export function wpPolicyRank(words: string): number | null {
+  if (WP_NOT_POLICY.test(words)) return null;
+  const rule = WP_POLICY_RULES.find(([, re]) => re.test(words));
+  return rule ? rule[0] : null;
+}
+
+/** A WordPress page or post's rendered content as text: no inline CSS or scripts, block comments or shortcodes. */
+export function wpContentText(html: string): string {
+  return htmlToText(wpCleanHtml(html)).replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
+}
+export function wpCleanHtml(html: string): string {
+  return String(html ?? "")
+    .replace(/<(style|script|noscript)\b[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/\[\/?[a-z][\w-]*(?:\s[^\]]*)?\]/gi, " ");
+}
+
+export interface WpPage { url: string; title: string | null; text: string; html: string; rank: number | null; from: "page" | "post" }
+
+const WP_PAGE_MIN_CHARS = 40;
+const WP_READ_MAX = 60;
+const WP_LIST_MAX_PAGES = 3;
+/** The rank groups a scan must find: policies (returns, shipping, terms, other policy), FAQ, contact. */
+const WP_NEEDED: Array<number[]> = [[0, 1, 2, 6], [3], [4]];
+
+async function wpList(origin: string, fetch: Fetcher, kind: "pages" | "posts", langParam: string, maxPages: number): Promise<WpPage[] | null> {
+  const host = new URL(origin).hostname.replace(/^www\./, "");
+  const out: WpPage[] = [];
+  for (let page = 1; page <= maxPages; page++) {
+    const r = await fetch(new URL(`/wp-json/wp/v2/${kind}?per_page=100&page=${page}&_fields=id,slug,title,content,link${langParam}`, origin).toString(), { timeoutMs: 15_000 });
+    const body = json(r);
+    if (!Array.isArray(body)) {
+      if (page === 1) return null;
+      break;
+    }
+    for (const p of body) {
+      let url: URL;
+      try { url = new URL(String(p?.link ?? "")); } catch { continue; }
+      if (url.hostname.replace(/^www\./, "") !== host) continue;
+      const title = decodeEntities(String(p?.title?.rendered ?? "")).trim() || null;
+      const html = wpCleanHtml(String(p?.content?.rendered ?? ""));
+      const text = htmlToText(html).replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
+      if (text.length < WP_PAGE_MIN_CHARS) continue;
+      let slug = String(p?.slug ?? "");
+      try { slug = decodeURIComponent(slug); } catch { /* as is */ }
+      let path = url.pathname;
+      try { path = decodeURIComponent(path); } catch { /* as is */ }
+      out.push({ url: url.toString(), title, text, html, rank: wpPolicyRank(`${title ?? ""} ${slug} ${path}`), from: kind === "pages" ? "page" : "post" });
+    }
+    if (body.length < 100) break;
+  }
+  return out;
+}
+
+/**
+ * A WordPress site's pages, read as data from its REST API (2026-12-15): it often answers where every HTML page is
+ * behind a bot challenge (a store got 0 of 15 pages; the API gave all 19 with their content). Policy-like pages
+ * first; posts only when policies, FAQ or contact are still missing, and then only the posts that are one.
+ * Null when the API does not answer: the HTML crawl reads the site instead.
+ */
+export async function wordpressContent(origin: string, fetch: Fetcher = defaultFetcher, lang?: string): Promise<WpPage[] | null> {
+  const langParam = lang && /^[a-z]{2}$/.test(lang) ? `&lang=${lang}` : "";
+  const pages = await wpList(origin, fetch, "pages", langParam, WP_LIST_MAX_PAGES).catch(() => null);
+  if (!pages) return null;
+  const missing = (list: WpPage[]) => WP_NEEDED.filter((g) => !list.some((p) => p.rank !== null && g.includes(p.rank)));
+  let all = pages;
+  const need = missing(pages);
+  if (need.length) {
+    const posts = (await wpList(origin, fetch, "posts", langParam, 1).catch(() => null)) ?? [];
+    all = [...pages, ...posts.filter((p) => p.rank !== null && need.some((g) => g.includes(p.rank!)))];
+  }
+  const seen = new Set<string>();
+  return all
+    .filter((p) => { const k = p.url.replace(/\/$/, ""); if (seen.has(k)) return false; seen.add(k); return true; })
+    .sort((a, b) => (a.rank ?? 99) - (b.rank ?? 99))
+    .slice(0, WP_READ_MAX);
+}
+
+/**
  * `lang` is the site's own language (its home page's <html lang>). On a WPML
  * or Polylang store the Store API answers its default language unless asked
  * (Smoovee: English, though her customers read /he/); a store without them
@@ -239,7 +335,7 @@ export async function harvestWoo(origin: string, fetch: Fetcher = defaultFetcher
       source: "woo_store_api",
     };
   }
-  // Woo has no fixed policy paths; the sitemap and its keywords find them.
+  // Woo has no fixed policy paths: the pipeline reads the WordPress pages' content (wordpressContent).
   return { platform: "woocommerce", products: summary, policyUrls: [], ...(unavailable ? { feedUnavailable: unavailable } : {}) };
 }
 

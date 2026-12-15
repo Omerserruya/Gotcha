@@ -16,6 +16,7 @@ import {
   resolveTenant,
   requireOnboardingOrActiveTenant,
   computeSetupState,
+  requireRole,
   riskGroupFor,
   type SetupFacts,
 } from "@chatcenter/shared";
@@ -97,6 +98,8 @@ router.get("/setup/state", async (req: Request, res: Response) => {
         ),
         test_conversation: testConv?.createdAt ?? null,
         invite_team: teammate.length > 1 ? (teammate[1]?.createdAt ?? null) : null,
+        // An optional step: a failed read leaves it out, never the whole setup state.
+        complete_business_details: (await isAdmin(req)) ? await businessDetailsDone(tenantId).catch(() => undefined) : undefined,
       },
       isLive: tenant?.status === "ACTIVE",
       trial: await readTrial(tenantId),
@@ -108,6 +111,36 @@ router.get("/setup/state", async (req: Request, res: Response) => {
     res.status(500).json({ error: "Failed to get setup state" });
   }
 });
+
+/** The same gate requireRole("ADMIN") applies (SYSTEM_ADMIN, the ADMIN enum, or an assigned built-in admin role). */
+function isAdmin(req: Request): Promise<boolean> {
+  return new Promise((resolve) => {
+    const res = { status: () => ({ json: () => resolve(false) }) } as any;
+    Promise.resolve(requireRole("ADMIN")(req, res, () => resolve(true))).catch(() => resolve(false));
+  });
+}
+
+/**
+ * complete_business_details (2026-12-15): the returns, shipping and contact details a blocked or thin site scan
+ * did not find. Shown (null, not done) only while the latest scan job ended PARTIAL and one of the three is still
+ * missing from what was learned; done once all three exist, however they got there (the gap panel, a rescan, an
+ * edit). Not part of setup (undefined) when the latest job did not end PARTIAL.
+ */
+export async function businessDetailsDone(tenantId: string): Promise<Date | null | undefined> {
+  const d = await prisma.businessDiscovery.findUnique({
+    where: { tenantId },
+    select: { job: true, knowledge: true, communication: true, updatedAt: true },
+  });
+  if (!d) return undefined;
+  const obj = (v: unknown) => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, any>) : {});
+  const kinds = new Set((Array.isArray(obj(obj(d.knowledge).structured).policies) ? obj(obj(d.knowledge).structured).policies : []).map((p: any) => String(p?.kind ?? "")));
+  const returns = kinds.has("returns") || kinds.has("refund") || kinds.has("exchange");
+  const shipping = kinds.has("shipping");
+  const c = obj(obj(d.communication).contact);
+  const contact = ["emails", "phones", "whatsapp"].some((k) => Array.isArray(c[k]) && c[k].length > 0);
+  if (obj(d.job).status !== "PARTIAL") return undefined;
+  return returns && shipping && contact ? (d.updatedAt ?? new Date()) : null;
+}
 
 /** Has the owner decided when GOTCHA hands a conversation to a person? */
 function hasHandoverRules(data: Record<string, unknown>): boolean {

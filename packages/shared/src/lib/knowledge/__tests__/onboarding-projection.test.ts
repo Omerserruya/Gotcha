@@ -493,3 +493,20 @@ describe("★ a page that only failed to answer keeps its document (2026-10-14)"
     expect(plan.items.find((i) => i.existingId === "p2")).toMatchObject({ action: "remove", reason: "no_longer_found" });
   });
 });
+
+describe("★ a document retired by the website rescan stays retired (2026-12-15)", () => {
+  const page = (id: string, url: string, extra: Record<string, unknown> = {}) => ({
+    id, title: url, metadata: { origin: "onboarding", dedupeKey: `url:${url}`, sourceType: "url", sourceUrl: url, topic: "faq", checksum: "x", scanVersion: SCAN_VERSION, ...extra },
+  });
+  const retired = { retired: { at: "2026-12-15T00:00:00Z", reason: "superseded_by_website_scan" } };
+  it("gone from the site: never removed (no hard delete)", () => {
+    const plan = reconcile([], [page("p1", "https://shop.example.com/shipping", retired)] as any, { removeMissing: true, removeScope: ["url"] });
+    expect(plan.items).toEqual([]);
+  });
+  it("still on the site: preserved, never refreshed back, never created again, never a removable duplicate", () => {
+    const url = "https://shop.example.com/shipping";
+    const entry = { metadata: { dedupeKey: `url:${url}`, checksum: "y", scanVersion: SCAN_VERSION } } as any;
+    const plan = reconcile([entry], [page("p1", url, retired), page("p2", url, retired)] as any, { removeMissing: true, removeScope: ["url"] });
+    expect(plan.items).toEqual([expect.objectContaining({ action: "preserved", existingId: "p1", reason: "retired" })]);
+  });
+});

@@ -24,7 +24,7 @@ import {
   extractInternalLinks,
   type DiscoverySignals,
 } from "../site-crawl.service";
-import { type Fetcher, type PlatformHarvest, defaultFetcher, detectPlatform, harvestPlatform, platformFromAssets } from "./harvest";
+import { type Fetcher, type PlatformHarvest, defaultFetcher, detectPlatform, harvestPlatform, platformFromAssets, wordpressContent } from "./harvest";
 import { type PageKind, discoverSitemapUrls, kindOf, planPages } from "./sitemap";
 import { siteLanguage } from "./learn";
 import {
@@ -32,6 +32,7 @@ import {
   type EventKind,
   type JobCounts,
   type JobFound,
+  type JobGap,
   type Stage,
   JobSuperseded,
   mutateJob,
@@ -55,6 +56,10 @@ export interface LearnContext {
   emit: Emitter;
   /** Stages whose durable output already exists from an earlier attempt. */
   doneStages: Stage[];
+  /** "rescan" on an existing workspace (no widget prefill; superseded older page documents retired). */
+  mode?: "scan" | "rescan";
+  /** Write nothing; record the plan on the job instead. */
+  dryRun?: boolean;
 }
 /** The stages after reading (extraction, knowledge, suggestions), supplied by the caller. */
 export type LearnStages = (ctx: LearnContext) => Promise<void>;
@@ -193,6 +198,36 @@ export async function runDiscoverJob(tenantId: string, jobId: string, deps: Pipe
       }
     }
 
+    // ── WordPress: the pages as data (2026-12-15) ──
+    // A bot challenge can refuse every HTML page and the sitemap while the REST API answers with every page's
+    // content. When it answers, its pages are what is read; the HTML crawl reads the site only when it does not.
+    const wp = platform === "shopify" ? null : await wordpressContent(origin, fetch, homePage ? siteLanguage(homePage.html, "") : "");
+    if (wp && wp.length) {
+      stage = "read_pages";
+      await emit(stage, "progress", "pages.planned", { count: wp.length, fromSitemap: false, source: "wordpress_api" }, { counts: { pagesPlanned: wp.length } });
+      const pages: ReadPage[] = homePage ? [{ url: origin, kind: "page", title: homePage.title ?? null, text: homePage.text, html: homePage.html }] : [];
+      const wpPages = wp.map((p) => ({ url: p.url, kind: (p.rank !== null ? WP_RANK_KIND[p.rank] : null) ?? kindOf(p.url), title: p.title, text: p.text, html: p.html }));
+      // No home page read: the business's own about page stands first (the profile and brand read the first page).
+      if (!homePage) {
+        const about = wpPages.findIndex((p) => p.kind === "about");
+        if (about > 0) wpPages.unshift(...wpPages.splice(about, 1));
+      }
+      pages.push(...wpPages);
+      const signals = extractSignals(pages.map((p) => ({ url: p.url, html: p.html })));
+      const toolsSeen = homePage ? toolEvidence([{ url: origin, html: homePage.html }]) : [];
+      const tools = toolsSeen.map((t) => t.slug);
+      await emit(stage, "progress", "pages.read", { count: pages.length, source: "wordpress_api" }, {
+        counts: { pagesRead: pages.length, pagesBlocked: homeBlocked ? 1 : 0 },
+        found: { tools, contact: signals.emails.length + signals.phones.length + signals.whatsapp.length > 0 },
+      });
+      for (const slug of tools) await emit(stage, "found", "tool.detected", { slug });
+      if (deps.learn) {
+        await deps.learn({ tenantId, jobId, origin, locale: start.locale, pages, harvest, signals, tools, toolsSeen, emit, doneStages, mode: start.mode ?? "scan", dryRun: start.dryRun === true });
+      }
+      await finish(tenantId, jobId);
+      return;
+    }
+
     // ── sitemap ──
     stage = "sitemap";
     await emit(stage, "progress", "sitemap.reading");
@@ -272,16 +307,11 @@ export async function runDiscoverJob(tenantId: string, jobId: string, deps: Pipe
 
     // ── extract → write_knowledge → suggest_integrations ──
     if (deps.learn) {
-      await deps.learn({ tenantId, jobId, origin, locale: start.locale, pages, harvest, signals, tools, toolsSeen, emit, doneStages });
+      await deps.learn({ tenantId, jobId, origin, locale: start.locale, pages, harvest, signals, tools, toolsSeen, emit, doneStages, mode: start.mode ?? "scan", dryRun: start.dryRun === true });
     }
 
     stage = "done";
-    await mutateJob(tenantId, jobId, (job) => {
-      job.status = "COMPLETE";
-      job.stage = "done";
-      job.finishedAt = new Date().toISOString();
-      pushEvent(job, "done", "progress", "job.done");
-    });
+    await finish(tenantId, jobId);
   } catch (err: any) {
     if (err instanceof JobSuperseded) return;
     console.error(`[onboarding-discover] ${tenantId} ${jobId} failed at ${stage}:`, err?.message ?? err);
@@ -289,6 +319,34 @@ export async function runDiscoverJob(tenantId: string, jobId: string, deps: Pipe
   } finally {
     clearInterval(beat);
   }
+}
+
+/** The WordPress page's kind by what it is (wpPolicyRank's order). */
+const WP_RANK_KIND: Record<number, PageKind> = { 0: "returns", 1: "shipping", 2: "policy", 3: "faq", 4: "contact", 5: "about", 6: "policy" };
+
+/**
+ * The end of a run (2026-12-15, blocked-site honesty). What a customer asks first and the scan did not find is
+ * a gap: policies, contact. With a gap the run ends PARTIAL, not COMPLETE, and `gaps` says which and why
+ * (the home page refused us, or nothing was found), so the owner is asked for exactly that. Hours are not a gap
+ * (many online stores publish none): `found.hours` says whether they were found.
+ */
+export function gapsOf(found: JobFound): JobGap[] {
+  const reason: JobGap["reason"] = found.blocked ? "site_blocked" : "not_found";
+  const gaps: JobGap[] = [];
+  if (!found.policies?.length) gaps.push({ field: "policies", reason });
+  if (!found.contact) gaps.push({ field: "contact", reason });
+  return gaps;
+}
+
+async function finish(tenantId: string, jobId: string): Promise<void> {
+  await mutateJob(tenantId, jobId, (job) => {
+    const gaps = gapsOf(job.found);
+    job.gaps = gaps;
+    job.status = gaps.length ? "PARTIAL" : "COMPLETE";
+    job.stage = "done";
+    job.finishedAt = new Date().toISOString();
+    pushEvent(job, "done", gaps.length ? "warn" : "progress", gaps.length ? "job.partial" : "job.done", gaps.length ? { gaps: gaps.map((g) => g.field).join(",") } : undefined);
+  });
 }
 
 async function fail(tenantId: string, jobId: string, stage: Stage, code: string): Promise<void> {

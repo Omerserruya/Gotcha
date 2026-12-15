@@ -13,7 +13,8 @@
 import type { Fetcher } from "./harvest";
 import { defaultFetcher } from "./harvest";
 
-export const PAGE_CAP = 50;
+/** Pages one scan reads (2026-12-15: 50 to 180, every relevant page of a site; products come from the feed). */
+export const PAGE_CAP = 180;
 const MAX_SITEMAP_FILES = 8;
 const MAX_LOCS = 5000;
 

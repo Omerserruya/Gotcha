@@ -12,7 +12,13 @@
 import crypto from "crypto";
 import { prisma } from "@chatcenter/shared";
 
-export type JobStatus = "QUEUED" | "RUNNING" | "COMPLETE" | "FAILED";
+/**
+ * PARTIAL (2026-12-15): the run finished but a gap remains (policies or contact not found, often a site that
+ * refuses automatic reading); `gaps` says which. Terminal, like COMPLETE; a retry may run it again.
+ */
+export type JobStatus = "QUEUED" | "RUNNING" | "COMPLETE" | "PARTIAL" | "FAILED";
+
+export interface JobGap { field: "policies" | "contact"; reason: "site_blocked" | "not_found" }
 /** STALLED is derived at read time, never stored: RUNNING with an old heartbeat. */
 export type JobView = Omit<DiscoverJob, "status"> & { status: JobStatus | "STALLED" };
 
@@ -81,6 +87,21 @@ export interface DiscoverJob {
   error: { code: string; stage: Stage } | null;
   /** Stages whose durable output exists; a retry skips their writes. */
   doneStages: Stage[];
+  /**
+   * "rescan": an existing workspace read again (2026-12-15): no widget prefill, and an older scan's page documents
+   * the new documents supersede are retired (soft). Absent on an onboarding scan.
+   */
+  mode?: "scan" | "rescan";
+  /** A dry run writes nothing: `plan` lists what it would write and retire. */
+  dryRun?: boolean;
+  plan?: RescanPlan | null;
+  /** What the run did not find, set when it finishes (PARTIAL when any). */
+  gaps?: JobGap[];
+}
+
+export interface RescanPlan {
+  write: Array<{ key: string; title: string; chars: number; action: "create" | "update" | "kept_edited" }>;
+  retire: Array<{ id: string; title: string; url: string | null; supersededBy: string }>;
 }
 
 /** A RUNNING job with no heartbeat for this long is reported STALLED. */
@@ -140,7 +161,7 @@ export function isLive(job: DiscoverJob | null, now = Date.now()): boolean {
  * Begin a new job for this domain, superseding any other. Creates the
  * discovery row when there is none. Returns the new job.
  */
-export async function startJob(tenantId: string, domain: string, locale: string, now = new Date()): Promise<DiscoverJob> {
+export async function startJob(tenantId: string, domain: string, locale: string, now = new Date(), opts: { mode?: "scan" | "rescan"; dryRun?: boolean } = {}): Promise<DiscoverJob> {
   const job: DiscoverJob = {
     jobId: crypto.randomUUID(),
     domain,
@@ -156,6 +177,7 @@ export async function startJob(tenantId: string, domain: string, locale: string,
     found: emptyFound(),
     error: null,
     doneStages: [],
+    ...(opts.mode === "rescan" ? { mode: "rescan" as const, dryRun: opts.dryRun === true, plan: null } : {}),
   };
   await rows().upsert({
     where: { tenantId },

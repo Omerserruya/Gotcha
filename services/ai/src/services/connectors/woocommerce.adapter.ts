@@ -1391,6 +1391,40 @@ export async function withWooVariations(auth: string, base: string, lang: string
   await Promise.all(Array.from({ length: Math.min(VARIATION_READS_AT_ONCE, todo.length) }, worker));
 }
 
+/**
+ * The store's own address and currency (Woo settings, general group), for the website scan's store-details document
+ * (2026-12-15). Read with the connection's keys; shipping zones are NOT read here (the live shipping tool answers
+ * those). Null when the store or the key cannot answer.
+ */
+export async function wooStoreDetails(credentials: Record<string, any>, config: Record<string, any>): Promise<{
+  address: string | null; address2: string | null; city: string | null; postcode: string | null; country: string | null; currency: string | null;
+} | null> {
+  const st = storeOf(credentials, config, null);
+  if (!st) return null;
+  let rows: any;
+  try {
+    rows = await searchScope.exit(() => wooRequestLive(st.auth, "GET", `${st.base}/settings/general`));
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(rows)) return null;
+  const v = (id: string) => {
+    const x = rows.find((r: any) => r?.id === id)?.value;
+    const t = typeof x === "string" ? x.trim() : "";
+    return t ? t.slice(0, 200) : null;
+  };
+  const currency = (v("woocommerce_currency") ?? "").toUpperCase();
+  return {
+    address: v("woocommerce_store_address"),
+    address2: v("woocommerce_store_address_2"),
+    city: v("woocommerce_store_city"),
+    postcode: v("woocommerce_store_postcode"),
+    // "IL" or "IL:TA" (country:state); the country part.
+    country: (v("woocommerce_default_country") ?? "").split(":")[0] || null,
+    currency: /^[A-Z]{3}$/.test(currency) ? currency : null,
+  };
+}
+
 /** The store's currency (Woo settings, general group). Null when the key may not read settings. */
 export async function wooCurrency(auth: string, base: string): Promise<string | null> {
   try {

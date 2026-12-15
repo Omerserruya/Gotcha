@@ -282,6 +282,8 @@ export function reconcile(
   for (const doc of existing) {
     const meta = readMeta(doc.metadata);
     if (!meta || meta.origin !== "onboarding" || !meta.dedupeKey) continue;
+    // A retired document holds its key (so the page is not created again) and is never a removable duplicate.
+    if ((meta as any).retired) { if (!owned.has(meta.dedupeKey)) owned.set(meta.dedupeKey, doc); continue; }
     // First writer wins: if a historical bug produced two documents under one
     // key, we refresh the first and report the rest as removable duplicates
     // rather than updating an arbitrary one of them. A person's edit outranks
@@ -318,6 +320,11 @@ export function reconcile(
       continue;
     }
     const priorMeta = readMeta(prior.metadata)!;
+    // Retired by the website rescan (2026-12-15): kept for a restore, never refreshed back into retrieval.
+    if ((priorMeta as any).retired) {
+      items.push({ action: "preserved", dedupeKey: key, entry, existingId: prior.id, reason: "retired" });
+      continue;
+    }
     if (priorMeta.manualEdit === true) {
       items.push({
         action: "preserved",
@@ -349,6 +356,8 @@ export function reconcile(
     for (const [key, doc] of owned) {
       if (seen.has(key)) continue;
       const meta = readMeta(doc.metadata)!;
+      // A retired document is kept for a restore: never deleted here.
+      if ((meta as any).retired) continue;
       const retiredTopic = meta.sourceType === "onboarding_scan" && !!meta.topic && !!options.retireTopics?.includes(meta.topic as KbTopic);
       if (scope && !scope.includes(meta.sourceType as KbSourceType) && !retiredTopic) continue;
       if (meta.sourceType === "url" && meta.sourceUrl && keep.has(normalizeUrl(meta.sourceUrl) ?? "")) continue;

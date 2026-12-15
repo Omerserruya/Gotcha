@@ -19,7 +19,14 @@ const H = vi.hoisted(() => ({
   tenants: [] as Array<{ id: string; status: string; defaultLocale: string }>,
   agents: [] as Array<{ id: string; tenantId: string; status: string }>,
   links: [] as Array<{ aiAgentId: string; knowledgeBaseId: string }>,
+  store: null as any,
+  jobPlan: undefined as any,
 }));
+
+vi.mock("../services/onboarding-discover/job-store", async (importOriginal) => {
+  const actual: any = await importOriginal();
+  return { ...actual, mutateJob: async (_t: string, _j: string, change: (job: any) => void) => { const job: any = {}; change(job); H.jobPlan = job.plan; return job; } };
+});
 
 vi.mock("@chatcenter/shared", async (importOriginal) => {
   const actual: any = await importOriginal();
@@ -37,7 +44,8 @@ vi.mock("@chatcenter/shared", async (importOriginal) => {
         create: async ({ data }: any) => { const kb = { id: `kb${H.kbs.length + 1}`, ...data }; H.kbs.push(kb); return kb; },
       },
       knowledgeDocument: {
-        findFirst: async ({ where }: any) => H.docs.find((d) => d.tenantId === where.tenantId && d.knowledgeBaseId === where.knowledgeBaseId && jsonPath(d, where)) ?? null,
+        findFirst: async ({ where }: any) => H.docs.find((d) => d.tenantId === where.tenantId && (where.id ? d.id === where.id : d.knowledgeBaseId === where.knowledgeBaseId && jsonPath(d, where))) ?? null,
+        findMany: async ({ where }: any) => H.docs.filter((d) => d.tenantId === where.tenantId && d.status !== where.status?.not && (!where.knowledgeBaseId || d.knowledgeBaseId !== where.knowledgeBaseId.not) && jsonPath(d, where)),
       },
       integrationCatalog: { findMany: async ({ where }: any) => H.catalog.filter((c) => where.slug.in.includes(c.slug)) },
       tenantIntegration: { findMany: async () => H.connected },
@@ -67,7 +75,7 @@ vi.mock("@chatcenter/shared", async (importOriginal) => {
   };
 });
 
-import { learnStages, pagesFor, siteLanguage, unreadPages, pageDoc, PAGE_DOCS_MAX } from "../services/onboarding-discover/learn";
+import { learnStages, pagesFor, siteLanguage, unreadPages, pageDoc, PAGE_DOCS_MAX, KIND_PAGE_CAPS } from "../services/onboarding-discover/learn";
 import { kindOf } from "../services/onboarding-discover/sitemap";
 import { extractInternalLinks, mainContentText } from "../services/site-crawl.service";
 import { readLearned, editLearned, faqId, learnFromFile } from "../services/onboarding-discover/learned";
@@ -82,6 +90,13 @@ const ai: AiCall = async (tenantId, method, path, body: any) => {
     return { ok: true, status: 200, body: { data: r ? { ok: true, result: r } : { ok: false } } };
   }
   if (path === "/api/ai-assist/onboarding-employee-policies") return { ok: true, status: 200, body: { data: { sync: H.sync } } };
+  if (path === "/api/ai-assist/store-details") return { ok: true, status: 200, body: { data: H.store } };
+  const retire = /^\/api\/knowledge-bases\/([^/]+)\/documents\/([^/]+)\/retire$/.exec(path);
+  if (retire && method === "POST") {
+    const d = H.docs.find((x) => x.id === retire[2]);
+    d.status = "archived"; d.metadata = { ...d.metadata, retired: { reason: body.reason, supersededBy: body.supersededBy } };
+    return { ok: true, status: 200, body: { data: { retired: true } } };
+  }
   const m = /^\/api\/knowledge-bases\/([^/]+)\/documents(?:\/([^/]+))?$/.exec(path);
   if (m && method === "POST") {
     const doc = { id: `d${H.docs.length + 1}`, tenantId, knowledgeBaseId: m[1], ...body };
@@ -136,6 +151,7 @@ beforeEach(() => {
   ];
   H.connected = [];
   H.agents = []; H.links = [];
+  H.store = null; H.jobPlan = undefined;
 });
 
 describe("the learn stages", () => {
@@ -279,7 +295,7 @@ describe("★ pages no extraction reads become knowledge (2026-12-14, the size g
   it("never the home page, a product, or a page an extraction already read; never a near-empty page", () => {
     const thin = { url: `${O}/thanks`, kind: "other" as const, title: "תודה", text: "תודה!", html: "" };
     expect(unreadPages([...PAGES, SIZE, thin] as any).map((p) => p.url)).toEqual([`${O}/size-guide`]);
-    const many = Array.from({ length: 9 }, (_, n) => ({ ...SIZE, url: `${O}/guide-${n}` }));
+    const many = Array.from({ length: PAGE_DOCS_MAX + 3 }, (_, n) => ({ ...SIZE, url: `${O}/guide-${n}` }));
     expect(unreadPages([PAGES[0], ...many] as any)).toHaveLength(PAGE_DOCS_MAX);
   });
 
@@ -556,5 +572,134 @@ describe("★ the confirm step keeps the site's declared language", () => {
     await learnStages({ ai })(ctx({ pages: PAGES.map((p: any, i: number) => (i === 0 ? { ...p, html: "<html><body>x</body></html>" } : p)) }).ctx as any);
     expect(H.disc.knowledge.structured.siteLang).toBeNull();
     expect(await siteDeclaredLanguage("T")).toBeNull();
+  });
+});
+
+describe("2026-12-15: every relevant page, on the scan's tier", () => {
+  const SIZE = { url: `${O}/size-guide`, kind: "page" as const, title: "מדריך מידות", html: "",
+    text: "מדריך מידות\nP מתאימה למידות 34-38\nOS מתאימה למידות 36-42\nOS+ מתאימה למידות 40-46" };
+  const GUIDES = { kind: "guides", guides: [{ title: "מדריך מידות", facts: ["OS: מידות 36-42", "OS+: מידות 40-46"], sourceUrl: SIZE.url }], batches: { total: 1, failed: 0 } };
+
+  it("pages per kind are no longer a sample; products never go to the model", () => {
+    const policies = Array.from({ length: 50 }, (_, n) => ({ url: `${O}/policies/p${n}`, kind: "policy", title: `P${n}`, text: "t", html: "" }));
+    const faqs = Array.from({ length: 40 }, (_, n) => ({ url: `${O}/pages/faq-${n}`, kind: "faq", title: `F${n}`, text: "t", html: "" }));
+    const products = Array.from({ length: 10 }, (_, n) => ({ url: `${O}/products/x${n}`, kind: "product", title: "Return policy shirt", text: "t", html: "" }));
+    const pages = [PAGES[0], ...policies, ...faqs, ...products] as any;
+    expect(pagesFor("policies", pages)).toHaveLength(KIND_PAGE_CAPS.policies);
+    expect(pagesFor("faq", pages)).toHaveLength(KIND_PAGE_CAPS.faq);
+    expect(KIND_PAGE_CAPS.policies).toBeGreaterThanOrEqual(40);
+    for (const k of ["policies", "faq", "profile", "brand"] as const) expect(pagesFor(k, pages).some((p) => p.url.includes("/products/"))).toBe(false);
+  });
+
+  it("every kind's call is sent before the first is handled; each is still announced and written in turn", async () => {
+    const { ctx: c } = ctx();
+    await learnStages({ ai })(c as any);
+    expect(H.aiCalls.slice(0, 4).map((x) => x.body?.kind)).toEqual(["policies", "faq", "profile", "brand"]);
+  });
+
+  it("★ a guide's facts come first, the page's own words stay below them; its events are its own", async () => {
+    H.extract.guides = GUIDES;
+    const { ctx: c, events } = ctx({ pages: [...PAGES, SIZE] });
+    await learnStages({ ai })(c as any);
+    const call = H.aiCalls.find((x) => x.body?.kind === "guides");
+    expect(call.body.pages.map((p: any) => p.url)).toEqual([SIZE.url]);
+    const doc = H.docs.find((d) => d.metadata.dedupeKey === "page:/size-guide");
+    expect(doc.content.indexOf("- OS+: מידות 40-46")).toBeGreaterThan(-1);
+    expect(doc.content.indexOf("- OS+: מידות 40-46")).toBeLessThan(doc.content.indexOf("OS+ מתאימה למידות 40-46"));
+    expect(doc.sourceUrl).toBe(SIZE.url);
+    // The setup screen would call an extract.* event of an unknown kind "policies": the guides use their own keys.
+    expect(events.filter((e) => e.params?.kind === "guides").map((e) => e.key)).toEqual(["guides.reading"]);
+    expect(events.find((e) => e.key === "guides.found")).toMatchObject({ params: { count: 1 } });
+  });
+
+  it("the guides call failing still writes each page's own words, and the scan goes on", async () => {
+    H.extract.guides = "down";
+    const { ctx: c, events } = ctx({ pages: [...PAGES, SIZE] });
+    await learnStages({ ai })(c as any);
+    expect(H.docs.find((d) => d.metadata.dedupeKey === "page:/size-guide").content).toContain("OS+ מתאימה למידות 40-46");
+    expect(events.find((e) => e.key === "guides.failed")).toMatchObject({ kind: "warn", params: { kind: "guides", status: 502 } });
+    expect(events.at(-1).key).toBe("integrations.suggested");
+  });
+
+  it("a kind some of whose calls failed keeps what the rest found, and says so", async () => {
+    H.extract.faq = { ...FAQ, batches: { total: 3, failed: 1 } };
+    const { ctx: c, events } = ctx();
+    await learnStages({ ai })(c as any);
+    expect(events.find((e) => e.key === "extract.partial")).toMatchObject({ kind: "warn", params: { kind: "faq", failed: 1, of: 3 } });
+    expect(H.docs.some((d) => d.metadata.dedupeKey === "faq")).toBe(true);
+  });
+
+  it("no page left over: no guides call at all", async () => {
+    const { ctx: c } = ctx();
+    await learnStages({ ai })(c as any);
+    expect(H.aiCalls.some((x) => x.body?.kind === "guides")).toBe(false);
+  });
+});
+
+describe("★ 2026-12-15: a person's edit, the store's details, and the rescan", () => {
+  it("a document a person edited is never written over, on any run", async () => {
+    H.kbs = [{ id: "kbw", tenantId: "T", name: "Website knowledge", description: (await import("../services/onboarding-discover/learn")).WEBSITE_KB_MARKER }];
+    H.docs = [{ id: "dfaq", tenantId: "T", knowledgeBaseId: "kbw", content: "my own answer", metadata: { dedupeKey: "faq", manualEdit: true } }];
+    const { ctx: c, events } = ctx();
+    await learnStages({ ai })(c as any);
+    expect(H.docs.find((d) => d.id === "dfaq").content).toBe("my own answer");
+    expect(H.aiCalls.some((x) => x.method === "PUT" && x.path.endsWith("/dfaq"))).toBe(false);
+    expect(events.find((e) => e.key === "knowledge.kept_edited")?.params).toEqual({ key: "faq" });
+  });
+
+  it("a connected Woo store's address and currency become one document; no store, none", async () => {
+    H.store = { platform: "woocommerce", address: "הרצל 1", address2: null, city: "תל אביב", postcode: "6100000", country: "IL", currency: "ILS" };
+    await learnStages({ ai })(ctx({ harvest: { ...FEED, platform: "woocommerce" } }).ctx as any);
+    expect(H.docs.find((d) => d.metadata.dedupeKey === "store:details")).toMatchObject({ title: "פרטי החנות", content: "כתובת החנות: הרצל 1, 6100000 תל אביב, IL\nמטבע: ILS" });
+    H.docs = []; H.store = null;
+    await learnStages({ ai })(ctx({ harvest: { ...FEED, platform: "woocommerce" } }).ctx as any);
+    expect(H.docs.some((d) => d.metadata.dedupeKey === "store:details")).toBe(false);
+  });
+
+  const older = () => [
+    // An older scan's page document at the same address (slash and case differ): retired.
+    { id: "old1", tenantId: "T", knowledgeBaseId: "kb-old", title: "Refunds (old)", status: "ready", metadata: { origin: "onboarding", sourceType: "url", sourceUrl: "https://SHOP.example/policies/refund-policy/" } },
+    // The same, but a person corrected it: kept.
+    { id: "old2", tenantId: "T", knowledgeBaseId: "kb-old", title: "Refunds (edited)", status: "ready", metadata: { origin: "onboarding", sourceType: "url", sourceUrl: `${O}/policies/refund-policy`, manualEdit: true } },
+    // A topic summary, not a page: kept.
+    { id: "old3", tenantId: "T", knowledgeBaseId: "kb-old", title: "Policies", status: "ready", metadata: { origin: "onboarding", sourceType: "onboarding_scan", sourceUrl: `${O}/policies/refund-policy` } },
+    // A page the new run did not write: kept.
+    { id: "old4", tenantId: "T", knowledgeBaseId: "kb-old", title: "Blog", status: "ready", metadata: { origin: "onboarding", sourceType: "url", sourceUrl: `${O}/blog` } },
+    // A person's own document: kept.
+    { id: "mine", tenantId: "T", knowledgeBaseId: "kb-old", title: "Mine", status: "ready", metadata: null, sourceUrl: `${O}/policies/refund-policy` },
+  ];
+
+  it("a rescan retires (soft) only the older scan's page document the new one holds, and never creates a channel", async () => {
+    H.docs = older();
+    await learnStages({ ai })(ctx({ mode: "rescan" }).ctx as any);
+    expect(H.docs.filter((d) => d.status === "archived").map((d) => d.id)).toEqual(["old1"]);
+    expect(H.docs.find((d) => d.id === "old1").metadata.retired).toEqual({ reason: "superseded_by_website_scan", supersededBy: "policy:returns" });
+    expect(H.docs.some((d) => d.id === "old1")).toBe(true); // never deleted
+    expect(H.aiCalls.some((x) => x.path === "/api/ai-assist/widget-prefill")).toBe(false);
+    expect(H.jobPlan.retire).toEqual([expect.objectContaining({ id: "old1", supersededBy: "policy:returns" })]);
+  });
+
+  it("a dry run writes nothing and lists what it would write and retire", async () => {
+    H.docs = older();
+    const disc = JSON.stringify(H.disc);
+    await learnStages({ ai })(ctx({ mode: "rescan", dryRun: true }).ctx as any);
+    expect(H.aiCalls.filter((x) => x.method !== "GET" && x.path !== "/api/ai-assist/onboarding-extract")).toEqual([]);
+    expect(H.kbs).toEqual([]);
+    expect(H.docs.every((d) => d.status === "ready")).toBe(true);
+    expect(JSON.stringify(H.disc)).toBe(disc);
+    expect(H.jobPlan.write.map((w: any) => [w.key, w.action])).toEqual(expect.arrayContaining([["policy:returns", "create"], ["faq", "create"]]));
+    expect(H.jobPlan.write.every((w: any) => w.chars > 0)).toBe(true);
+    expect(H.jobPlan.retire.map((r: any) => r.id)).toEqual(["old1"]);
+  });
+});
+
+describe("★ the gap panel saves into a row a blocked scan left bare (2026-12-15)", () => {
+  it("a pasted policy and a contact edit work on a row with nothing learned (never NOT_LEARNED)", async () => {
+    H.disc = { tenantId: "T", websiteDomain: O, job: { status: "PARTIAL" }, brand: null, business: null, knowledge: null, communication: null, technology: null, recommendation: null };
+    H.extract.policies = { kind: "policies", policies: [{ kind: "shipping", summary: "3 ימים", terms: {}, sourceUrl: "pasted" }] };
+    const v: any = await editLearned("T", { section: "policies", id: "shipping", value: { text: "משלוח תוך 3 ימי עסקים" } }, ai);
+    expect(v.policies.map((p: any) => p.id)).toEqual(["shipping"]);
+    const c: any = await editLearned("T", { section: "contact", value: { phones: ["03-1234567"] } }, ai);
+    expect(c.contact.phones).toEqual(["03-1234567"]);
   });
 });
