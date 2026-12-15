@@ -418,14 +418,14 @@ describe("★★ 3. similar items, from every product card", () => {
     expect(calls(h.post).map((c) => c[1])).toEqual([{ productId: "111" }]);
     expect(btns(h)[0].disabled).toBe(true);
     expect(btns(h)[0].getAttribute("aria-busy")).toBe("true");
-    expect(h.shadow.querySelector(".typ")).toBeTruthy();
+    expect(h.shadow.querySelector(".skb")).toBeTruthy();
     // A second tap while it looks asks nothing more.
     btns(h)[0].click();
     await flush();
     expect(calls(h.post)).toHaveLength(1);
     d.resolve({ data: { message: found } });
     await flush();
-    expect(h.shadow.querySelector(".typ")).toBeNull();
+    expect(h.shadow.querySelector(".skb")).toBeNull();
     expect(all(h, ".car .card .card-ti").map((t) => t.textContent)).toEqual(["Trail", "Road"]);
     expect(btns(h)[0].disabled).toBe(false);
   });
@@ -453,7 +453,7 @@ describe("★★ 3. similar items, from every product card", () => {
     await flush();
     expect(btns(h)).toHaveLength(2);
     expect(h.shadow.querySelector(".cart-err")).toBeNull();
-    expect(h.shadow.querySelector(".typ")).toBeNull();
+    expect(h.shadow.querySelector(".skb")).toBeNull();
   });
 
   it.each([
@@ -511,7 +511,7 @@ describe("★★ 3. similar items, from every product card", () => {
     // The failure replaces the plain button: never two buttons for one act.
     expect(btns(h)).toHaveLength(0);
     expect(h.shadow.querySelector(".cart-err")).toBeNull();
-    expect(h.shadow.querySelector(".typ")).toBeNull();
+    expect(h.shadow.querySelector(".skb")).toBeNull();
     r[0].click();
     await flush();
     expect(n).toBe(2);

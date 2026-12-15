@@ -465,7 +465,6 @@ window.__gotchaShopifyChatApp = function (boot) {
       chooseOption: "Choose an option",
       // A carousel card's way into the options; the line under a single card's chips.
       openSize: "Choose a size", openColour: "Choose a colour", openOption: "Choose an option",
-      moreValues: "{n} more",
       pickSizeColour: "Pick a size and colour", pickSize: "Pick a size", pickColour: "Pick a colour", pickOption: "Pick an option",
       quantity: "Quantity",
       poweredBy: "Powered by GOTCHA",
@@ -559,7 +558,6 @@ window.__gotchaShopifyChatApp = function (boot) {
       notPublished: "לא מפורסם",
       chooseOption: "בחרו אפשרות",
       openSize: "בחירת מידה", openColour: "בחירת צבע", openOption: "בחירת אפשרות",
-      moreValues: "עוד {n}",
       pickSizeColour: "בחרו מידה וצבע", pickSize: "בחרו מידה", pickColour: "בחרו צבע", pickOption: "בחרו אפשרות",
       quantity: "כמות",
       poweredBy: "מופעל על ידי GOTCHA",
@@ -1189,11 +1187,18 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".row[data-me='0'] .bub{background:#f1f5f9;color:#0f172a;border-bottom-" + (dir === "rtl" ? "right" : "left") + "-radius:6px;}",
     ".who{font-size:11.5px;color:#94a3b8;margin:0 4px 3px;text-align:start;}",
     ".mst{font-size:11px;color:#94a3b8;margin:3px 4px 0;text-align:start;}",
-    ".typ{display:inline-flex;gap:4px;align-items:center;padding:12px 14px;background:#f1f5f9;border-radius:16px;}",
-    ".typ i{width:6px;height:6px;border-radius:3px;background:#94a3b8;animation:blink 1.2s infinite;}",
-    ".typ i:nth-child(2){animation-delay:.2s}.typ i:nth-child(3){animation-delay:.4s}",
-    "@keyframes blink{0%,60%,100%{opacity:.3}30%{opacity:1}}",
-    "@media (prefers-reduced-motion: reduce){.typ i{animation:none;opacity:.6}}",
+    /*
+     * ★ WAITING AND ARRIVING (Omer, 15.12): while a reply is on its way, a
+     *   two-line skeleton where it will land; the reply fades in over it. A
+     *   soft band sweeps the grey lines; with reduced motion they stand still.
+     */
+    ".skb{display:flex;flex-direction:column;gap:7px;width:min(78%,260px);padding:12px 14px;background:#f1f5f9;border-radius:16px;}",
+    ".skl{display:block;height:9px;border-radius:5px;background:linear-gradient(90deg,#e2e8f0 0%,#e2e8f0 35%,#f8fafc 50%,#e2e8f0 65%,#e2e8f0 100%);background-size:300% 100%;animation:skw 1.6s linear infinite;}",
+    ".skl:nth-child(1){width:92%}.skl:nth-child(2){width:58%}",
+    "@keyframes skw{from{background-position:100% 0}to{background-position:0 0}}",
+    ".row[data-in='1']{animation:fin .18s ease-out both;}",
+    "@keyframes fin{from{opacity:0}to{opacity:1}}",
+    "@media (prefers-reduced-motion: reduce){.skl{animation:none}.row[data-in='1']{animation:none}}",
     ".note{font-size:12.5px;color:#64748b;text-align:center;padding:8px 12px;}",
 
     // Product cards
@@ -1237,9 +1242,27 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".sw-c{display:block;width:100%;height:100%;border-radius:50%;box-shadow:inset 0 0 0 1px rgba(15,23,42,.18);}",
     ".sw[aria-pressed='true']{border-color:" + brand + ";}",
     ".sw:disabled{opacity:.4;cursor:not-allowed;}",
+    /*
+     * ★ COLOUR IS ALWAYS SWATCHES, SIZE IS ALWAYS A SELECT (Omer, 15.12): one
+     *   row of round dots that scrolls sideways (a value with no colour is a
+     *   small word in the same row); every other option a native select.
+     */
+    ".sws{display:flex;flex-wrap:nowrap;align-items:center;gap:6px;overflow-x:auto;padding:3px;margin:-3px;scrollbar-width:none;}",
+    ".sws::-webkit-scrollbar{display:none;}",
+    ".sws .sw{flex:0 0 auto;}",
+    ".sw-t{flex:0 0 auto;height:30px;border:1px solid #cbd5e1;background:#fff;border-radius:999px;padding:0 10px;font:inherit;font-size:12px;color:#0f172a;cursor:pointer;white-space:nowrap;}",
+    ".sw-t[aria-pressed='true']{border-color:" + brand + ";box-shadow:inset 0 0 0 1px " + brand + ";}",
+    ".sw-t:disabled{opacity:.4;cursor:not-allowed;text-decoration:line-through;}",
+    ".sw:focus-visible,.sw-t:focus-visible{outline:2px solid " + brand + ";outline-offset:2px;}",
+    ".sel{position:relative;display:block;}",
+    // 16px: iOS zooms the page into any smaller field it focuses.
+    ".sel-s{-webkit-appearance:none;appearance:none;display:block;width:100%;height:40px;box-sizing:border-box;margin:0;border:1px solid #cbd5e1;border-radius:10px;background:#fff;color:#0f172a;font:inherit;font-size:16px;padding:0 12px;padding-inline-end:34px;cursor:pointer;}",
+    ".sel-s[data-empty='1']{color:#475569;}",
+    ".sel::after{content:'';position:absolute;inset-inline-end:14px;top:50%;width:7px;height:7px;margin-top:-6px;border-right:1.6px solid #475569;border-bottom:1.6px solid #475569;transform:rotate(45deg);pointer-events:none;}",
+    ".sel-s:focus-visible{outline:2px solid " + brand + ";outline-offset:2px;}",
+    ".opts[data-need='1'] .sel-s{border-color:#94a3b8;}",
     ".sw:disabled::after{content:'';position:absolute;left:3px;right:3px;top:50%;height:2px;margin-top:-1px;background:#475569;transform:rotate(-45deg);}",
     ".sw:focus-visible{outline:2px solid " + brand + ";outline-offset:2px;}",
-    ".chip-more{border-style:dashed;color:#475569;}",
     ".qty{display:flex;align-items:center;gap:8px;padding:0 12px 10px;}",
     ".qty-b{width:28px;height:28px;border-radius:8px;border:1px solid #e2e8f0;background:#fff;cursor:pointer;font:inherit;color:#0f172a;}",
     ".qty-b:disabled{opacity:.4;cursor:not-allowed;}",
@@ -1525,8 +1548,9 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".panel[data-look='gotcha'] .row[data-me='1'] .bub{background:" + brand + ";color:" + inkOn(brand) + ";max-width:80%;padding:10px 14px;",
     "  border-radius:16px;border-end-end-radius:4px;line-height:1.5;}",
     ".panel[data-look='gotcha'] .row[data-me='0'] .bub{background:none;color:#3A322D;max-width:92%;padding:0;border-radius:0;line-height:1.65;}",
-    ".panel[data-look='gotcha'] .typ{background:none;padding:2px 0;}",
-    ".panel[data-look='gotcha'] .typ i{background:#A99C8E;}",
+    // A bot reply here is bare text, so its skeleton is bare lines, in the look's warm greys.
+    ".panel[data-look='gotcha'] .skb{background:none;padding:4px 0;}",
+    ".panel[data-look='gotcha'] .skl{background-image:linear-gradient(90deg,#E8E1D7 0%,#E8E1D7 35%,#F6F2EC 50%,#E8E1D7 65%,#E8E1D7 100%);}",
     ".panel[data-look='gotcha'] .who{color:#A99C8E;}",
     // The composer: a white pill, a round send in the main colour once there is something to send.
     ".panel[data-look='gotcha'] .ft{border-top:1px solid #EEE7DC;padding:12px 14px 6px;padding-bottom:calc(6px + env(safe-area-inset-bottom));background:rgb(var(--pbg));}",
@@ -2183,6 +2207,8 @@ window.__gotchaShopifyChatApp = function (boot) {
         }
         if (idx >= 0) S.pending.splice(idx, 1);
       } else {
+        // The reply the skeleton stood for fades in over it, once.
+        if (S.awaitingReply) (S.fadeIn = S.fadeIn || {})[m.id] = true;
         S.awaitingReply = false;
         if (!S.opened) S.unread++;
         if (live && boot.playSound) {
@@ -2618,11 +2644,11 @@ window.__gotchaShopifyChatApp = function (boot) {
       // The dots stand in for a reply that has not arrived, so they take
       // the direction the conversation is being held in.
       attr(typing, { "data-me": "0", dir: dir });
-      var t = el("div", "typ");
-      attr(t, { "aria-label": T.waitingAi });
-      t.appendChild(el("i"));
-      t.appendChild(el("i"));
-      t.appendChild(el("i"));
+      // Where the reply will land, shaped like it (Omer, 15.12).
+      var t = el("div", "skb");
+      attr(t, { role: "status", "aria-label": T.waitingAi });
+      t.appendChild(el("i", "skl"));
+      t.appendChild(el("i", "skl"));
       typing.appendChild(t);
       list.appendChild(typing);
     }
@@ -2688,6 +2714,10 @@ window.__gotchaShopifyChatApp = function (boot) {
   function messageRow(m, sameAuthorAsPrevious) {
     var row = el("div", "row");
     attr(row, { "data-me": m.direction === "INBOUND" ? "1" : "0" });
+    if (S.fadeIn && S.fadeIn[m.id]) {
+      attr(row, { "data-in": "1" });
+      delete S.fadeIn[m.id];
+    }
 
     if (m.direction === "OUTBOUND" && m.author && !sameAuthorAsPrevious) {
       // An agent called "דנה" and one called "Dana" belong on opposite
@@ -2888,8 +2918,6 @@ window.__gotchaShopifyChatApp = function (boot) {
       variantId: initialVariant(product),
       // One value per option row while the card is a grid; null until the shopper (or the server's choice) picks.
       picks: null,
-      // The long single option's "N more": opened once, stays open.
-      showAll: false,
       quantity: 1,
       busy: false,
       done: false,
@@ -3036,110 +3064,60 @@ window.__gotchaShopifyChatApp = function (boot) {
         if (mustPick) attr(gOpts, { "data-need": "1" });
         grid.columns.forEach(function (col, i) {
           var row = el("div", "og");
-          var label = el("div", "opt-l");
-          label.appendChild(directedEl("span", "opt-n", col.name + ":"));
-          if (col.colour && vState.picks[i] != null) label.appendChild(directedEl("span", "opt-v", vState.picks[i]));
-          row.appendChild(label);
-          var vals = el("div", "chips");
-          attr(vals, { role: "group", "aria-label": col.name });
-          col.values.forEach(function (value) {
-            var hex = col.colour ? col.hex[value] : null;
-            var b;
-            if (hex) {
-              b = el("button", "sw");
-              var c = el("span", "sw-c");
-              attr(c, { "aria-hidden": "true" });
-              c.style.backgroundColor = hex;
-              b.appendChild(c);
-              attr(b, { "aria-label": value, title: value });
-            } else {
-              b = el("button", "chip", value);
-            }
-            attr(b, { type: "button", "aria-pressed": vState.picks[i] === value ? "true" : "false" });
-            if (!valueOpen(product, vState.picks, i, value)) {
-              b.disabled = true;
-              attr(b, { "aria-label": value + " - " + T.soldOut });
-            }
-            on(b, "click", function () {
-              vState.picks[i] = value;
-              var match = matchPicks(product, vState.picks);
-              vState.variantId = match ? match.variantId : null;
-              vState.error = null;
-              vState.done = false;
-              if (match) track("variant_selected", { productId: product.productId });
-              paint();
-            });
-            vals.appendChild(b);
-          });
-          row.appendChild(vals);
+          function pick(value) {
+            vState.picks[i] = value;
+            var match = matchPicks(product, vState.picks);
+            vState.variantId = match ? match.variantId : null;
+            vState.error = null;
+            vState.done = false;
+            if (match) track("variant_selected", { productId: product.productId });
+            paint();
+          }
+          if (col.colour) {
+            var label = el("div", "opt-l");
+            label.appendChild(directedEl("span", "opt-n", col.name + ":"));
+            if (vState.picks[i] != null) label.appendChild(directedEl("span", "opt-v", vState.picks[i]));
+            row.appendChild(label);
+            row.appendChild(swatchRow(col.name, col.values.map(function (value) {
+              return { value: value, hex: col.hex[value] || null, open: valueOpen(product, vState.picks, i, value) };
+            }), vState.picks[i], pick));
+          } else {
+            row.appendChild(optionSelect(col.name, SIZE_NAME.test(col.name) ? T.openSize : col.name, col.values.map(function (value) {
+              return { value: value, text: value, open: valueOpen(product, vState.picks, i, value) };
+            }), vState.picks[i], pick));
+          }
           gOpts.appendChild(row);
         });
         card.appendChild(gOpts);
       } else if (needsChoice && !compactNow) {
         var opts = el("div", "opts");
         if (mustPick) attr(opts, { "data-need": "1" });
-        // One line over the chips that says what to pick ("בחרו מידה וצבע"),
-        // never a generic label plus a second hint saying the same.
-        var pickWords = optionWords(product).pick;
-        opts.appendChild(el("div", "opt-l", pickWords));
-        var chips = el("div", "chips");
-        attr(chips, { role: "group", "aria-label": pickWords });
-        /*
-         * ★ "N MORE" (Omer, 2026-12-09): one option with many values shows the
-         *   first SHORT_VALUES and a chip that opens the rest. A chosen value
-         *   past them opens the list from the start, so the choice is never hidden.
-         */
-        var oneOption = (product.optionNames || []).length <= 1;
-        var chosenAt = -1;
-        product.variants.forEach(function (v, k) { if (v.variantId === vState.variantId) chosenAt = k; });
-        var shown = product.variants;
-        if (oneOption && !vState.showAll && product.variants.length - SHORT_VALUES >= 2 && chosenAt < SHORT_VALUES) {
-          shown = product.variants.slice(0, SHORT_VALUES);
+        var words = optionWords(product);
+        var oneName = (product.optionNames || []).length === 1 ? String(product.optionNames[0]) : "";
+        function pickVariant(variantId) {
+          vState.variantId = variantId;
+          vState.error = null;
+          vState.done = false;
+          track("variant_selected", { productId: product.productId });
+          paint();
         }
-        shown.forEach(function (v) {
-          var chip = el("button", "chip", v.title);
-          /*
-           * ★ A COLOUR DOT (card task, 2026-12-09): variants[].swatch.hex, sent
-           *   when the server knows the colour. Only a plain hex is drawn, set
-           *   as a style value (never markup); anything else draws no dot.
-           */
-          var hex = v.swatch && typeof v.swatch.hex === "string" ? v.swatch.hex.trim() : "";
-          if (/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(hex)) {
-            var dot = el("span", "chip-dot");
-            attr(dot, { "aria-hidden": "true" });
-            dot.style.backgroundColor = hex;
-            chip.insertBefore(dot, chip.firstChild);
-          }
-          attr(chip, {
-            type: "button",
-            "aria-pressed": v.variantId === vState.variantId ? "true" : "false",
-          });
-          if (!v.available) {
-            chip.disabled = true;
-            attr(chip, { "aria-label": v.title + " - " + T.soldOut });
-          }
-          on(chip, "click", function () {
-            vState.variantId = v.variantId;
-            vState.error = null;
-            vState.done = false;
-            track("variant_selected", { productId: product.productId });
-            paint();
-          });
-          chips.appendChild(chip);
-        });
-        if (shown.length < product.variants.length) {
-          var moreChip = el("button", "chip chip-more", T.moreValues.replace("{n}", String(product.variants.length - shown.length)));
-          attr(moreChip, { type: "button", "aria-expanded": "false" });
-          on(moreChip, "click", function () {
-            vState.showAll = true;
-            paint();
-            // Keyboard focus lands on the first value it opened, not back at the top of the page.
-            var opened = card.querySelectorAll(".chips .chip")[SHORT_VALUES];
-            if (opened) opened.focus();
-          });
-          chips.appendChild(moreChip);
+        if (oneName && COLOUR_NAME.test(oneName)) {
+          var chosenV = findVariant(product, vState.variantId);
+          var cLabel = el("div", "opt-l");
+          cLabel.appendChild(directedEl("span", "opt-n", oneName + ":"));
+          if (chosenV) cLabel.appendChild(directedEl("span", "opt-v", chosenV.title));
+          opts.appendChild(cLabel);
+          opts.appendChild(swatchRow(oneName, product.variants.map(function (v) {
+            var hex = v.swatch && typeof v.swatch.hex === "string" ? v.swatch.hex.trim() : "";
+            return { value: v.variantId, text: v.title, hex: HEX_VALUE.test(hex) ? hex : null, open: v.available };
+          }), vState.variantId, pickVariant));
+        } else {
+          // Its first line says what to choose: one option by name ("בחירת מידה"); a list of combinations, all of them ("בחרו מידה וצבע").
+          var several = (product.optionNames || []).length > 1;
+          opts.appendChild(optionSelect(oneName || words.pick, several ? words.pick : words.open, product.variants.map(function (v) {
+            return { value: v.variantId, text: v.title, open: v.available };
+          }), vState.variantId, pickVariant));
         }
-        opts.appendChild(chips);
         card.appendChild(opts);
       }
 
@@ -3372,9 +3350,71 @@ window.__gotchaShopifyChatApp = function (boot) {
     return off >= MIN_DISCOUNT ? off : 0;
   }
 
-  /** The long single option's values before "N more" (Omer, 09.12). */
-  var SHORT_VALUES = 8;
   var COLOUR_NAME = /colou?r|צבע|couleur|farbe/i;
+  var SIZE_NAME = /size|מידה|גודל|taille|talla|größe|grösse/i;
+  // Only a plain hex is ever drawn, and only as a style value (never markup).
+  var HEX_VALUE = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
+
+  /**
+   * One row of round colour dots that scrolls sideways, in the widget's
+   * direction. A value with no colour the card can draw is a small word in
+   * the same row. A value nothing in stock has is struck and off.
+   * entries: [{ value, text?, hex, open }]; text is the shown name (value when absent).
+   */
+  function swatchRow(name, entries, chosen, onPick) {
+    var rowEl = el("div", "sws");
+    attr(rowEl, { role: "group", "aria-label": name });
+    entries.forEach(function (e) {
+      var text = e.text != null ? e.text : e.value;
+      var b;
+      if (e.hex) {
+        b = el("button", "sw");
+        var c = el("span", "sw-c");
+        attr(c, { "aria-hidden": "true" });
+        c.style.backgroundColor = e.hex;
+        b.appendChild(c);
+        attr(b, { "aria-label": text, title: text });
+      } else {
+        b = directedEl("button", "sw-t", text);
+      }
+      attr(b, { type: "button", "aria-pressed": chosen === e.value ? "true" : "false" });
+      if (!e.open) {
+        b.disabled = true;
+        attr(b, { "aria-label": text + " (" + T.soldOut + ")" });
+      }
+      on(b, "click", function () { onPick(e.value); });
+      rowEl.appendChild(b);
+    });
+    return rowEl;
+  }
+
+  /**
+   * A native select: the phone draws its own list. The first line names what
+   * to choose and cannot be chosen; a value nothing in stock has says so and is off.
+   * entries: [{ value, text, open }]
+   */
+  function optionSelect(name, placeholder, entries, chosen, onPick) {
+    var wrap = el("span", "sel");
+    var s = el("select", "sel-s");
+    attr(s, { "aria-label": name, "data-empty": chosen == null ? "1" : null });
+    var first = el("option", null, placeholder);
+    first.value = "";
+    first.disabled = true;
+    s.appendChild(first);
+    entries.forEach(function (e) {
+      var o = el("option", null, e.open ? e.text : e.text + " (" + T.soldOut + ")");
+      o.value = e.value;
+      if (!e.open) o.disabled = true;
+      s.appendChild(o);
+    });
+    s.value = chosen == null ? "" : String(chosen);
+    // The entry's own value back (a variant id can be a number; a select's value is always a string).
+    on(s, "change", function () {
+      for (var k = 0; k < entries.length; k++) if (String(entries[k].value) === s.value) return onPick(entries[k].value);
+    });
+    wrap.appendChild(s);
+    return wrap;
+  }
 
   /**
    * A product the card can draw as one row per option, or null for today's

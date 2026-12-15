@@ -383,8 +383,9 @@ describe("panel chrome", () => {
       new Event("submit", { bubbles: true, cancelable: true }),
     );
     await new Promise((r) => setTimeout(r, 5));
-    const typing = h.shadow.querySelector(".typ")?.parentElement as HTMLElement | null;
-    if (typing) expect(typing.getAttribute("dir")).toBe("rtl");
+    const typing = h.shadow.querySelector(".skb")?.parentElement as HTMLElement | null;
+    expect(typing).not.toBeNull();
+    expect(typing!.getAttribute("dir")).toBe("rtl");
   });
 });
 
@@ -558,6 +559,6 @@ describe("while a reply is on its way, in Hebrew", () => {
     await new Promise((r) => setTimeout(r, 5));
     expect(h.shadow.querySelector(".hd-nm")!.textContent).toBe("עוזר החנות");
     expect(h.shadow.querySelector(".hd-st")!.textContent).toBe("מקליד/ה…");
-    expect(h.shadow.querySelector(".typ")!.getAttribute("aria-label")).toBe("מקליד/ה…");
+    expect(h.shadow.querySelector(".skb")!.getAttribute("aria-label")).toBe("מקליד/ה…");
   });
 });
