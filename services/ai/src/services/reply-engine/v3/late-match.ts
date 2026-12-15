@@ -40,7 +40,11 @@ export async function runLateMatch(input: LateMatchInput, deps: LateMatchDeps = 
   if (lastAi < 0) return { send: false, why: "no_reply_yet" };
   if (since.slice(lastAi + 1).some((m) => m.direction === "INBOUND" && m.messageType !== "system")) return { send: false, why: "newer_message" };
   if (since.some((m) => m.direction === "OUTBOUND" && !fromAi(m))) return { send: false, why: "person_or_close" };
-  const inboundIds = ((since[lastAi].metadata as any)?.inboundIds ?? []).map(String).filter(Boolean);
+  // The turn's ids from any of its AI rows (2026-12-15, P0 0b9623da: the turn's last row was its product card, which
+  // carries no inboundIds, and the follow-up stopped at no_turn_messages).
+  const lastTurnId = String((since[lastAi].metadata as any)?.turnId ?? "");
+  const turnRows = since.filter((m) => fromAi(m) && (lastTurnId ? String((m.metadata as any)?.turnId ?? "") === lastTurnId : m === since[lastAi]));
+  const inboundIds = [...new Set(turnRows.flatMap((m) => ((m.metadata as any)?.inboundIds ?? []).map(String)).filter(Boolean))];
   if (!inboundIds.length) return { send: false, why: "no_turn_messages" };
   if (!(await (deps.once ?? once)(`v3:late:${input.tenantId}:${input.pictureMessageId}`))) return { send: false, why: "already_sent" };
   const sentBodies = since.filter(fromAi).map((m) => String(m.body ?? ""));

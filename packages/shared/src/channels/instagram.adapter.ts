@@ -238,12 +238,15 @@ function instagramAttachmentContent(attachment: any): NormalizedInboundMessage["
         };
       // A post the customer shared: its link and caption when Meta gives them (B1.1). The caption goes inside the
       // placeholder, like a reel's, so it is read as the post's words, never as the customer's.
-      case "share": {
+      // "ig_post" is how Meta sends a shared post now (2026-12-15, dev: {ig_post_media_id, url}, no caption): before
+      // this case it became "[ig_post attachment]" with no picture, and nothing matched it.
+      case "share":
+      case "ig_post": {
         const caption = cleanCaption(attachment.payload?.title);
         return {
           type: "text",
           text: caption ? `[Shared post: "${caption}"]` : "[Shared post]",
-          igContext: igRef("post_share", { mediaId: attachment.payload?.id ?? attachment.payload?.media_id, url: attachment.payload?.url, caption }),
+          igContext: igRef("post_share", { mediaId: attachment.payload?.ig_post_media_id ?? attachment.payload?.id ?? attachment.payload?.media_id, url: attachment.payload?.url, caption }),
         };
       }
       // A reel the customer shared (2026-11-29, prod One Of A Kind: "[ig_reel attachment]", asked about twice): its own

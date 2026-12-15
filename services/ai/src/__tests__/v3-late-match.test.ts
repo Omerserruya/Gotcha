@@ -43,6 +43,14 @@ describe("★ runLateMatch: once, only when nothing came after, never a hand-ove
     expect(r.result).toBeUndefined();
     expect((turn.mock.calls[0] as any)[0]).toMatchObject({ inboundIds: ["s1"], turnId: "late-s1", lateFollowUp: { pictureMessageId: "s1", sentBodies: ["בסטורי רואים ג׳קט חום."] } });
   });
+  it("★ the turn's last row is its product card (no inboundIds): the ids come from the turn's text row (P0 0b9623da)", async () => {
+    on();
+    const turn = vi.fn(async () => sent as any);
+    const card = { direction: "OUTBOUND", body: "ג'קט - 230 ILS", messageType: "woo_product", metadata: { source: "ai_bot", turnId: "t-0b96" } };
+    const r: any = await runLateMatch(IN, { db: db([ai("רואים חולצת פסים. אנחנו בודקים אותה עכשיו.", { turnId: "t-0b96" }), card]), once: async () => true, turn });
+    expect(r.send).toBe(true);
+    expect((turn.mock.calls[0] as any)[0]).toMatchObject({ inboundIds: ["s1"] });
+  });
   it("a newer customer message, a person's reply or a close, no AI reply yet: nothing", async () => {
     on();
     const once = async () => true;

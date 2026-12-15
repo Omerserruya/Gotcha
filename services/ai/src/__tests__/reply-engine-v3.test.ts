@@ -4915,6 +4915,31 @@ describe("★ late-match 2026-12-15: a late match asks for one follow-up; the fo
     expect(r.reply).toContain("לונה");
     expect(r.lateMatch).toBeUndefined();
   });
+  it("★ P0 0b9623da: a new picture still being matched is the focus: no product card from earlier goes with the checking reply", async () => {
+    process.env.ENGINE_V3_LATE_MATCH = "on"; process.env.VISUAL_MATCH_WAIT_MS = "50"; process.env.VISUAL_MATCH_VIDEO_WAIT_MS = "50";
+    const d = story(late(), ["x"]);
+    d.generate = vi.fn(async () => respond({ reply: "רואים חולצת פסים בהירה. אנחנו בודקים אותה עכשיו.", claims: [], products: ["2849"] } as any)) as any;
+    const send = vi.fn(async () => ({ ok: true }));
+    d.productTurn = vi.fn(async () => ({ staged: [], sendShopifyProducts: send })) as any;
+    const r = await runV3Turn({ ...IN, incomingMessage: "מה הקישור לחולצה?" } as any, d);
+    expect(r.structuredMessages ?? []).toHaveLength(0);
+    expect(send).not.toHaveBeenCalled();
+    expect((r.trace as any).cardIds?.why).toBe("picture_pending");
+    expect(r.lateMatch).toEqual({ pictureMessageId: "s1", cacheKey: "ig:m77" });
+  });
+  it("★ P0 cf72710c: a turn later, the story is found among her last messages even when the reply and its card came between", async () => {
+    process.env.VISUAL_MATCH_WAIT_MS = "50"; process.env.VISUAL_MATCH_VIDEO_WAIT_MS = "50";
+    const d = story(found(["חולצת ואלרי פסים בז'/אפור", "חולצת ואלרי פסים חאקי/שמנת"]), ["זו נראית כמו חולצת ואלרי פסים בז'/אפור או חולצת ואלרי פסים חאקי/שמנת."]);
+    H.history = [
+      { ...H.history[0], createdAt: new Date(Date.now() - 60_000) },
+      { id: "o1", direction: "OUTBOUND", body: "רואים חולצת פסים. אנחנו בודקים אותה עכשיו.", messageType: "text", metadata: { source: "ai_bot" }, createdAt: new Date(Date.now() - 50_000) },
+      { id: "o2", direction: "OUTBOUND", body: "ג'קט - 230 ILS", messageType: "woo_product", metadata: { source: "ai_bot" }, createdAt: new Date(Date.now() - 50_000) },
+      { id: "i2", direction: "INBOUND", body: "[Shared post]", messageType: "text", metadata: null, createdAt: new Date(Date.now() - 5_000) },
+      { id: "i3", direction: "INBOUND", body: "מה הקישור לחולצה?", messageType: "text", metadata: null, createdAt: new Date() },
+    ];
+    const r = await runV3Turn({ ...IN, incomingMessage: "מה הקישור לחולצה?" } as any, d);
+    expect((r.trace as any).visualMatch).toMatchObject({ confidence: "medium" });
+  });
   it("★ voice (Supervisor 12-15): look-alikes open with no yes, a past singular you becomes plural, and our voice stays \"we\"", async () => {
     process.env.ENGINE_V3_LATE_MATCH = "on";
     const d = story(found(["ג'קט לונה חום כהה", "ג'קט בומבר דאלי חום כהה"]), ["כן, בתמונה זה נראה כמו ג'קט לונה חום כהה או ג'קט בומבר דאלי חום כהה. איזה מהם התכוונת?"]);
@@ -4990,5 +5015,16 @@ describe("voice fixes (Supervisor 12-15)", () => {
     expect(e.speaksAsI(["אני בודקת את זה עכשיו."])).toBe(true);
     expect(e.speaksAsI(["אנחנו בודקים את זה עכשיו."])).toBe(false);
     expect(e.speaksAsI(["בתמונה רואים ז׳קט."])).toBe(false);
+  });
+});
+describe("★ P0 12-15: a blank wait var is the default, not 0 ms", () => {
+  it("VISUAL_MATCH_WAIT_MS= and VISUAL_MATCH_VIDEO_WAIT_MS= (blank) keep 15 s and 22 s; a number still wins", async () => {
+    const v = await import("../services/reply-engine/v3/visual-note");
+    expect(v.visualMatchWaitMs({ VISUAL_MATCH_WAIT_MS: "" } as any)).toBe(15000);
+    expect(v.visualMatchWaitMs({ VISUAL_MATCH_WAIT_MS: "  " } as any)).toBe(15000);
+    expect(v.visualVideoWaitMs({ VISUAL_MATCH_WAIT_MS: "", VISUAL_MATCH_VIDEO_WAIT_MS: "" } as any)).toBe(22000);
+    expect(v.visualMatchWaitMs({ VISUAL_MATCH_WAIT_MS: "1500" } as any)).toBe(1500);
+    expect(v.visualMatchWaitMs({ VISUAL_MATCH_WAIT_MS: "0" } as any)).toBe(0);
+    expect(v.visualMatchWaitMs({ VISUAL_MATCH_WAIT_MS: "abc" } as any)).toBe(15000);
   });
 });
