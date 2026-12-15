@@ -234,13 +234,24 @@ const ORDER_RE = /\border\s*(?:#|no\.?|number)|\btracking\b|#\s*\d{3,}|\b\d{5,}\
 
 /** Why an item may not be learnt, or null. */
 /**
- * A one-day answer (2026-12-15, Support: "היום עד 19:00", "שולח היום" were stored as standing facts): about today,
- * tomorrow, tonight or right now, it is true once and wrong every other day.
+ * A one-day answer (2026-12-15, Support: "היום עד 19:00" in reply to "until when are you open today" was stored as a
+ * standing fact). A day word (today, tomorrow, tonight, right now) makes an item one-day unless it is a rule that
+ * holds every day (Supervisor): a condition ("if ordered by 12", "every day") or an ordering cutoff ("an order by
+ * 14:00 leaves today"). "Your order ships today" has no cutoff: one order's status, refused.
  */
-const ONE_DAY_RE = /(?<![\p{L}])(?:היום|מחר|הערב|הלילה|עכשיו|כרגע|השבוע|בעוד\s+(?:שעה|כמה\s+דקות))(?![\p{L}])|\b(?:today|tomorrow|tonight|right now|this (?:morning|afternoon|evening|week))\b/iu;
+const DAY_WORD_RE = /(?<![\p{L}])(?:היום|מחר|הערב|הלילה|עכשיו|כרגע|בעוד\s+(?:שעה|כמה\s+דקות))(?![\p{L}])|\b(?:today|tomorrow|tonight|right now|this (?:morning|afternoon|evening))\b/iu;
+const CONDITION_RE = /(?<![\p{L}])(?:אם|כש\p{L}+|כאשר|בכל|כל\s+(?:יום|בוקר|ערב))(?![\p{L}])|\b(?:if|when(?:ever)?|every|each|daily)\b/iu;
+const ORDER_WORD_RE = /(?<![\p{L}])(?:ה?הזמנ\p{L}*|הוזמנ\p{L}*|שהוזמנ\p{L}*|מזמינ\p{L}*|שמזמינ\p{L}*)(?![\p{L}])|\b(?:orders?|ordered|placed)\b/iu;
+const CUTOFF_RE = /(?:עד|לפני|until|before|by)\s*(?:השעה\s*)?\d{1,2}(?::\d{2})?/iu;
+export function isOneDay(text: string): boolean {
+  if (!DAY_WORD_RE.test(text)) return false;
+  if (CONDITION_RE.test(text)) return false;
+  if (ORDER_WORD_RE.test(text) && CUTOFF_RE.test(text)) return false;
+  return true;
+}
 
 export function refusalOf(text: string): "price" | "stock" | "order" | "one_day" | null {
-  if (ONE_DAY_RE.test(text)) return "one_day";
+  if (isOneDay(text)) return "one_day";
   if (PRICE_RE.test(text)) return "price";
   if (STOCK_RE.test(text)) return "stock";
   if (ORDER_RE.test(text)) return "order";
@@ -255,7 +266,7 @@ const SYSTEM = [
   'Return JSON only: {"items": [{"question": the general customer question it answers, "answer": the answer, "evidenceMessageIds": the numbers of the Team lines it comes from}]}.',
   "Use ONLY Team lines. Never learn from AI lines or from what the customer said.",
   "Never include a price or an amount of money, stock or availability, a fact about one order (its status, a delivery date, a tracking number), or anyone's personal data (a name, a phone, an email, an address).",
-  "Never include a one-day answer: what is true today, tomorrow, tonight or right now (\"open today until 19:00\", \"I'm sending it today\"). Only what is true on any day.",
+  "Never include a one-day answer: what was true only on that day (\"open today until 19:00\", \"I'm sending it today\", a one-time event). A rule that holds every day is fine (\"an order placed by 14:00 ships the same day\").",
   "Write each item general and reusable, in the conversation's language. Return {\"items\": []} when nothing qualifies, and at most 3 items.",
 ].join("\n");
 

@@ -257,7 +257,9 @@ describe("extraction: the model's output to items", () => {
 
   it("★ Support 2026-12-15: a one-day answer is never a standing fact", () => {
     for (const t of ["אנחנו פתוחים היום עד 19:00", "שולח היום", "מחר אין משלוחים", "כרגע אין שליחויות לאילת", "We are open today until 7pm", "It ships tomorrow"]) expect([t, svc.refusalOf(t)]).toEqual([t, "one_day"]);
-    for (const t of ["אנחנו פתוחים א-ה עד 19:00", "משלוח לכל הארץ תוך 3 ימי עסקים", "We ship every weekday"]) expect([t, svc.refusalOf(t)]).toEqual([t, null]);
+    for (const t of ["עד איזה שעה אתם פתוחים היום?\nהיום עד 19:00", "ההזמנה שלך יוצאת היום", "Your order ships today"]) expect([t, svc.refusalOf(t)]).toEqual([t, "one_day"]);
+    // A rule that holds every day stays (Supervisor 2026-12-15).
+    for (const t of ["אנחנו פתוחים א-ה עד 19:00", "משלוח לכל הארץ תוך 3 ימי עסקים", "We ship every weekday", "הזמנה עד 14:00 יוצאת היום", "משלוח מגיע מחר אם הוזמן עד 12", "Orders placed before 2pm ship today", "כל יום אנחנו שולחים עד 16:00, מה שהוזמן היום עד 12 יוצא היום"]) expect([t, svc.refusalOf(t)]).toEqual([t, null]);
   });
 
   it("masks phones, emails and the customer's name in what is stored", () => {
