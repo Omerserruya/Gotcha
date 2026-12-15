@@ -46,6 +46,9 @@ export type SystemEventType =
   // So this means "we checked and the credentials were rejected" - not that the
   // provider is unreachable, and not that we are watching continuously.
   | "integration.check_failed"
+  // A connection started needing the owner: auth, quota or failing (integration-alert.ts, 2026-12-15). Once per
+  // connection and kind per day; the Home alert (GET /api/integrations/health) says the same thing.
+  | "integration.alert"
   // A money-shaped tool ATTEMPTED and broke. Emitted only for
   // failure === "errored"; a refusal is the product working correctly and is
   // not worth interrupting anyone. The kind (refund/discount/meeting) rides in

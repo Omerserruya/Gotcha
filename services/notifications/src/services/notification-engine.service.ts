@@ -263,6 +263,7 @@ export const EMAIL_BY_DEFAULT: ReadonlySet<string> = new Set([
   "tool.approval_required",
   "tool.action_failed",
   "integration.check_failed",
+  "integration.alert",
   "conversation.escalated",
   "conversation.assigned",
   "credit.threshold",
@@ -294,7 +295,7 @@ export function wantsPush(type: string): boolean {
   return PUSH_BY_DEFAULT.has(type) || ASSIGNEE_PUSH_ONLY.has(type);
 }
 const ADMINS_FOR = new Set([
-  "tool.approval_required", "tool.action_failed", "conversation.escalated", "integration.check_failed", "broadcast.completed",
+  "tool.approval_required", "tool.action_failed", "conversation.escalated", "integration.check_failed", "integration.alert", "broadcast.completed",
   "refund.issued", "discount.applied", "meeting.scheduled",
   "invoice.paid", "payment.failed", "subscription.activated", "subscription.canceled", "subscription.past_due", "subscription.plan_changed",
   "subscription.resumed", "subscription.suspended", "subscription.trial_started", "credit.threshold", "credit.exhausted",

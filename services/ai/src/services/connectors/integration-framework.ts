@@ -9,6 +9,7 @@
  * each adapter stays small (one file, ~150-300 LOC of provider logic).
  */
 
+import { alertIntegration, checkFailing } from "./integration-alert";
 import { auditLaneTag, isBackgroundLane } from "../run-lane";
 import { prisma, encryptCredentials, decryptCredentials, isShopifyAuthorized, shopifyCapabilityForTool } from "@chatcenter/shared";
 import type { ShopifyCapability } from "@chatcenter/shared";
@@ -362,14 +363,21 @@ export async function clearFirewallChallenge(tenantIntegrationId: string, tenant
  * QUOTA_EXCEEDED code and lastTestedAt is when it was seen; the status stays as it is. The next successful call clears
  * it. Never the call's problem: a note that cannot be written is only logged.
  */
+/** The row before a write, to see a transition; null when it cannot be read (never the caller's problem). */
+async function readBefore(id: string, select: Record<string, true>): Promise<any> {
+  try { return await (prisma as any).tenantIntegration.findUnique({ where: { id }, select }); } catch { return null; }
+}
 const quotaFlagged = new Set<string>();
 const quotaChecked = new Set<string>();
 export async function noteQuotaLimit(tenantIntegrationId: string): Promise<void> {
   if (!tenantIntegrationId || quotaFlagged.has(tenantIntegrationId)) return;
   try {
+    const before = await readBefore(tenantIntegrationId, { lastError: true });
     await prisma.tenantIntegration.update({ where: { id: tenantIntegrationId }, data: { lastError: withErrorCode("QUOTA_EXCEEDED"), lastTestedAt: new Date() } });
     quotaFlagged.add(tenantIntegrationId);
     quotaChecked.add(tenantIntegrationId);
+    // Entering quota: the bell, once (2026-12-15).
+    if (!String(before?.lastError ?? "").startsWith("[QUOTA_EXCEEDED]")) await alertIntegration(tenantIntegrationId, "quota");
   } catch (e: any) {
     console.warn("[integration-framework] quota note failed:", e?.message);
   }
@@ -394,6 +402,9 @@ export async function setConnectionStatus(opts: {
   status: "CONNECTED" | "ERROR" | "DISCONNECTED";
   lastError?: string;
 }): Promise<void> {
+  const before = opts.status === "ERROR"
+    ? await readBefore(opts.tenantIntegrationId, { status: true })
+    : null;
   await (prisma as any).tenantIntegration.update({
     where: { id: opts.tenantIntegrationId },
     data: {
@@ -403,6 +414,8 @@ export async function setConnectionStatus(opts: {
       lastTestResult: opts.status === "CONNECTED",
     },
   });
+  // Entering auth: the bell, once (2026-12-15).
+  if (opts.status === "ERROR" && before && before.status !== "ERROR") await alertIntegration(opts.tenantIntegrationId, "auth");
 }
 
 /**
@@ -934,6 +947,12 @@ async function auditAdapterCall(opts: {
   } catch (err: any) {
     // Audit failures must never break tool dispatch.
     console.warn("[integration-framework] audit log failed:", err?.message);
+  }
+  // An errored call may tip the connection into "failing": the bell, once (2026-12-15). Throttled to one check per
+  // connection per 5 minutes, and it never throws.
+  if (opts.failure === "errored") {
+    const slug = String(opts.toolFunctionName ?? "").split(".")[0];
+    if (slug) await checkFailing(opts.tenantId, slug);
   }
 }
 
