@@ -59,6 +59,8 @@ import { buildV3Prefix, buildV3MicroPrefix, prefixHash, renderTurnContext, rende
 import { turnImages, isImageRow, MAX_TURN_IMAGES, type TurnMediaRow, type TurnImages } from "./images";
 import type { MatchedProduct } from "./visual-note";
 import { lateMatchOn } from "./late-match-flag";
+import { phaseReporter, type PhaseReporter } from "./phase";
+import { toolPhase } from "@chatcenter/shared/src/lib/visitor-phase";
 import { pictureToMatch, matchTurnPicture, waitForMatch, visualNote, visualMatchOn, matchClock, visualMatchWaitMs, visualVideoWaitMs, PHOTO_FOLLOW_UP_ROWS, LATE_PICTURE_NOTE, NOT_FOUND_PICTURE_NOTE, CHECKING_PICTURE_NOTE, CHECKED_NOTHING_NOTE, LOOK_CARDS_MAX, type VisualDeps } from "./visual-note";
 import { continueOnWhatsapp, continueAvailability, readWhatsappContinue, websiteChatConfig, type ContinueResult } from "../../whatsapp-continue.service";
 import { orderVerifyGate, type OrderGate, type OrderGateDeps } from "./order-verify-gate";
@@ -171,6 +173,8 @@ export interface V3TurnResult {
 }
 
 export interface V3Deps {
+  /** The turn's phases for the web chat widget (phase.ts); runV3Turn sets it. */
+  phase?: PhaseReporter;
   generate: typeof generateResponse;
   /** The owner-rule judge (owner-rule-check.ts); a seam for tests. Absent: the judge runs on `generate` only when that is the real one. */
   ruleCheck?: RuleCheck;
@@ -1230,9 +1234,17 @@ export async function runV3Turn(input: V3TurnInput, depsIn: Partial<V3Deps> = {}
   // Its own replay lane: a side-by-side replay never lets v2 and v3 share a card.
   const lane = (input.replay ? "replay_v3" : "live") as StateLane;
   // The turn's knowledge searches with their scores go into its trace (tools.ts knowledgeTraceScope).
-  const run = () => knowledgeTraceScope.run([], () => turn(input, { ...defaultDeps(input.tenantId), ...depsIn }, lane));
-  const r = await (lane !== "live" ? platformPaidScope.run({ reason: "reply_engine_v3_replay" }, run) : run());
-  return r.handoff ? withoutHandoverWhenOff(r, input, depsIn) : r;
+  // What the bot is doing now, for the web chat widget (2026-12-15): "done" whatever the turn's end, even a throw.
+  const phase = depsIn.phase ?? phaseReporter({ tenantId: input.tenantId, conversationId: input.conversationId, turnId: input.turnId, live: lane === "live" });
+  try {
+    const run = () => knowledgeTraceScope.run([], () => turn(input, { ...defaultDeps(input.tenantId), ...depsIn, phase }, lane));
+    const r = await (lane !== "live" ? platformPaidScope.run({ reason: "reply_engine_v3_replay" }, run) : run());
+    const out = r.handoff ? await withoutHandoverWhenOff(r, input, depsIn) : r;
+    if (out.handoff) phase.report("handing_over");
+    return out;
+  } finally {
+    phase.done();
+  }
 }
 
 /**
@@ -1289,6 +1301,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // ── Load ──
   const conversation: any = await prisma.conversation.findFirst({ where: { id: input.conversationId, tenantId: input.tenantId } });
   if (!conversation) throw Object.assign(new Error("Conversation not found"), { status: 404 });
+  d.phase?.setChannel(conversation.channel);
+  d.phase?.report("thinking");
   const aiAgentId = input.aiAgentId ?? conversation.aiAgentId;
   const handoverModeP = Promise.resolve().then(() => (d.handoverMode ?? savedHandoverMode)(input.tenantId, conversation.channelAccountId ?? null)).catch(() => null);
   const config: any = aiAgentId ? await prisma.aIAgent.findUnique({ where: { id: aiAgentId } }) : null;
@@ -1617,6 +1631,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     : Promise.resolve(null);
   // A product ask waits for the store (2026-12-02, Omer: "שיחכה לתשובה"): never an answer from the knowledge alone
   // because the product read was late.
+  d.phase?.report(cues.products ? "searching_products" : cues.orders ? "checking_order" : cues.knowledge ? "reading_knowledge" : null);
   const pf = await prefetch({ cues, query, timeoutMs: prefetchTimeoutMs(), deps: firstDeps, ...(cues.products ? { productTimeoutMs: productWaitMs() } : {}) });
   const shelf = await overviewP;
   const shelfTrace: Record<string, unknown> = {};
@@ -1833,6 +1848,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // Instagram context (B1.4): its note when its picture is attached; otherwise, as before, the shared-media note.
   const igKind = igTurnRows.length ? attachedIgContext(igTurnRows, gotImages.attached) : null;
   const igNote = igKind ? IG_CONTEXT_NOTES[igKind] : igTurnRows.length && SHARED_MEDIA.test(String(incoming ?? "")) ? SHARED_MEDIA_NOTE : null;
+  if (matchP && !skipModel) d.phase?.report(matchPic?.kind === "video" ? "watching_video" : "looking_at_picture");
   const matched = matchP && !skipModel ? await waitForMatch(matchP, matchFrom, matchWaitMs) : null;
   // A late-match follow-up sends only a match that is now there and not yet named (before any write).
   if (input.lateFollowUp) {
@@ -2119,6 +2135,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       sideEffect = true;
     }
     const s0 = d.now();
+    d.phase?.report(calls.map((c: any) => toolPhase(String(c.function?.name ?? ""))).find(Boolean) ?? null);
     // A store call is never started with too little time to finish (2026-11-23, prod: searches timed out at 1.8 and
     // 3.3 s): at least 3 s; an order read of her own gets the runner's 10 s rule on top (SINGLE_ORDER_READ).
     // continue_on_whatsapp is the engine's own (the widget's send), never the shared runner's.
@@ -2139,6 +2156,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       }))),
     ];
     stageMs[`tools_${round + 1}`] = d.now() - s0;
+    d.phase?.report("writing");
     messages.push({ role: "assistant", content: r.content ?? "", tool_calls: calls });
     for (const rec of recs) {
       records.push(rec);
