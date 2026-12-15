@@ -2626,7 +2626,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       }
       // Small talk that failed twice gets the fixed short line, not a hand-over (the doc's safe template).
       if (!out && router === "micro") {
-        out = { reply: smallTalkLine(incoming, locale), claims: [], handoff: null };
+        out = { reply: smallTalkLine(incoming, locale), claims: [], handoff: null, tag: (out as any)?.tag };
         (trace as any).template = true;
         // The sent text is the template's (2026-11-24, replay 8: "בשמחה!" counted as invented sent); the drafts apart.
         (trace as any).claimsDrafts = [...((trace as any).claimsDrafts ?? []), trace.claims];
@@ -2678,7 +2678,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         const text = cutText ?? (fixedDraft && fixedDraft.split(/\s+/).filter(Boolean).length >= 2 ? fixedDraft : null)
           ?? (String(incoming ?? "").trim().split(/\s+/).length <= 6 && !cutOnly ? smallTalkLine(incoming, locale) : null);
         if (text) {
-          out = { reply: text, claims: [], handoff: null, card: lastDraft.card };
+          out = { reply: text, claims: [], handoff: null, card: lastDraft.card, tag: (lastDraft as any)?.tag ?? (out as any)?.tag };
           (trace as any).styleOnlySent = text === kept ? "cut" : text === heldOnly ? "held_asked" : text === fixedDraft ? "fixed" : "template";
           (trace as any).claimsDrafts = [...((trace as any).claimsDrafts ?? []), trace.claims];
           trace.claims = { declared: 0, verified: 0, failed: 0, reasons: [] };
