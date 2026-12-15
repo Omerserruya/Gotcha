@@ -4,7 +4,7 @@
  */
 import { describe, it, expect } from "vitest";
 import { parseRobots, allowedByRobots, locsOf, kindOf, planPages, discoverSitemapUrls } from "../services/onboarding-discover/sitemap";
-import { harvestShopify, harvestWoo, wordpressContent, wpContentText, detectPlatform, type Fetcher } from "../services/onboarding-discover/harvest";
+import { harvestShopify, harvestWoo, wordpressContent, wpContentText, wpIsMachinery, detectPlatform, type Fetcher } from "../services/onboarding-discover/harvest";
 
 const O = "https://shop.example";
 
@@ -215,6 +215,36 @@ describe("★ WordPress pages read as data, through a bot challenge (2026-12-15)
     });
     const got = (await wordpressContent(O, f))!;
     expect(got.map((p) => [p.title, p.from])).toEqual([["מדיניות משלוחים", "page"], ["שאלות ותשובות", "post"], ["אודות", "page"]]);
+  });
+  it("★ the store's machinery is never read: cart, checkout, account, wishlist, order tracking, login, Hebrew and English (2026-12-15)", async () => {
+    const f = site({ [PAGES]: JSON.stringify([
+      page("צור קשר", "contact", "טלפון 03"),
+      page("מדיניות פרטיות", "privacy", "המידע שלכם"),
+      page("Cart", "cart", "Your cart"),
+      page("Checkout", "checkout", "Pay here"),
+      page("My account", "my-account", "Orders and addresses"),
+      page("Wishlist", "wishlist", "Saved items"),
+      page("מוצרים שאהבתי", "%d7%9e%d7%95%d7%a6%d7%a8%d7%99%d7%9d-%d7%a9%d7%90%d7%94%d7%91%d7%aa%d7%99", "המוצרים ששמרתם"),
+      page("סל הקניות", "basket-he", "המוצרים בסל"),
+      page("האזור האישי", "area", "ההזמנות שלך"),
+      page("מעקב הזמנה", "track", "הזינו מספר הזמנה"),
+      page("Track your order", "track-your-order", "Enter the order number"),
+      page("התחברות", "login-he", "שם משתמש"),
+      // A neutral title and slug, but built from the checkout block: still machinery.
+      { title: { rendered: "סיום" }, slug: "finish", link: `${O}/finish/`, content: { rendered: `<div class="wp-block-woocommerce-checkout">${"שלב אחרון בהזמנה ".repeat(4)}</div>` } },
+      { title: { rendered: "Saved" }, slug: "saved", link: `${O}/saved/`, content: { rendered: `[yith_wcwl_wishlist] ${"saved products list ".repeat(4)}` } },
+      // Words that only contain a machinery word are content.
+      page("Cartoon prints", "cartoon-prints", "Prints of our cartoons"),
+    ]) });
+    const got = (await wordpressContent(O, f))!;
+    expect(got.map((p) => p.title).sort()).toEqual(["Cartoon prints", "מדיניות פרטיות", "צור קשר"].sort());
+  });
+  it("wpIsMachinery names the page by its words or its content", () => {
+    expect(wpIsMachinery("עגלה cart /cart/")).toBe(true);
+    expect(wpIsMachinery("Order tracking order-tracking /order-tracking/")).toBe(true);
+    expect(wpIsMachinery("x y /x/", "[woocommerce_my_account]")).toBe(true);
+    expect(wpIsMachinery("מדיניות משלוחים shipping /shipping/")).toBe(false);
+    expect(wpIsMachinery("About about /about/")).toBe(false);
   });
   it("the API closed or not WordPress: null, and the HTML crawl reads the site", async () => {
     expect(await wordpressContent(O, site({ [PAGES]: { status: 403 } }))).toBeNull();

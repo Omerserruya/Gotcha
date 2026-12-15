@@ -46,7 +46,7 @@ vi.mock("../services/business-scan.service", async (importOriginal) => ({
 }));
 
 import { runDiscoverJob } from "../services/onboarding-discover/pipeline";
-import { startJob, readJob, viewOf, STALL_MS } from "../services/onboarding-discover/job-store";
+import { startJob, readJob, readDryRun, viewOf, STALL_MS } from "../services/onboarding-discover/job-store";
 import type { Fetcher } from "../services/onboarding-discover/harvest";
 
 const O = "https://shop.example";
@@ -252,6 +252,32 @@ describe("★ a blocked run that read nothing still leaves the discovery row the
   });
 });
 
+describe("★ a dry run is write-free: the discovery row is byte-identical after it (2026-12-15)", () => {
+  const learnPlan = async (ctx: any) => {
+    await ctx.emit("extract", "found", "policy.found", { kind: "returns" }, { found: { policies: ["returns"], contact: true } });
+  };
+  it("the run holds the job in memory: the row, its job and domain are untouched, and the dry run is read by its id", async () => {
+    // The tenant's real last scan, finished PARTIAL: what the setup state reads.
+    const real = await startJob("T", O, "he");
+    await runDiscoverJob("T", real.jobId, { fetch: fetcher({}), fetchPage: pages({ [O]: "blocked" }) as any, concurrency: 1, learn: async () => {} });
+    const before = JSON.stringify(H.rows.get("T"));
+    const dry = await startJob("T", "https://other.example", "he", new Date(), { mode: "rescan", dryRun: true });
+    await runDiscoverJob("T", dry.jobId, { fetch: fetcher(SITE), fetchPage: pages(PAGES) as any, concurrency: 1, learn: learnPlan });
+    expect(JSON.stringify(H.rows.get("T"))).toBe(before);
+    expect((await readJob("T"))!.jobId).toBe(real.jobId);
+    const d = readDryRun("T", dry.jobId)!;
+    expect(d).toMatchObject({ status: "COMPLETE", dryRun: true, mode: "rescan" });
+    expect(d.counts.pagesRead).toBeGreaterThan(0);
+    // Another tenant cannot read it.
+    expect(readDryRun("U", dry.jobId)).toBeNull();
+  });
+  it("a dry run on a tenant with no row creates none", async () => {
+    const dry = await startJob("T", O, "he", new Date(), { mode: "rescan", dryRun: true });
+    await runDiscoverJob("T", dry.jobId, { fetch: fetcher(SITE), fetchPage: pages(PAGES) as any, concurrency: 1, learn: learnPlan });
+    expect(H.rows.has("T")).toBe(false);
+  });
+});
+
 describe("what counts as blocked", async () => {
   const { blockedReason } = await import("../services/site-crawl.service");
   it.each([
@@ -326,6 +352,24 @@ describe("routes", async () => {
     expect(H.enqueued[H.enqueued.length - 1]).toMatchObject({ jobId: a.body.data.jobId });
     expect(H.enqueued[H.enqueued.length - 1].attempt).toBeGreaterThan(0);
     expect((await readJob("T"))).toMatchObject({ status: "QUEUED", error: null });
+  });
+
+  it("★ rescan dryRun: 202, never queued, the row byte-identical, read by ?jobId= (unknown id 404) (2026-12-15)", async () => {
+    const real = await startJob("T", O, "he");
+    await runDiscoverJob("T", real.jobId, { fetch: fetcher({}), fetchPage: pages({ [O]: "blocked" }) as any, concurrency: 1, learn: async () => {} });
+    const before = JSON.stringify(H.rows.get("T"));
+    // .invalid never resolves: the in-process run ends at once, in memory.
+    const r = await request(app).post("/api/onboarding/discover/rescan").send({ dryRun: true, domain: "dry.invalid" });
+    expect(r.status).toBe(202);
+    expect(r.body.data).toMatchObject({ mode: "rescan", dryRun: true });
+    expect(H.enqueued).toEqual([]);
+    const g = await request(app).get(`/api/onboarding/discover/job?jobId=${r.body.data.jobId}`);
+    expect(g.status).toBe(200);
+    expect(g.body.data).toMatchObject({ jobId: r.body.data.jobId, dryRun: true });
+    expect((await request(app).get("/api/onboarding/discover/job")).body.data.jobId).toBe(real.jobId);
+    expect((await request(app).get("/api/onboarding/discover/job?jobId=nope")).status).toBe(404);
+    await new Promise((res) => setTimeout(res, 50));
+    expect(JSON.stringify(H.rows.get("T"))).toBe(before);
   });
 
   it("an invalid domain is a 400 with a code", async () => {
