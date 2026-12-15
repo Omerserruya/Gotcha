@@ -25,11 +25,12 @@ import { resolveInviteRoleStrict, resolveInviteRoleWithFallback, ensureRoleAssig
 import { actorOf, inviteRoleRefusal } from "../lib/grant-ceiling";
 import { ingestTaughtDocument, updateTaughtDocument } from "../services/teach-ingest";
 import { scheduleOnboardingNudge } from "../services/nudge-engine.service";
-import { readJob, startJob, reopenJob, isLive, viewOf } from "../services/onboarding-discover/job-store";
+import { readJob, startJob, reopenJob, isLive, viewOf, readDryRun, liveDryRun } from "../services/onboarding-discover/job-store";
+import { runDiscoverJob } from "../services/onboarding-discover/pipeline";
 import { extractBrandCandidates, prefillWidgetFromScan } from "../services/widget-brand-extract";
 import { enqueueDiscover } from "../services/onboarding-discover/queue";
 import { readLearned, editLearned, LearnedEditRefused, learnFromFile, LearnedUploadRefused, type LearnedEdit } from "../services/onboarding-discover/learned";
-import { integrationSuggestions, aiInternal } from "../services/onboarding-discover/learn";
+import { integrationSuggestions, aiInternal, learnStages } from "../services/onboarding-discover/learn";
 import { syncDiscoveryRecommendations, listRecommendations, setRecommendationStatus, addStoreInspectionRecs, reconcileConnectSystemRecs } from "../services/recommendations.service";
 import { answerFactCard, FactAnswerRefused, FACT_TEXT_MAX, readFactCards } from "../services/onboarding-discover/fact-cards";
 import OpenAI from "openai";
@@ -1919,15 +1920,17 @@ router.post("/discover/job", requireRole("ADMIN"), validate(discoverSchema), asy
  * POST /discover/rescan - read an existing workspace's site again through the same pipeline (2026-12-15). Body:
  * { dryRun?: boolean, domain?: string } (the domain defaults to the one last scanned). A rescan never creates a
  * channel, never writes over a document a person edited, never touches a document a person wrote, and retires
- * (soft, restorable) only an older scan's page documents the new ones hold. A dry run writes nothing: the job's
- * `plan` (GET /discover/job) lists what it would write and retire.
+ * (soft, restorable) only an older scan's page documents the new ones hold. A dry run writes nothing, not even the
+ * discovery row's job: it is held in memory, and its `plan` (GET /discover/job?jobId=<id>) lists what it would write
+ * and retire.
  */
 router.post("/discover/rescan", requireRole("ADMIN"), async (req: Request, res: Response): Promise<void> => {
   try {
     const b = (req.body ?? {}) as { dryRun?: unknown; domain?: unknown };
     const current = await readJob(req.tenantId!);
-    if (current && isLive(current)) {
-      res.status(409).json({ error: "A scan is already running", code: "SCAN_RUNNING", jobId: current.jobId });
+    const running = current && isLive(current) ? current : liveDryRun(req.tenantId!);
+    if (running) {
+      res.status(409).json({ error: "A scan is already running", code: "SCAN_RUNNING", jobId: running.jobId });
       return;
     }
     const row = await prisma.businessDiscovery.findUnique({ where: { tenantId: req.tenantId! }, select: { websiteDomain: true } });
@@ -1937,7 +1940,14 @@ router.post("/discover/rescan", requireRole("ADMIN"), async (req: Request, res: 
       return;
     }
     const job = await startJob(req.tenantId!, origin, await systemLanguage(req.tenantId!), new Date(), { mode: "rescan", dryRun: b.dryRun === true });
-    await enqueueDiscover(req.tenantId!, job.jobId);
+    if (job.dryRun === true) {
+      // A dry run is held in this process's memory, never on the discovery row, so this process runs it (not the
+      // queue, whose worker may be another process). Read it with GET /discover/job?jobId=<id>.
+      void runDiscoverJob(req.tenantId!, job.jobId, { learn: learnStages() }).catch((err) =>
+        console.error("[onboarding] rescan dry run failed:", err?.message ?? err));
+    } else {
+      await enqueueDiscover(req.tenantId!, job.jobId);
+    }
     res.status(202).json({ data: { jobId: job.jobId, status: job.status, mode: "rescan", dryRun: job.dryRun === true } });
   } catch (err: any) {
     console.error("[onboarding] rescan start failed:", err?.message ?? err);
@@ -1947,7 +1957,9 @@ router.post("/discover/rescan", requireRole("ADMIN"), async (req: Request, res: 
 router.get("/discover/job", requireRole("ADMIN"), async (req: Request, res: Response): Promise<void> => {
   try {
     const since = Math.max(0, Number.parseInt(String(req.query.since ?? "0"), 10) || 0);
-    const job = await readJob(req.tenantId!);
+    // ?jobId= names a dry run (held in memory); without it, the tenant's real last scan.
+    const dryId = typeof req.query.jobId === "string" ? req.query.jobId : "";
+    const job = dryId ? readDryRun(req.tenantId!, dryId) : await readJob(req.tenantId!);
     if (!job) {
       res.status(404).json({ error: "No scan has been started", code: "NO_JOB" });
       return;

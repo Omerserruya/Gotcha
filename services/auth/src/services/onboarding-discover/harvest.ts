@@ -192,12 +192,25 @@ const WP_POLICY_RULES: Array<[number, RegExp]> = [
   [5, /about|אודות|עלינו|מי[\s-]*אנחנו/i],
   [6, /polic|מדיניות/i],
 ];
+/**
+ * The store's machinery, not content (2026-12-15): cart, checkout, account, wishlist, order tracking, login. Never
+ * read: such a page is a form, and as a knowledge document it is noise (a scan wrote "/cart" and a wishlist page).
+ * Matched on the page's title, slug and address, Hebrew and English.
+ */
+export const WP_NOT_CONTENT = /(^|[\s/_-])(cart|basket|checkout|my[-\s_]?account|account|wishlist|wish[-\s_]list|favou?rites|order[-\s_]?tracking|track[-\s_]?(your[-\s_]?)?order|login|log[-\s_]?in|register|lost[-\s_]?password)([\s/_-]|$)|עגלה|סל[-\s]*(ה)?קניות|קופה|תשלום|החשבון[\s-]*שלי|האזור[\s-]*האישי|אזור[\s-]*אישי|התחברות|הרשמה|רשימת[\s-]*משאלות|מוצרים[\s-]*שאהבתי|מועדפים|מעקב[\s-]*(אחר[\s-]*)?הזמנ/i;
+/** The same machinery named by its content: the WooCommerce and wishlist shortcodes and blocks the page is built from. */
+const WP_MACHINERY_CONTENT = /\[(woocommerce_(cart|checkout|my_account|order_tracking)|yith_wcwl_wishlist|ti_wishlistsview)\b|wp-block-woocommerce-(cart|checkout|customer-account)|woocommerce-(cart|checkout|account)-form/i;
 /** Pages no customer question is answered from, even when a word above matches ("privacy policy", "my account"). */
-const WP_NOT_POLICY = /privacy|cookie|accessib|gdpr|cart|checkout|my[-\s]?account|wishlist|login|פרטיות|עוגיות|נגישות|עגלה|קופה|תשלום|החשבון[\s-]*שלי|התחברות/i;
+const WP_NOT_POLICY = /privacy|cookie|accessib|gdpr|פרטיות|עוגיות|נגישות/i;
+
+/** A page that is the store's machinery (cart, checkout, account, wishlist, order tracking, login), never read. */
+export function wpIsMachinery(words: string, rawContent = ""): boolean {
+  return WP_NOT_CONTENT.test(words) || WP_MACHINERY_CONTENT.test(rawContent);
+}
 
 /** How much a customer asks about a page (0 most), or null when its words name none of it. */
 export function wpPolicyRank(words: string): number | null {
-  if (WP_NOT_POLICY.test(words)) return null;
+  if (WP_NOT_POLICY.test(words) || WP_NOT_CONTENT.test(words)) return null;
   const rule = WP_POLICY_RULES.find(([, re]) => re.test(words));
   return rule ? rule[0] : null;
 }
@@ -236,13 +249,15 @@ async function wpList(origin: string, fetch: Fetcher, kind: "pages" | "posts", l
       try { url = new URL(String(p?.link ?? "")); } catch { continue; }
       if (url.hostname.replace(/^www\./, "") !== host) continue;
       const title = decodeEntities(String(p?.title?.rendered ?? "")).trim() || null;
-      const html = wpCleanHtml(String(p?.content?.rendered ?? ""));
+      const raw = String(p?.content?.rendered ?? "");
+      const html = wpCleanHtml(raw);
       const text = htmlToText(html).replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
       if (text.length < WP_PAGE_MIN_CHARS) continue;
       let slug = String(p?.slug ?? "");
       try { slug = decodeURIComponent(slug); } catch { /* as is */ }
       let path = url.pathname;
       try { path = decodeURIComponent(path); } catch { /* as is */ }
+      if (wpIsMachinery(`${title ?? ""} ${slug} ${path}`, raw)) continue;
       out.push({ url: url.toString(), title, text, html, rank: wpPolicyRank(`${title ?? ""} ${slug} ${path}`), from: kind === "pages" ? "page" : "post" });
     }
     if (body.length < 100) break;
