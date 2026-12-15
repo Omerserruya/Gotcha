@@ -13,7 +13,7 @@
  */
 import { resolveProductRef } from "../../product-search.service";
 import { readableLinks } from "./links";
-import { copiedExample, examplesFromVoice, voiceWithoutExamples, voiceMedianWords, voiceAddressForm, voiceEmojiShare, ownerAsksEmoji, OWNER_EMOJI_SHARE, withinEmojiShare, voiceGreetingWords, withBusinessGreeting, tooLongForVoice, tooLongLimit, HOW_TO_ASK, howToLimit, VOICE_LENGTH_FLOOR, voiceGreetingShare, opensUnlikeVoice } from "../../historical-intelligence/voice-examples";
+import { copiedExample, examplesFromVoice, voiceWithoutExamples, voiceWithoutLength, voiceAddressForm, voiceEmojiShare, ownerAsksEmoji, OWNER_EMOJI_SHARE, withinEmojiShare, voiceGreetingWords, withBusinessGreeting, voiceGreetingShare, opensUnlikeVoice } from "../../historical-intelligence/voice-examples";
 import { rangeDeniedButKnown, asksForPerson } from "../gates";
 import * as shared from "@chatcenter/shared";
 import { recordUnansweredQuestion, savedHandoverMode, NO_PERSON_LINE, type NoPersonAlert } from "@chatcenter/shared";
@@ -927,20 +927,6 @@ export function encodedLinks(text: string): string {
     try { return encodeURI(d) + tail; } catch { return u; }
   });
 }
-/**
- * The length re-ask with its target (2026-11-28, replay of 0af15c3e: on a ~5-word business the second draft was still
- * "far longer" in 5 turns; "in a few words" gave the model no number). The most words a reply of theirs runs to, and
- * one of their own short replies as the measure of it (for its length, never its words: a copied example is its own
- * re-ask). The reason keeps its start, which the length-only and style-only rules read.
- */
-export function lengthReason(medianWords: number, examples: string[] = [], howTo = false): string {
-  const limit = tooLongLimit(medianWords, VOICE_LENGTH_FLOOR);
-  // A grounded how-to over its own limit: shorter wording, every step kept (the reason keeps its start).
-  if (howTo) return `the reply is far longer than this business writes (its people usually write about ${medianWords} words): keep every step of the answer, in shorter wording, at most ${howToLimit(limit)} words`;
-  const n = (x: string) => x.split(/\s+/).filter(Boolean).length;
-  const sample = examples.map((x) => String(x ?? "").trim()).filter((x) => n(x) >= 2 && n(x) <= limit).sort((a, b) => n(a) - n(b))[0];
-  return `the reply is far longer than this business writes (its people usually write about ${medianWords} words): say the same answer in at most ${limit} words, the way they would${sample ? `; their replies run this long: "${sample.slice(0, 120)}" (its length only, never its words)` : ""}`;
-}
 /** The products a product read returned this turn ({ ok, result: [...] } from list/search/get product tools). */
 export function productsFromRecords(records: Array<{ tool: string; outcome?: string; content?: string }>): ShownProduct[] {
   const out: ShownProduct[] = [];
@@ -1685,12 +1671,14 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const skills = await skillsP;
   const feminine = (ownerAddressForm(ownerRules.rules) ?? styleAddress) === "feminine";
   const prefix = router === "micro"
-    ? buildV3MicroPrefix({ businessName: String((company as any)?.organizationName ?? ""), agentName: String(config.name ?? ""), locale, feminine, banned: MICRO_BANNED, persona: (config as any).persona, voice: voiceForPrompt((company as any)?.observedVoice, feminine ? "feminine" : null) })
+    ? buildV3MicroPrefix({ businessName: String((company as any)?.organizationName ?? ""), agentName: String(config.name ?? ""), locale, feminine, banned: MICRO_BANNED, persona: (config as any).persona, voice: voiceForPrompt(voiceWithoutLength((company as any)?.observedVoice), feminine ? "feminine" : null) })
     : buildV3Prefix({
     customerAddress: (ownerAddressForm(ownerRules.rules) ?? styleAddress) === "feminine" ? "feminine" : null,
     agent: { name: config.name, role: config.role, persona: config.persona, goal: config.goal, successCriteria: config.successCriteria, salesContext: config.salesContext, escalationMessage: config.escalationMessage },
     // The channel shows cards when its product turn can stage them (cards.ts): the model is told so, as v2 tells it.
-    company: company as any, locale, skills: skills as any, channel: String(conversation.channel), cardsChannel: !!(await productTurnP)?.sendShopifyProducts, storePlatform, ownerRules,
+    // No word-count target in v3 (2026-12-15): the voice goes without its length line; the reply rule asks for a
+    // reasonable, to-the-point length instead.
+    company: (company ? { ...(company as any), observedVoice: voiceWithoutLength((company as any).observedVoice) } : company) as any, locale, skills: skills as any, channel: String(conversation.channel), cardsChannel: !!(await productTurnP)?.sendShopifyProducts, storePlatform, ownerRules,
   });
   const surface = await surfaceP;
   // The order's code was checked by the gate (2026-12-14, AMITTA c814e46b): the model's own submit_verification_code
@@ -1885,7 +1873,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const earlierOut = (history as any[]).filter((m) => m.direction === "OUTBOUND").slice(-3).map((m) => String(m.body ?? "")).join("\n");
   if (earlierOut) sources.set("previous_reply", { id: "previous_reply", kind: "knowledge", text: earlierOut });
   // Without the voice's real example replies: an example is style, never a source of a fact (2026-11-24).
-  if (company) sources.set("business", { id: "business", kind: "knowledge", text: JSON.stringify({ ...(company as any), observedVoice: voiceWithoutExamples((company as any).observedVoice) }) });
+  if (company) sources.set("business", { id: "business", kind: "knowledge", text: JSON.stringify({ ...(company as any), observedVoice: voiceWithoutLength(voiceWithoutExamples((company as any).observedVoice)) }) });
   // The business's own rules (2026-11-23, replay 6: the measurement guide's link is in a rule, and the claim failed).
   const rulesText = [renderOwnerRules(ownerRules), config.customInstructions, config.instructions].filter((x) => typeof x === "string" && x.trim()).join("\n");
   if (rulesText) sources.set("business_rules", { id: "business_rules", kind: "knowledge", text: rulesText });
@@ -2143,7 +2131,6 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const firstReply = !(history as any[]).some((m) => m.direction === "OUTBOUND");
     const styleOf = (text: string) => styleReasons(text, { locale, incoming, firstReply, addressForm: feminine ? "feminine" : null, smallTalk: router === "micro" });
     const voiceExamples = examplesFromVoice((company as any)?.observedVoice);
-    const voiceMedian = voiceMedianWords((company as any)?.observedVoice);
     const greetShare = voiceGreetingShare((company as any)?.observedVoice);
     // What the knowledge gave this turn (the prefetched sources), for "no exact range" against a stated one.
     const knowledgeText = () => [...sources.values()].filter((x: any) => x.kind === "knowledge").map((x: any) => String(x.text ?? "")).join("\n");
@@ -2171,13 +2158,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       const st = [...styleOf(o.reply), ...asksCollectedAgain(o.reply, (state.facts ?? {}) as any)];
       // A real example reply is the business's style, never this customer's answer (voice-examples.ts, 2026-11-24).
       const copied = copiedExample(o.reply, voiceExamples);
-      // Far longer than the business's people write, with nothing she asked for in it (Alea proof, 2026-11-24).
-      // A how-to answered from the knowledge, its claims all holding (2026-12-09, prod Teva): its steps stay.
-      const groundedHowTo = HOW_TO_ASK.test(String(incoming ?? "")) && claims.some((c: any) => sources.get(String(c?.sourceId ?? ""))?.kind === "knowledge") && !(r.failed as any[]).some((f) => f?.claim);
-      if (!o.handoff && tooLongForVoice(o.reply, voiceMedian, { candidateCount: (o as any).card ? 1 : 0, incoming, floor: VOICE_LENGTH_FLOOR, listAsk: !!shelf?.text, groundedHowTo })) {
-        st.push(lengthReason(Number(voiceMedian), voiceExamples, groundedHowTo));
-        (trace as any).tooLong ??= { fired: true, firstWords: o.reply.split(/\s+/).filter(Boolean).length };
-      }
+      // No length re-ask (2026-12-15, Support's all-tenant audit: "far longer than this business writes" fired on about half
+      // the turns of Teva, Alea, NE'A and Amazonas and gave telegraphic replies). The prompt asks for a reasonable length.
       // A choice with nothing to choose from ("איזו אפשרות מתאימה לך?" after "אין דגם בדיוק 40×40", replay of c458051e
       // with Smoovee's owner rule): name the closest options from the context, or ask what she needs.
       // A search, a check or a reply promised for later (2026-11-25, replay: "היי! אחפש משטח במידה הזו."): there is no
