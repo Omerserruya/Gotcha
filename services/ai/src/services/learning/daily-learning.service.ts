@@ -58,7 +58,7 @@ import { learnAnswer, GapAnswerError } from "../knowledge-gap-answer.service";
 import { findExistingKnowledge } from "../historical-intelligence/candidate-index";
 import { closeQuestionsAnsweredBy, reopenQuestionsOf } from "./close-unanswered";
 import { deleteByDocumentId } from "../qdrant.service";
-import { maskPersonal } from "../reply-engine/v3/engine";
+import { maskPhones } from "../reply-engine/v3/engine";
 import { setLearningRunner, type LearningRunArgs, type LearningOutcome } from "./learning-port";
 
 // ─── Limits ─────────────────────────────────────────────────
@@ -200,12 +200,32 @@ export const ruleHash = (text: string) => createHash("sha256").update(normaliseT
 
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 
-/** Phones and names through the reply engine's masker, emails here. */
+const esc = (w: string) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** Words a name follows when someone is addressed ("Thanks Dana", "היי דנה"). */
+const ADDRESS_BEFORE = "(?:hi|hey|hello|dear|thanks|thank you|bye|היי|הי|שלום|אהלן|תודה|ביי|יקר|יקרה)";
+
+/**
+ * Phones, emails and the customer's name masked in what is stored.
+ *
+ * The full name is masked wherever it stands. One part of it only where it is used as a name: at the start, or after
+ * a greeting or a thanks (2026-12-15, Support: a customer whose chat name was an
+ * ordinary word turned "ללא גלוטן" into "ללא the customer" in a learned answer). An item is general by design, so a
+ * part standing mid-sentence is the business's word, not the customer's name.
+ */
 export function maskStored(t: string, names: Array<string | null | undefined> = []): string {
-  const cleanNames = names.map((n) => String(n ?? "").trim()).filter((n) => n.length >= 2);
-  // A full name and each of its parts ("Dana Levi", "Dana", "Levi").
-  const all = [...new Set(cleanNames.flatMap((n) => [n, ...n.split(/\s+/).filter((p) => p.length >= 2)]))].sort((a, b) => b.length - a.length);
-  return maskPersonal(String(t ?? ""), all).replace(EMAIL_RE, "[email]");
+  let out = maskPhones(String(t ?? "").replace(EMAIL_RE, "[email]"));
+  const cleanNames = [...new Set(names.map((n) => String(n ?? "").trim().replace(/\s+/g, " ")).filter((n) => n.length >= 2))];
+  for (const full of cleanNames.sort((a, b) => b.length - a.length)) {
+    if (full.includes(" ")) out = out.replace(new RegExp(`(?<![\\p{L}])${esc(full)}(?![\\p{L}])`, "gu"), "the customer");
+  }
+  const parts = [...new Set(cleanNames.flatMap((n) => n.split(" ")).filter((p) => p.length >= 2))].sort((a, b) => b.length - a.length);
+  for (const p of parts) {
+    const w = esc(p);
+    out = out
+      .replace(new RegExp(`^(\\s*)${w}(?![\\p{L}])`, "gu"), "$1the customer")
+      .replace(new RegExp(`(?<![\\p{L}])(${ADDRESS_BEFORE}[\\s,]+)${w}(?![\\p{L}])`, "giu"), "$1the customer");
+  }
+  return out;
 }
 
 const PRICE_RE = /[₪$€£]|\b\d+(?:[.,]\d+)?\s*(?:nis|ils|usd|eur|shekels?|dollars?)\b|ש["״']?ח|שקל|מחיר|\bprices?\b|\bpriced\b|\bcosts?\b/i;
@@ -213,7 +233,14 @@ const STOCK_RE = /\bstock\b|\binventory\b|\bsold out\b|מלאי|אזל/i;
 const ORDER_RE = /\border\s*(?:#|no\.?|number)|\btracking\b|#\s*\d{3,}|\b\d{5,}\b|הזמנה\s*(?:מס|#)|מספר\s*(?:ה)?הזמנה|מספר\s*מעקב/i;
 
 /** Why an item may not be learnt, or null. */
-export function refusalOf(text: string): "price" | "stock" | "order" | null {
+/**
+ * A one-day answer (2026-12-15, Support: "היום עד 19:00", "שולח היום" were stored as standing facts): about today,
+ * tomorrow, tonight or right now, it is true once and wrong every other day.
+ */
+const ONE_DAY_RE = /(?<![\p{L}])(?:היום|מחר|הערב|הלילה|עכשיו|כרגע|השבוע|בעוד\s+(?:שעה|כמה\s+דקות))(?![\p{L}])|\b(?:today|tomorrow|tonight|right now|this (?:morning|afternoon|evening|week))\b/iu;
+
+export function refusalOf(text: string): "price" | "stock" | "order" | "one_day" | null {
+  if (ONE_DAY_RE.test(text)) return "one_day";
   if (PRICE_RE.test(text)) return "price";
   if (STOCK_RE.test(text)) return "stock";
   if (ORDER_RE.test(text)) return "order";
@@ -228,6 +255,7 @@ const SYSTEM = [
   'Return JSON only: {"items": [{"question": the general customer question it answers, "answer": the answer, "evidenceMessageIds": the numbers of the Team lines it comes from}]}.',
   "Use ONLY Team lines. Never learn from AI lines or from what the customer said.",
   "Never include a price or an amount of money, stock or availability, a fact about one order (its status, a delivery date, a tracking number), or anyone's personal data (a name, a phone, an email, an address).",
+  "Never include a one-day answer: what is true today, tomorrow, tonight or right now (\"open today until 19:00\", \"I'm sending it today\"). Only what is true on any day.",
   "Write each item general and reusable, in the conversation's language. Return {\"items\": []} when nothing qualifies, and at most 3 items.",
 ].join("\n");
 

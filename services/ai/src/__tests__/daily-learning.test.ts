@@ -247,6 +247,19 @@ describe("extraction: the model's output to items", () => {
     ]);
   });
 
+  it("★ Support 2026-12-15: a name part that is an ordinary word stays where it is not used as a name", () => {
+    expect(svc.maskStored("כל הקמחים שלנו ללא גלוטן ומגיעים באריזה סגורה", ["גלוטן"])).toBe("כל הקמחים שלנו ללא גלוטן ומגיעים באריזה סגורה");
+    expect(svc.maskStored("We have a gluten free range", ["Free Spirit"])).toBe("We have a gluten free range");
+    expect(svc.maskStored("היי דנה, אנחנו שולחים לכל הארץ", ["דנה כהן"])).toBe("היי the customer, אנחנו שולחים לכל הארץ");
+    expect(svc.maskStored("דנה, אנחנו שולחים לכל הארץ", ["דנה"])).toBe("the customer, אנחנו שולחים לכל הארץ");
+    expect(svc.maskStored("Shipping is free, Dana Levi", ["Dana Levi"])).toBe("Shipping is free, the customer");
+  });
+
+  it("★ Support 2026-12-15: a one-day answer is never a standing fact", () => {
+    for (const t of ["אנחנו פתוחים היום עד 19:00", "שולח היום", "מחר אין משלוחים", "כרגע אין שליחויות לאילת", "We are open today until 7pm", "It ships tomorrow"]) expect([t, svc.refusalOf(t)]).toEqual([t, "one_day"]);
+    for (const t of ["אנחנו פתוחים א-ה עד 19:00", "משלוח לכל הארץ תוך 3 ימי עסקים", "We ship every weekday"]) expect([t, svc.refusalOf(t)]).toEqual([t, null]);
+  });
+
   it("masks phones, emails and the customer's name in what is stored", () => {
     const out = svc.maskStored("Dana Levi, call 052-1234567 or mail dana@x.com. Thanks Dana", ["Dana Levi"]);
     expect(out).not.toMatch(/Dana|Levi|1234567|dana@x\.com/);
