@@ -659,7 +659,7 @@ async function runCommentFlow(args: WalkArgs): Promise<void> {
               if (body) output.usedFallback = true;
             }
           } else {
-            body = interpolate(String((target === "dm" ? node.data?.dmText : node.data?.text) || ""), vars).trim();
+            body = interpolate(target === "dm" ? String(node.data?.dmText || "") : pickPublicText(node.data), vars).trim();
           }
           if (!body) { console.warn(`[comment-trigger] send_comment_reply ${node.id}: nothing to send (${target}); skipping it`); continue; }
           const ok = target === "dm" ? await sendOutbound(args.send, body) : await sendCommentReplyOutbound(args.send, body);
@@ -1058,6 +1058,17 @@ export function templateShapes(body: string): Array<{ kind: "generic" | "button"
   return out;
 }
 
+/**
+ * The public reply's wording (2026-12-15, Omer): one of data.text and data.textVariants, picked uniformly at random
+ * among the non-empty ones, so a post's replies do not all read the same. No variants: data.text, as before.
+ */
+export function pickPublicText(data: any, random: () => number = Math.random): string {
+  const all = [data?.text, ...(Array.isArray(data?.textVariants) ? data.textVariants : [])]
+    .filter((t: unknown): t is string => typeof t === "string" && t.trim().length > 0);
+  if (!all.length) return "";
+  return all[Math.min(all.length - 1, Math.floor(random() * all.length))];
+}
+
 /** Instagram's text-only private reply: the message, then each reply button's title on its own line. */
 export function privateReplyText(body: string, buttons: Array<{ title: string }>): string {
   const titles = buttons.map((b) => String(b.title ?? "").trim()).filter(Boolean);
@@ -1099,6 +1110,27 @@ async function sendOutboundWithButtons(
     }
     const withLinksText = links.length ? `${bodyText}\n\n${links.map((l) => `${l.title} ${l.url}`).join("\n")}` : bodyText;
     return sendOutbound(send, privateReplyText(withLinksText, buttons));
+  }
+  // A later DM with links (2026-12-15): the channel's button template, as a flow's DM sends it (answer buttons as
+  // postbacks, three at most). Refused or not there: the links go in the text below.
+  if (send.recipientPsid && links.length) {
+    const adapter = getOutboundAdapter(send.channel);
+    if (adapter?.sendButtonsWithLinks) {
+      const mixed = [
+        ...buttons.map((b) => ({ id: b.id, title: b.title, type: "reply" as const })),
+        ...links.map((l, i) => ({ id: `link_${i}`, title: l.title, type: "url" as const, url: l.url })),
+      ].slice(0, 3);
+      try {
+        const extId = await adapter.sendButtonsWithLinks(send.credentials, send.channelAccountExternalId, send.recipientPsid, bodyText, mixed);
+        if (extId) {
+          (send.sent ??= []).push(privateReplyText(bodyText, mixed));
+          console.log(`[comment-trigger] Follow-up with link buttons sent (${send.channel}, message=${extId})`);
+          return true;
+        }
+      } catch (err: any) {
+        console.warn(`[comment-trigger] Follow-up link buttons refused (${send.channel}): ${String(err?.message ?? err).slice(0, 160)}; sending the links as text`);
+      }
+    }
   }
   // Links go in the text: a quick reply cannot open a page.
   const withLinks = links.length ? `${bodyText}\n\n${links.map((l) => `${l.title} ${l.url}`).join("\n")}` : bodyText;

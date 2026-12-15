@@ -545,6 +545,8 @@ const empty = (v: unknown) => v == null || (typeof v === "string" && !v.trim());
 export const HANDOVER_TEXT_MAX = 1000;
 /** The most a comment reply step's instructions to the AI employee may be (the ai service caps it the same). */
 export const COMMENT_INSTRUCTIONS_MAX = 1000;
+/** Other wordings of a comment's public reply (2026-12-15, Omer): one of text and these is picked at random. */
+export const COMMENT_TEXT_VARIANTS_MAX = 10;
 /** The step's own hand-over line (2026-11-29, Omer): the shared lib's HANDOVER_MESSAGE_MAX. */
 export const HANDOVER_MESSAGE_MAX = 500;
 export function handoverIssues(h: unknown): Array<{ code: string; message: string; reason?: string }> {
@@ -601,8 +603,12 @@ function buttonTypeIssues(n: ANode, b: any[], trigger: { type: string; config?: 
     if (links.length < b.length) out.push(issue("mixed_button_types", "On WhatsApp a link button goes alone, without answer buttons."));
   }
   if (channel && !["WHATSAPP", "INSTAGRAM", "MESSENGER"].includes(channel)) out.push(issue("url_buttons_not_supported", `Link buttons do not work on ${channel}.`));
-  // A reply to a comment sends its buttons as a private reply, which has answer buttons only.
-  else if (trigger?.type === "comment_received") out.push(issue("url_buttons_not_supported", "Link buttons do not work in a private reply to a comment."));
+  // A reply to a comment: on Instagram the private reply is a generic template with web_url buttons (proven on prod,
+  // 2026-12-01) and later DMs a button template, so link buttons go (2026-12-15, Omer). Messenger's private reply has
+  // answer buttons only: refused wherever the trigger may run on Messenger.
+  else if (trigger?.type === "comment_received" && !(channel ? channel === "INSTAGRAM" : chs.length > 0 && chs.every((c) => c === "INSTAGRAM"))) {
+    out.push(issue("url_buttons_not_supported", "Link buttons in a comment automation work on Instagram only."));
+  }
   return out;
 }
 
@@ -713,6 +719,10 @@ function nodeIssues(n: ANode, trigger: { type: string; config?: any } | null, ch
         }
       } else {
         if (replyIn !== "dm" && empty(d.text)) out.push(err("text_required", "Write the public reply."));
+        if (d.textVariants != null) {
+          if (!Array.isArray(d.textVariants) || d.textVariants.some((v: unknown) => typeof v !== "string")) out.push(err("invalid_text_variants", "The other wordings are a list of texts."));
+          else if (d.textVariants.length > COMMENT_TEXT_VARIANTS_MAX) out.push(err("too_many_text_variants", `At most ${COMMENT_TEXT_VARIANTS_MAX} other wordings.`));
+        }
         if (replyIn !== "public" && empty(d.dmText)) out.push(err("dm_text_required", "Write the private message."));
       }
       break;

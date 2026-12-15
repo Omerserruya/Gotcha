@@ -1036,6 +1036,22 @@ describe("★ buttons: a branch per button and URL buttons (Omer A5, A7, 2026-12
     expect(codes(ig, graph([{ id: "u", type: "url", title: "Site", url: "https://a.co" }, { id: "v", type: "url", title: "Two", url: "https://b.co" }, { id: "a", title: "A" }]))).toEqual([]);
     expect(codes({ type: "message_received", config: { channels: ["WEBCHAT"] } }, graph([{ id: "u", type: "url", title: "Site", url: "https://a.co" }])).map((c) => c[0])).toContain("url_buttons_not_supported");
   });
+  it("a comment automation (2026-12-15): link buttons on Instagram only; Messenger, or both channels, refused", () => {
+    const link = graph([{ id: "u", type: "url", title: "Site", url: "https://a.co" }, { id: "a", title: "A" }]);
+    expect(codes({ type: "comment_received", config: { channels: ["INSTAGRAM"] } }, link)).toEqual([]);
+    expect(codes({ type: "comment_received", config: { channels: ["MESSENGER"] } }, link).map((c) => c[0])).toContain("url_buttons_not_supported");
+    expect(codes({ type: "comment_received", config: {} }, link).map((c) => c[0])).toContain("url_buttons_not_supported");
+    expect(codes({ type: "comment_received", config: { channels: ["INSTAGRAM", "MESSENGER"] } }, link).map((c) => c[0])).toContain("url_buttons_not_supported");
+  });
+  it("a comment reply's other wordings: a list of texts, at most 10; absent is fine", () => {
+    const t = { type: "comment_received", config: { channels: ["INSTAGRAM"] } };
+    const reply = (data: any) => ({ nodes: [{ id: "t", type: "automation_trigger", data: {} }, { id: "r", type: "send_comment_reply", data: { mode: "text", text: "Hi", ...data } }], edges: [{ id: "e0", source: "t", target: "r" }] });
+    expect(codes(t, reply({}))).toEqual([]);
+    expect(codes(t, reply({ textVariants: ["Hey", "Hello"] }))).toEqual([]);
+    expect(codes(t, reply({ textVariants: Array(11).fill("x") })).map((c) => c[0])).toEqual(["too_many_text_variants"]);
+    expect(codes(t, reply({ textVariants: ["ok", 3] })).map((c) => c[0])).toEqual(["invalid_text_variants"]);
+    expect(codes(t, reply({ textVariants: "Hey" })).map((c) => c[0])).toEqual(["invalid_text_variants"]);
+  });
 });
 
 
