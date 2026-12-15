@@ -1915,6 +1915,35 @@ router.post("/discover/job", requireRole("ADMIN"), validate(discoverSchema), asy
   }
 });
 
+/**
+ * POST /discover/rescan - read an existing workspace's site again through the same pipeline (2026-12-15). Body:
+ * { dryRun?: boolean, domain?: string } (the domain defaults to the one last scanned). A rescan never creates a
+ * channel, never writes over a document a person edited, never touches a document a person wrote, and retires
+ * (soft, restorable) only an older scan's page documents the new ones hold. A dry run writes nothing: the job's
+ * `plan` (GET /discover/job) lists what it would write and retire.
+ */
+router.post("/discover/rescan", requireRole("ADMIN"), async (req: Request, res: Response): Promise<void> => {
+  try {
+    const b = (req.body ?? {}) as { dryRun?: unknown; domain?: unknown };
+    const current = await readJob(req.tenantId!);
+    if (current && isLive(current)) {
+      res.status(409).json({ error: "A scan is already running", code: "SCAN_RUNNING", jobId: current.jobId });
+      return;
+    }
+    const row = await prisma.businessDiscovery.findUnique({ where: { tenantId: req.tenantId! }, select: { websiteDomain: true } });
+    const origin = normalizeDomain(typeof b.domain === "string" && b.domain.trim() ? b.domain : String(row?.websiteDomain ?? current?.domain ?? ""));
+    if (!origin) {
+      res.status(400).json({ error: "No website to read again", code: "NO_DOMAIN" });
+      return;
+    }
+    const job = await startJob(req.tenantId!, origin, await systemLanguage(req.tenantId!), new Date(), { mode: "rescan", dryRun: b.dryRun === true });
+    await enqueueDiscover(req.tenantId!, job.jobId);
+    res.status(202).json({ data: { jobId: job.jobId, status: job.status, mode: "rescan", dryRun: job.dryRun === true } });
+  } catch (err: any) {
+    console.error("[onboarding] rescan start failed:", err?.message ?? err);
+    res.status(500).json({ error: "Could not start reading the site again", code: "RESCAN_START_FAILED" });
+  }
+});
 router.get("/discover/job", requireRole("ADMIN"), async (req: Request, res: Response): Promise<void> => {
   try {
     const since = Math.max(0, Number.parseInt(String(req.query.since ?? "0"), 10) || 0);

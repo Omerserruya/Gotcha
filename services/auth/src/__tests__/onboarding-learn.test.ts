@@ -19,7 +19,14 @@ const H = vi.hoisted(() => ({
   tenants: [] as Array<{ id: string; status: string; defaultLocale: string }>,
   agents: [] as Array<{ id: string; tenantId: string; status: string }>,
   links: [] as Array<{ aiAgentId: string; knowledgeBaseId: string }>,
+  store: null as any,
+  jobPlan: undefined as any,
 }));
+
+vi.mock("../services/onboarding-discover/job-store", async (importOriginal) => {
+  const actual: any = await importOriginal();
+  return { ...actual, mutateJob: async (_t: string, _j: string, change: (job: any) => void) => { const job: any = {}; change(job); H.jobPlan = job.plan; return job; } };
+});
 
 vi.mock("@chatcenter/shared", async (importOriginal) => {
   const actual: any = await importOriginal();
@@ -37,7 +44,8 @@ vi.mock("@chatcenter/shared", async (importOriginal) => {
         create: async ({ data }: any) => { const kb = { id: `kb${H.kbs.length + 1}`, ...data }; H.kbs.push(kb); return kb; },
       },
       knowledgeDocument: {
-        findFirst: async ({ where }: any) => H.docs.find((d) => d.tenantId === where.tenantId && d.knowledgeBaseId === where.knowledgeBaseId && jsonPath(d, where)) ?? null,
+        findFirst: async ({ where }: any) => H.docs.find((d) => d.tenantId === where.tenantId && (where.id ? d.id === where.id : d.knowledgeBaseId === where.knowledgeBaseId && jsonPath(d, where))) ?? null,
+        findMany: async ({ where }: any) => H.docs.filter((d) => d.tenantId === where.tenantId && d.status !== where.status?.not && (!where.knowledgeBaseId || d.knowledgeBaseId !== where.knowledgeBaseId.not) && jsonPath(d, where)),
       },
       integrationCatalog: { findMany: async ({ where }: any) => H.catalog.filter((c) => where.slug.in.includes(c.slug)) },
       tenantIntegration: { findMany: async () => H.connected },
@@ -82,6 +90,13 @@ const ai: AiCall = async (tenantId, method, path, body: any) => {
     return { ok: true, status: 200, body: { data: r ? { ok: true, result: r } : { ok: false } } };
   }
   if (path === "/api/ai-assist/onboarding-employee-policies") return { ok: true, status: 200, body: { data: { sync: H.sync } } };
+  if (path === "/api/ai-assist/store-details") return { ok: true, status: 200, body: { data: H.store } };
+  const retire = /^\/api\/knowledge-bases\/([^/]+)\/documents\/([^/]+)\/retire$/.exec(path);
+  if (retire && method === "POST") {
+    const d = H.docs.find((x) => x.id === retire[2]);
+    d.status = "archived"; d.metadata = { ...d.metadata, retired: { reason: body.reason, supersededBy: body.supersededBy } };
+    return { ok: true, status: 200, body: { data: { retired: true } } };
+  }
   const m = /^\/api\/knowledge-bases\/([^/]+)\/documents(?:\/([^/]+))?$/.exec(path);
   if (m && method === "POST") {
     const doc = { id: `d${H.docs.length + 1}`, tenantId, knowledgeBaseId: m[1], ...body };
@@ -136,6 +151,7 @@ beforeEach(() => {
   ];
   H.connected = [];
   H.agents = []; H.links = [];
+  H.store = null; H.jobPlan = undefined;
 });
 
 describe("the learn stages", () => {
@@ -617,5 +633,62 @@ describe("2026-12-15: every relevant page, on the scan's tier", () => {
     const { ctx: c } = ctx();
     await learnStages({ ai })(c as any);
     expect(H.aiCalls.some((x) => x.body?.kind === "guides")).toBe(false);
+  });
+});
+
+describe("★ 2026-12-15: a person's edit, the store's details, and the rescan", () => {
+  it("a document a person edited is never written over, on any run", async () => {
+    H.kbs = [{ id: "kbw", tenantId: "T", name: "Website knowledge", description: (await import("../services/onboarding-discover/learn")).WEBSITE_KB_MARKER }];
+    H.docs = [{ id: "dfaq", tenantId: "T", knowledgeBaseId: "kbw", content: "my own answer", metadata: { dedupeKey: "faq", manualEdit: true } }];
+    const { ctx: c, events } = ctx();
+    await learnStages({ ai })(c as any);
+    expect(H.docs.find((d) => d.id === "dfaq").content).toBe("my own answer");
+    expect(H.aiCalls.some((x) => x.method === "PUT" && x.path.endsWith("/dfaq"))).toBe(false);
+    expect(events.find((e) => e.key === "knowledge.kept_edited")?.params).toEqual({ key: "faq" });
+  });
+
+  it("a connected Woo store's address and currency become one document; no store, none", async () => {
+    H.store = { platform: "woocommerce", address: "הרצל 1", address2: null, city: "תל אביב", postcode: "6100000", country: "IL", currency: "ILS" };
+    await learnStages({ ai })(ctx({ harvest: { ...FEED, platform: "woocommerce" } }).ctx as any);
+    expect(H.docs.find((d) => d.metadata.dedupeKey === "store:details")).toMatchObject({ title: "פרטי החנות", content: "כתובת החנות: הרצל 1, 6100000 תל אביב, IL\nמטבע: ILS" });
+    H.docs = []; H.store = null;
+    await learnStages({ ai })(ctx({ harvest: { ...FEED, platform: "woocommerce" } }).ctx as any);
+    expect(H.docs.some((d) => d.metadata.dedupeKey === "store:details")).toBe(false);
+  });
+
+  const older = () => [
+    // An older scan's page document at the same address (slash and case differ): retired.
+    { id: "old1", tenantId: "T", knowledgeBaseId: "kb-old", title: "Refunds (old)", status: "ready", metadata: { origin: "onboarding", sourceType: "url", sourceUrl: "https://SHOP.example/policies/refund-policy/" } },
+    // The same, but a person corrected it: kept.
+    { id: "old2", tenantId: "T", knowledgeBaseId: "kb-old", title: "Refunds (edited)", status: "ready", metadata: { origin: "onboarding", sourceType: "url", sourceUrl: `${O}/policies/refund-policy`, manualEdit: true } },
+    // A topic summary, not a page: kept.
+    { id: "old3", tenantId: "T", knowledgeBaseId: "kb-old", title: "Policies", status: "ready", metadata: { origin: "onboarding", sourceType: "onboarding_scan", sourceUrl: `${O}/policies/refund-policy` } },
+    // A page the new run did not write: kept.
+    { id: "old4", tenantId: "T", knowledgeBaseId: "kb-old", title: "Blog", status: "ready", metadata: { origin: "onboarding", sourceType: "url", sourceUrl: `${O}/blog` } },
+    // A person's own document: kept.
+    { id: "mine", tenantId: "T", knowledgeBaseId: "kb-old", title: "Mine", status: "ready", metadata: null, sourceUrl: `${O}/policies/refund-policy` },
+  ];
+
+  it("a rescan retires (soft) only the older scan's page document the new one holds, and never creates a channel", async () => {
+    H.docs = older();
+    await learnStages({ ai })(ctx({ mode: "rescan" }).ctx as any);
+    expect(H.docs.filter((d) => d.status === "archived").map((d) => d.id)).toEqual(["old1"]);
+    expect(H.docs.find((d) => d.id === "old1").metadata.retired).toEqual({ reason: "superseded_by_website_scan", supersededBy: "policy:returns" });
+    expect(H.docs.some((d) => d.id === "old1")).toBe(true); // never deleted
+    expect(H.aiCalls.some((x) => x.path === "/api/ai-assist/widget-prefill")).toBe(false);
+    expect(H.jobPlan.retire).toEqual([expect.objectContaining({ id: "old1", supersededBy: "policy:returns" })]);
+  });
+
+  it("a dry run writes nothing and lists what it would write and retire", async () => {
+    H.docs = older();
+    const disc = JSON.stringify(H.disc);
+    await learnStages({ ai })(ctx({ mode: "rescan", dryRun: true }).ctx as any);
+    expect(H.aiCalls.filter((x) => x.method !== "GET" && x.path !== "/api/ai-assist/onboarding-extract")).toEqual([]);
+    expect(H.kbs).toEqual([]);
+    expect(H.docs.every((d) => d.status === "ready")).toBe(true);
+    expect(JSON.stringify(H.disc)).toBe(disc);
+    expect(H.jobPlan.write.map((w: any) => [w.key, w.action])).toEqual(expect.arrayContaining([["policy:returns", "create"], ["faq", "create"]]));
+    expect(H.jobPlan.write.every((w: any) => w.chars > 0)).toBe(true);
+    expect(H.jobPlan.retire.map((r: any) => r.id)).toEqual(["old1"]);
   });
 });

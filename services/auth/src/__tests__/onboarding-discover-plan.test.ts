@@ -4,7 +4,7 @@
  */
 import { describe, it, expect } from "vitest";
 import { parseRobots, allowedByRobots, locsOf, kindOf, planPages, discoverSitemapUrls } from "../services/onboarding-discover/sitemap";
-import { harvestShopify, harvestWoo, detectPlatform, type Fetcher } from "../services/onboarding-discover/harvest";
+import { harvestShopify, harvestWoo, wooPolicyPages, detectPlatform, type Fetcher } from "../services/onboarding-discover/harvest";
 
 const O = "https://shop.example";
 
@@ -182,6 +182,35 @@ describe("WooCommerce Store API", () => {
     const h = await harvestWoo(O, f);
     expect(h.products!.categories).toEqual(["Hoodies & Sweatshirts", "Jackets & Coats"]);
     expect(h.products!.highlights.map((x) => x.title)).toEqual(["Tom & Jerry Hoodie", "Rain Coat - Long"]);
+  });
+});
+
+describe("★ WooCommerce policy pages from the WordPress pages list (2026-12-15)", () => {
+  const PAGES = `${O}/wp-json/wp/v2/pages?per_page=100&page=1&_fields=title,link,slug`;
+  const pages = [
+    { title: { rendered: "אודות" }, link: `${O}/about/`, slug: "about" },
+    { title: { rendered: "מדיניות החזרות והחלפות" }, link: `${O}/%d7%94%d7%97%d7%96%d7%a8%d7%95%d7%aa/`, slug: "%d7%94%d7%97%d7%96%d7%a8%d7%95%d7%aa" },
+    { title: { rendered: "Shipping &amp; delivery" }, link: `${O}/shipping/`, slug: "shipping" },
+    { title: { rendered: "תקנון האתר" }, link: `${O}/takanon/`, slug: "takanon" },
+    { title: { rendered: "מדיניות פרטיות" }, link: `${O}/privacy-policy/`, slug: "privacy-policy" },
+    { title: { rendered: "עגלת קניות" }, link: `${O}/cart/`, slug: "cart" },
+    { title: { rendered: "Our story blog" }, link: `${O}/blog/`, slug: "blog" },
+    { title: { rendered: "צור קשר" }, link: `${O}/contact/`, slug: "contact" },
+    { title: { rendered: "Returns elsewhere" }, link: "https://other.example/returns/", slug: "returns" },
+  ];
+  it("keeps the policy-like pages, most asked first, and never privacy, cart, other hosts or plain pages", async () => {
+    const urls = await wooPolicyPages(O, site({ [PAGES]: JSON.stringify(pages) }));
+    expect(urls).toEqual([`${O}/%d7%94%d7%97%d7%96%d7%a8%d7%95%d7%aa/`, `${O}/shipping/`, `${O}/takanon/`, `${O}/contact/`, `${O}/about/`]);
+  });
+  it("feeds harvestWoo's policyUrls, in the site's language on a WPML store", async () => {
+    const f = site({ [`${PAGES}&lang=he`]: JSON.stringify(pages.slice(0, 2)) });
+    const h = await harvestWoo(O, f, "he");
+    expect(h.policyUrls).toEqual([`${O}/%d7%94%d7%97%d7%96%d7%a8%d7%95%d7%aa/`, `${O}/about/`]);
+  });
+  it("a closed or unreadable list gives none, and the scan goes on", async () => {
+    expect(await wooPolicyPages(O, site({ [PAGES]: { status: 401 } }))).toEqual([]);
+    expect(await wooPolicyPages(O, site({ [PAGES]: "<html>" }))).toEqual([]);
+    expect((await harvestWoo(O, site({}))).policyUrls).toEqual([]);
   });
 });
 

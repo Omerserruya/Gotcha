@@ -55,6 +55,10 @@ export interface LearnContext {
   emit: Emitter;
   /** Stages whose durable output already exists from an earlier attempt. */
   doneStages: Stage[];
+  /** "rescan" on an existing workspace (no widget prefill; superseded older page documents retired). */
+  mode?: "scan" | "rescan";
+  /** Write nothing; record the plan on the job instead. */
+  dryRun?: boolean;
 }
 /** The stages after reading (extraction, knowledge, suggestions), supplied by the caller. */
 export type LearnStages = (ctx: LearnContext) => Promise<void>;
@@ -272,7 +276,7 @@ export async function runDiscoverJob(tenantId: string, jobId: string, deps: Pipe
 
     // ── extract → write_knowledge → suggest_integrations ──
     if (deps.learn) {
-      await deps.learn({ tenantId, jobId, origin, locale: start.locale, pages, harvest, signals, tools, toolsSeen, emit, doneStages });
+      await deps.learn({ tenantId, jobId, origin, locale: start.locale, pages, harvest, signals, tools, toolsSeen, emit, doneStages, mode: start.mode ?? "scan", dryRun: start.dryRun === true });
     }
 
     stage = "done";

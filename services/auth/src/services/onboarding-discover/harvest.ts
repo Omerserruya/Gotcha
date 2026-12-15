@@ -179,6 +179,61 @@ const WOO_PAGE_SIZE = 100;
 const WOO_MAX_PAGES = 5;
 
 /**
+ * The WordPress pages a customer asks about, by title or address, most asked first (2026-12-15: a Woo store's
+ * returns, shipping and terms pages were found only when the sitemap's own words hit them; one store got a single
+ * 663-char document). Generic words in Hebrew and English, never a store's own.
+ */
+const WP_POLICY_RULES: Array<[number, RegExp]> = [
+  [0, /return|refund|exchange|cancel|החזר|החלפ|ביטול|זיכוי/i],
+  [1, /shipping|delivery|משלוח|משלוחים|הספק|אספק|איסוף/i],
+  [2, /terms|conditions|תקנון|תנאי/i],
+  [3, /faq|questions|שאלות/i],
+  [4, /contact|צור[\s-]*קשר|יצירת[\s-]*קשר|צרו[\s-]*קשר/i],
+  [5, /about|אודות|עלינו|מי[\s-]*אנחנו/i],
+  [6, /polic|מדיניות/i],
+];
+/** Pages no customer question is answered from, even when a word above matches ("privacy policy", "my account"). */
+const WP_NOT_POLICY = /privacy|cookie|accessib|gdpr|cart|checkout|my[-\s]?account|wishlist|login|פרטיות|עוגיות|נגישות|עגלה|קופה|תשלום|החשבון[\s-]*שלי|התחברות/i;
+const WP_POLICY_MAX = 12;
+const WP_PAGES_MAX_PAGES = 3;
+
+/**
+ * The store's policy-like pages from the public WordPress pages list (/wp-json/wp/v2/pages: title and link, no
+ * keys), most asked first. Empty when the list is closed or unreadable; the sitemap then finds what it can.
+ */
+export async function wooPolicyPages(origin: string, fetch: Fetcher = defaultFetcher, lang?: string): Promise<string[]> {
+  const langParam = lang && /^[a-z]{2}$/.test(lang) ? `&lang=${lang}` : "";
+  const host = new URL(origin).hostname.replace(/^www\./, "");
+  const found: Array<{ url: string; rank: number }> = [];
+  const seen = new Set<string>();
+  for (let page = 1; page <= WP_PAGES_MAX_PAGES; page++) {
+    const r = await fetch(new URL(`/wp-json/wp/v2/pages?per_page=100&page=${page}&_fields=title,link,slug${langParam}`, origin).toString());
+    const body = json(r);
+    if (!Array.isArray(body)) break;
+    for (const p of body) {
+      const link = typeof p?.link === "string" ? p.link : "";
+      let url: URL;
+      try { url = new URL(link); } catch { continue; }
+      if (url.hostname.replace(/^www\./, "") !== host) continue;
+      let slug = String(p?.slug ?? "");
+      try { slug = decodeURIComponent(slug); } catch { /* as is */ }
+      let path = url.pathname;
+      try { path = decodeURIComponent(path); } catch { /* as is */ }
+      const words = `${decodeEntities(String(p?.title?.rendered ?? p?.title ?? ""))} ${slug} ${path}`;
+      if (WP_NOT_POLICY.test(words)) continue;
+      const rule = WP_POLICY_RULES.find(([, re]) => re.test(words));
+      if (!rule) continue;
+      const key = url.toString().replace(/\/$/, "");
+      if (seen.has(key)) continue;
+      seen.add(key);
+      found.push({ url: url.toString(), rank: rule[0] });
+    }
+    if (body.length < 100) break;
+  }
+  return found.sort((a, b) => a.rank - b.rank).slice(0, WP_POLICY_MAX).map((f) => f.url);
+}
+
+/**
  * `lang` is the site's own language (its home page's <html lang>). On a WPML
  * or Polylang store the Store API answers its default language unless asked
  * (Smoovee: English, though her customers read /he/); a store without them
@@ -239,8 +294,9 @@ export async function harvestWoo(origin: string, fetch: Fetcher = defaultFetcher
       source: "woo_store_api",
     };
   }
-  // Woo has no fixed policy paths; the sitemap and its keywords find them.
-  return { platform: "woocommerce", products: summary, policyUrls: [], ...(unavailable ? { feedUnavailable: unavailable } : {}) };
+  // Woo has no fixed policy paths: WordPress lists its pages, and the policy-like ones are read first.
+  const policyUrls = await wooPolicyPages(origin, fetch, lang).catch(() => []);
+  return { platform: "woocommerce", products: summary, policyUrls, ...(unavailable ? { feedUnavailable: unavailable } : {}) };
 }
 
 export async function harvestPlatform(origin: string, platform: Platform, fetch: Fetcher = defaultFetcher, lang?: string): Promise<PlatformHarvest> {

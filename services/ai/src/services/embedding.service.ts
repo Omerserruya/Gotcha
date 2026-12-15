@@ -1,4 +1,5 @@
 import { prisma } from "@chatcenter/shared";
+import { RETIRED_STATUS } from "../lib/knowledge-retire";
 import { upsertChunks, deleteByDocumentId } from "./qdrant.service";
 import { generateEmbedding as aiGenerateEmbedding } from "./ai.service";
 import { randomUUID } from "crypto";
@@ -145,6 +146,8 @@ export async function processDocument(documentId: string): Promise<void> {
     where: { id: documentId },
   });
   if (!document) throw new Error(`Document ${documentId} not found`);
+  // A retired document stays out of retrieval until it is restored (POST .../restore sets it pending first).
+  if (document.status === RETIRED_STATUS) return;
 
   // Mark as processing
   await prisma.knowledgeDocument.update({

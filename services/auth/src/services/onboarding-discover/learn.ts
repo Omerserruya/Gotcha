@@ -12,7 +12,8 @@
  * One kind failing is a warning and the others carry on; only a scan that
  * learned nothing at all fails.
  */
-import { prisma, getInternalServiceKey, normalizeDiscoveryTechnology } from "@chatcenter/shared";
+import { prisma, getInternalServiceKey, normalizeDiscoveryTechnology, normalizeUrl } from "@chatcenter/shared";
+import { mutateJob, type RescanPlan } from "./job-store";
 import type { LearnContext, ReadPage } from "./pipeline";
 import { mainContentText } from "../site-crawl.service";
 import type { ProductsSummary } from "./harvest";
@@ -21,7 +22,7 @@ import { extractBrandCandidates, prefillWidgetFromScan } from "../widget-brand-e
 const AI_SERVICE_URL = process.env.AI_SERVICE_URL || "http://ai:4006";
 
 export const WEBSITE_KB_NAME = "Website knowledge";
-const WEBSITE_KB_MARKER = "onboarding:website";
+export const WEBSITE_KB_MARKER = "onboarding:website";
 
 export type AiCall = (tenantId: string, method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown) => Promise<{ ok: boolean; status: number; body: any }>;
 
@@ -317,6 +318,58 @@ export function brandDoc(b: any, lang: string): KnowledgeDoc {
   return { key: "brand", title: t.brand!, content: [...fields, ...lists].filter(Boolean).join("\n"), sourceUrl: null };
 }
 
+/** The website base when it exists; never creates one (a dry run). */
+export async function findWebsiteKb(tenantId: string): Promise<string | null> {
+  const kb = await prisma.knowledgeBase.findFirst({ where: { tenantId, description: WEBSITE_KB_MARKER }, select: { id: true } });
+  return kb?.id ?? null;
+}
+
+/** What a dry run would do with one document. */
+export async function planDocAction(tenantId: string, kbId: string | null, key: string): Promise<"create" | "update" | "kept_edited"> {
+  if (!kbId) return "create";
+  const existing = await prisma.knowledgeDocument.findFirst({
+    where: { tenantId, knowledgeBaseId: kbId, metadata: { path: ["dedupeKey"], equals: key } },
+    select: { metadata: true },
+  });
+  if (!existing) return "create";
+  return (existing.metadata as any)?.manualEdit === true ? "kept_edited" : "update";
+}
+
+/**
+ * An older scan's page documents the new run supersedes (2026-12-15, Supervisor): machine-made ("onboarding"
+ * origin), a "url" source, no person's edit, not already retired, outside the website base, and at a page address
+ * (normalized) the new run wrote. A person's own document has no such metadata and is never a candidate.
+ */
+export async function supersededDocs(tenantId: string, websiteKbId: string | null, written: Map<string, string>): Promise<RescanPlan["retire"]> {
+  if (!written.size) return [];
+  const rows = await prisma.knowledgeDocument.findMany({
+    where: { tenantId, status: { not: "archived" }, ...(websiteKbId ? { knowledgeBaseId: { not: websiteKbId } } : {}), metadata: { path: ["origin"], equals: "onboarding" } },
+    select: { id: true, title: true, sourceUrl: true, metadata: true },
+    take: 2000,
+  });
+  const out: RescanPlan["retire"] = [];
+  for (const d of rows as any[]) {
+    const m = d.metadata ?? {};
+    if (m.sourceType !== "url" || m.manualEdit === true || m.retired || m.syncChangeKey) continue;
+    const url = normalizeUrl(String(m.sourceUrl ?? d.sourceUrl ?? "")) ;
+    const by = url ? written.get(url) : undefined;
+    if (by) out.push({ id: d.id, title: String(d.title ?? "").slice(0, 200), url: m.sourceUrl ?? d.sourceUrl ?? null, supersededBy: by });
+  }
+  return out;
+}
+
+/** The connected store's own details (address, currency), as one document. */
+export function storeDetailsDoc(d: { address?: string | null; address2?: string | null; city?: string | null; postcode?: string | null; country?: string | null; currency?: string | null }, lang: string): KnowledgeDoc | null {
+  const he = lang === "he";
+  const address = [d.address, d.address2, [d.postcode, d.city].filter(Boolean).join(" "), d.country].map((x) => String(x ?? "").trim()).filter(Boolean).join(", ");
+  const lines = [
+    address ? `${he ? "כתובת החנות" : "Store address"}: ${address}` : "",
+    d.currency ? `${he ? "מטבע" : "Currency"}: ${d.currency}` : "",
+  ].filter(Boolean);
+  if (!lines.length) return null;
+  return { key: "store:details", title: he ? "פרטי החנות" : "Store details", content: lines.join("\n"), sourceUrl: null };
+}
+
 /** The tenant's "Website knowledge" base (scope all: every employee reads it), created once. */
 export async function ensureWebsiteKb(tenantId: string): Promise<string> {
   const existing = await prisma.knowledgeBase.findFirst({
@@ -357,12 +410,14 @@ export async function writeDoc(tenantId: string, kbId: string, doc: KnowledgeDoc
 }
 
 /** writeDoc, plus the AI service's status when the write was refused. */
-export async function writeDocResult(tenantId: string, kbId: string, doc: KnowledgeDoc, ai: AiCall = aiInternal): Promise<{ id: string | null; status?: number }> {
+export async function writeDocResult(tenantId: string, kbId: string, doc: KnowledgeDoc, ai: AiCall = aiInternal): Promise<{ id: string | null; status?: number; kept?: "manual_edit" }> {
   const metadata = { dedupeKey: doc.key, source: "onboarding_scan" };
   const existing = await prisma.knowledgeDocument.findFirst({
     where: { tenantId, knowledgeBaseId: kbId, metadata: { path: ["dedupeKey"], equals: doc.key } },
-    select: { id: true },
+    select: { id: true, metadata: true },
   });
+  // A person corrected this document: a scan (first, retry or rescan) never writes over it (2026-12-15).
+  if (existing && (existing.metadata as any)?.manualEdit === true) return { id: existing.id, kept: "manual_edit" };
   const body = { title: doc.title, content: doc.content, metadata, ...(doc.sourceUrl ? { sourceUrl: doc.sourceUrl } : {}) };
   const r = existing
     ? await ai(tenantId, "PUT", `/api/knowledge-bases/${encodeURIComponent(kbId)}/documents/${encodeURIComponent(existing.id)}`, body)
@@ -398,7 +453,14 @@ export function learnStages(deps: LearnDeps = {}) {
   return async function learn(ctx: LearnContext): Promise<void> {
     const { tenantId, pages, harvest, emit } = ctx;
     const lang = siteLanguage(pages[0]?.html, ctx.locale);
-    await adoptSiteLanguage(tenantId, pages[0]?.html);
+    const dry = ctx.dryRun === true;
+    const rescan = ctx.mode === "rescan";
+    if (!dry) await adoptSiteLanguage(tenantId, pages[0]?.html);
+    // A dry run records; a run writes. The discovery row is the scan's report: not touched by a dry run.
+    const plan: RescanPlan = { write: [], retire: [] };
+    const merge: typeof mergeDiscovery = dry ? async () => {} : mergeDiscovery;
+    // Page address (normalized) -> the new document that holds it: what an older scan's page document gives way to.
+    const written = new Map<string, string>();
     let learned = 0;
     let kbId: string | null = null;
     let documents = 0;
@@ -408,9 +470,28 @@ export function learnStages(deps: LearnDeps = {}) {
     const homeHtml = pages.find((p) => p.url === ctx.origin)?.html;
     const brandCandidates = homeHtml ? extractBrandCandidates(ctx.origin, homeHtml).catch(() => null) : Promise.resolve(null);
     const kb = async () => (kbId ??= await ensureWebsiteKb(tenantId));
+    let dryKb: string | null | undefined;
     const write = async (doc: KnowledgeDoc) => {
       if (!doc.content.trim()) return;
-      const { id, status } = await writeDocResult(tenantId, await kb(), doc, ai);
+      const url = doc.sourceUrl ? normalizeUrl(doc.sourceUrl) : null;
+      if (dry) {
+        if (dryKb === undefined) dryKb = await findWebsiteKb(tenantId);
+        const action = await planDocAction(tenantId, dryKb, doc.key);
+        plan.write = plan.write.filter((w) => w.key !== doc.key);
+        plan.write.push({ key: doc.key, title: doc.title, chars: doc.content.length, action });
+        if (url && action !== "kept_edited") written.set(url, doc.key);
+        return;
+      }
+      const { id, status, kept } = await writeDocResult(tenantId, await kb(), doc, ai);
+      if (rescan) {
+        plan.write = plan.write.filter((w) => w.key !== doc.key);
+        if (id) plan.write.push({ key: doc.key, title: doc.title, chars: doc.content.length, action: kept ? "kept_edited" : "update" });
+      }
+      if (id && kept) {
+        await emit("write_knowledge", "progress", "knowledge.kept_edited", { key: doc.key });
+        return;
+      }
+      if (id && url) written.set(url, doc.key);
       if (id) {
         documents++;
         await emit("write_knowledge", "found", "knowledge.written", { key: doc.key, title: doc.title }, { counts: { documents } });
@@ -463,12 +544,19 @@ export function learnStages(deps: LearnDeps = {}) {
       await write(productsDoc(harvest.products, null, lang));
       // The item list lives in the document; the discovery row keeps the summary.
       const { items: _items, ...summary } = harvest.products;
-      await mergeDiscovery(tenantId, (d) => ({ business: { ...d.business, productsSummary: summary } }));
+      await merge(tenantId, (d) => ({ business: { ...d.business, productsSummary: summary } }));
       learned++;
     } else {
       const sampled = pages.filter((p) => p.kind === "product").length;
       // Never a catalogue size: these are the few pages we read.
       if (sampled) await emit("extract", "found", "products.sampled", { count: sampled }, { found: { productsSampled: sampled } });
+    }
+
+    // ── the connected store's own address and currency (2026-12-15), read with its keys by the AI service ──
+    if (harvest.platform === "woocommerce") {
+      const r = await ai(tenantId, "GET", "/api/ai-assist/store-details");
+      const doc = r.ok && r.body?.data ? storeDetailsDoc(r.body.data, lang) : null;
+      if (doc) await write(doc);
     }
 
     // ── policies ──
@@ -479,7 +567,7 @@ export function learnStages(deps: LearnDeps = {}) {
         await emit("extract", "found", "policy.found", { kind: p.kind }, { found: { policies: [p.kind] }, counts: { policies: pol.policies.length } });
         await write(policyDoc(p, lang));
       }
-      await mergeDiscovery(tenantId, (d) => {
+      await merge(tenantId, (d) => {
         const flags: Record<string, boolean> = { ...(d.knowledge.policies ?? {}) };
         for (const p of pol.policies) flags[p.kind === "exchange" || p.kind === "refund" ? "returns" : p.kind] = true;
         return { knowledge: { ...d.knowledge, policies: flags, structured: { ...(d.knowledge.structured ?? {}), policies: pol.policies } } };
@@ -492,7 +580,7 @@ export function learnStages(deps: LearnDeps = {}) {
       learned++;
       await emit("extract", "found", "faq.found", { count: faq.faq.length }, { found: { faqCount: faq.faq.length }, counts: { faqs: faq.faq.length } });
       await write(faqDoc(faq.faq, lang));
-      await mergeDiscovery(tenantId, (d) => ({ knowledge: { ...d.knowledge, structured: { ...(d.knowledge.structured ?? {}), faq: faq.faq } } }));
+      await merge(tenantId, (d) => ({ knowledge: { ...d.knowledge, structured: { ...(d.knowledge.structured ?? {}), faq: faq.faq } } }));
     }
 
     // ── profile and contact ──
@@ -504,7 +592,7 @@ export function learnStages(deps: LearnDeps = {}) {
         found: { contact: hasContact, hours: !!prof.contact?.hours },
       });
       await write(profileDoc(prof, lang));
-      await mergeDiscovery(tenantId, (d) => ({
+      await merge(tenantId, (d) => ({
         business: { ...d.business, ...Object.fromEntries(Object.entries(prof.profile).filter(([, v]) => v != null)) },
         communication: { ...d.communication, contact: prof.contact },
       }));
@@ -520,7 +608,7 @@ export function learnStages(deps: LearnDeps = {}) {
       learned++;
       await emit("extract", "found", "brand.found", undefined, { found: { brand: true } });
       await write(brandDoc(brand.brand, lang));
-      await mergeDiscovery(tenantId, (d) => ({
+      await merge(tenantId, (d) => ({
         brand: { ...d.brand, ...brand.brand },
         recommendation: { ...d.recommendation, ...(brand.employeeName ? { employeeName: brand.employeeName } : {}) },
       }));
@@ -536,7 +624,7 @@ export function learnStages(deps: LearnDeps = {}) {
     for (const p of unread) await write(pageDoc(p, factsOf.get(p.url) ?? []));
 
     // ── technology + the row's lifecycle, so legacy readers see a finished scan ──
-    await mergeDiscovery(tenantId, (d) => ({
+    await merge(tenantId, (d) => ({
       // The language the documents were written in; an edit writes in it too.
       // siteLang: only what the site declares (null otherwise), the workspace's language at the confirm step.
       knowledge: { ...d.knowledge, structured: { ...(d.knowledge.structured ?? {}), lang, siteLang: declaredSiteLanguage(pages[0]?.html) } },
@@ -552,7 +640,7 @@ export function learnStages(deps: LearnDeps = {}) {
 
     // ── the knowledge, on the employees already hired (2026-12-14) ──
     // A scan or a rescan that wrote documents: every active employee gets the base. Never fails the run.
-    if (kbId && documents > 0) {
+    if (!dry && kbId && documents > 0) {
       await attachWebsiteKb(tenantId, kbId)
         .then((n) => { if (n) console.log(`[discover] ${tenantId}: website knowledge attached to ${n} employee(s)`); })
         .catch((err: any) => console.warn(`[discover] ${tenantId}: website knowledge not attached:`, err?.message ?? err));
@@ -562,7 +650,8 @@ export function learnStages(deps: LearnDeps = {}) {
     // Before the run is done, so the chat is ready by the Channels step. It
     // creates the web chat if missing and fills only fields at their defaults;
     // any failure leaves the defaults and never fails the run.
-    await prefillWidgetFromScan(
+    // Not on a rescan (2026-12-15): a live workspace's channels are its own; a rescan never creates one.
+    if (!rescan && !dry) await prefillWidgetFromScan(
       {
         authorization: "",
         origin: ctx.origin,
@@ -575,6 +664,27 @@ export function learnStages(deps: LearnDeps = {}) {
         return r.ok ? r.body?.data ?? null : null;
       },
     ).then((r) => console.log(`[widget-prefill] ${tenantId}: ${r?.status ?? "no answer"}${r?.filled ? ` (${Object.keys(r.filled).join(", ")})` : ""}`));
+
+    // ── a rescan: an older scan's page documents the new ones hold give way (soft retire, restorable) ──
+    if (rescan || dry) {
+      const websiteKb = dry ? (dryKb === undefined ? await findWebsiteKb(tenantId) : dryKb) : kbId ?? (await findWebsiteKb(tenantId));
+      plan.retire = await supersededDocs(tenantId, websiteKb, written);
+      if (!dry) {
+        const done: RescanPlan["retire"] = [];
+        for (const d of plan.retire) {
+          const kbOf = await prisma.knowledgeDocument.findFirst({ where: { id: d.id, tenantId }, select: { knowledgeBaseId: true } });
+          if (!kbOf) continue;
+          const r = await ai(tenantId, "POST", `/api/knowledge-bases/${encodeURIComponent(kbOf.knowledgeBaseId)}/documents/${encodeURIComponent(d.id)}/retire`, {
+            reason: "superseded_by_website_scan", supersededBy: d.supersededBy.slice(0, 40),
+          });
+          if (r.ok) done.push(d);
+          else console.warn(`[discover] ${tenantId}: ${d.id} not retired (${r.status} ${r.body?.code ?? ""})`);
+        }
+        plan.retire = done;
+      }
+      await emit("write_knowledge", "found", dry ? "rescan.planned" : "rescan.done", { write: plan.write.length, retire: plan.retire.length });
+      await mutateJob(tenantId, ctx.jobId, (job) => { job.plan = plan; });
+    }
 
     if (learned === 0 && pages.length > 0) {
       throw Object.assign(new Error("nothing could be learned from the pages read"), { code: "nothing_learned" });

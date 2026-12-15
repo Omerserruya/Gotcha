@@ -1,6 +1,7 @@
 import { Router, Request, Response } from "express";
 import { prisma, authenticate, resolveTenant, requireOnboardingOrActiveTenant, requirePermissionOrRole, safeFetch, requireEntitlement, requireCapacity } from "@chatcenter/shared";
 import { processDocument } from "../services/embedding.service";
+import { retirable, RETIRED_STATUS } from "../lib/knowledge-retire";
 import { summaryOf } from "../services/knowledge-summary.service";
 import { deleteByDocumentId, deleteByKnowledgeBaseId } from "../services/qdrant.service";
 import { parseFile, isAllowedMimeType, resolveMimeType } from "../services/file-parser.service";
@@ -455,6 +456,55 @@ router.delete("/:id/documents/:docId", requirePermissionOrRole("ai:knowledge:wri
   } catch (err) {
     console.error("Delete document error:", err);
     res.status(500).json({ error: "Failed to delete document" });
+  }
+});
+
+router.post("/:id/documents/:docId/retire", requirePermissionOrRole("ai:knowledge:write", "ADMIN"), async (req: Request, res: Response) => {
+  try {
+    const doc = await prisma.knowledgeDocument.findFirst({
+      where: { id: String(req.params.docId), knowledgeBaseId: String(req.params.id), tenantId: req.tenantId! },
+      select: { id: true, status: true, sourceType: true, metadata: true },
+    });
+    if (!doc) { res.status(404).json({ error: "Document not found" }); return; }
+    const refused = retirable(doc);
+    if (refused) { res.status(409).json({ error: "This document is not retired by a scan", code: refused }); return; }
+    const b = (req.body ?? {}) as { reason?: unknown; supersededBy?: unknown };
+    const retired = {
+      at: new Date().toISOString(),
+      reason: typeof b.reason === "string" && /^[a-z_]{1,40}$/.test(b.reason) ? b.reason : "superseded",
+      supersededBy: typeof b.supersededBy === "string" ? b.supersededBy.slice(0, 40) : null,
+      priorStatus: doc.status,
+    };
+    await deleteByDocumentId(doc.id);
+    await prisma.$transaction([
+      prisma.knowledgeChunk.deleteMany({ where: { documentId: doc.id } }),
+      prisma.knowledgeDocument.update({
+        where: { id: doc.id },
+        data: { status: RETIRED_STATUS, chunkCount: 0, metadata: { ...((doc.metadata as object) ?? {}), retired } },
+      }),
+    ]);
+    res.json({ data: { retired: true, id: doc.id } });
+  } catch (err) {
+    console.error("Retire document error:", err);
+    res.status(500).json({ error: "Failed to retire document" });
+  }
+});
+
+router.post("/:id/documents/:docId/restore", requirePermissionOrRole("ai:knowledge:write", "ADMIN"), async (req: Request, res: Response) => {
+  try {
+    const doc = await prisma.knowledgeDocument.findFirst({
+      where: { id: String(req.params.docId), knowledgeBaseId: String(req.params.id), tenantId: req.tenantId! },
+      select: { id: true, status: true, metadata: true },
+    });
+    if (!doc) { res.status(404).json({ error: "Document not found" }); return; }
+    if (doc.status !== RETIRED_STATUS) { res.status(409).json({ error: "This document is not retired", code: "not_retired" }); return; }
+    const { retired: _retired, ...meta } = ((doc.metadata as Record<string, unknown>) ?? {});
+    await prisma.knowledgeDocument.update({ where: { id: doc.id }, data: { status: "pending", metadata: meta as any } });
+    processDocument(doc.id).catch((err) => console.error(`[Knowledge] Restore processing failed for ${doc.id}:`, err?.message));
+    res.json({ data: { restored: true, id: doc.id } });
+  } catch (err) {
+    console.error("Restore document error:", err);
+    res.status(500).json({ error: "Failed to restore document" });
   }
 });
 
