@@ -203,7 +203,7 @@ const TEMPLATES: Record<SystemEventType, TemplateFn> = {
   // someone tests the connection and the failure looked like auth, so saying
   // "stopped responding" would claim both a watcher we do not run and an
   // outage we did not observe.
-  // DRAFT COPY (2026-12-15): waits for Omer's approval of the words. The kinds match GET /api/integrations/health.
+  // Copy approved by Omer 2026-12-15. The kinds match GET /api/integrations/health.
   "integration.alert": (e) => {
     const name = safe(e.data.displayName ?? e.data.name ?? e.data.slug, "");
     const kind = String(e.data.kind ?? "");
@@ -212,11 +212,13 @@ const TEMPLATES: Record<SystemEventType, TemplateFn> = {
       : kind === "auth"
         ? { title: `${name || "A connected system"}: reconnect needed`, body: `${name || "A connected system"} rejected GOTCHA's access, so it cannot be used until it is reconnected.` }
         : { title: `${name || "A connected system"}: calls are failing`, body: `Most calls to ${name || "a connected system"} in the last hours failed. Check the connection.` };
+    // Omer approved 2026-12-15 (neutral Hebrew). "ל" joins a Latin name with U+2011, as the frontend does.
+    const lamed = !name ? "למערכת המחוברת" : /^[A-Za-z0-9]/.test(name) ? `ל\u2011${name}` : `ל${name}`;
     const he = kind === "quota"
-      ? { title: `${name || "מערכת מחוברת"}: מכסת השימוש נגמרה`, body: `${name || "המערכת המחוברת"} מדווחת שמכסת השימוש בתוכנית נגמרה, ולכן GOTCHA לא יכולה להשתמש בה עד שהמכסה תתחדש או שהתוכנית תורחב.` }
+      ? { title: `${name || "מערכת מחוברת"}: מכסת השימוש נגמרה`, body: `מכסת השימוש בתוכנית של ${name || "המערכת המחוברת"} נגמרה, ולכן הפעולות מולה מושהות עד שהמכסה תתחדש או שהתוכנית תורחב.` }
       : kind === "auth"
-        ? { title: `${name || "מערכת מחוברת"}: צריך לחבר מחדש`, body: `${name || "המערכת המחוברת"} דחתה את הגישה של GOTCHA, ולכן אי אפשר להשתמש בה עד שתחובר מחדש.` }
-        : { title: `${name || "מערכת מחוברת"}: הפניות נכשלות`, body: `רוב הפניות ל${name ? `-${name}` : "מערכת המחוברת"} בשעות האחרונות נכשלו. כדאי לבדוק את החיבור.` };
+        ? { title: `${name || "מערכת מחוברת"}: צריך לחבר מחדש`, body: `הגישה של GOTCHA ${lamed} נדחתה, ולכן הפעולות מושהות עד שתחברו מחדש.` }
+        : { title: `${name || "מערכת מחוברת"}: הפעולות נכשלות`, body: `רוב הפעולות מול ${name || "המערכת המחוברת"} בשעות האחרונות נכשלו. כדאי לבדוק את החיבור.` };
     // The same place as the Home card's Fix (Supervisor 2026-12-15); the systems page only when the slug is unknown.
     const slug = String(e.data.slug ?? "").toLowerCase();
     const link = /^[a-z0-9_-]{1,40}$/.test(slug) ? `/studio/capabilities?system=${slug}` : "/settings/systems";
