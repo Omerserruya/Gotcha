@@ -245,9 +245,9 @@ export async function runBrandVoiceStage(args: {
     feature: "historical_brand_voice",
     maxTokens: 2000,
   });
-  // Critique, don't copy: what is left is the business at its best; empty guidance means nothing usable.
+  // Critique, don't copy: what is left is the business at its best; guidance with no line left means nothing usable.
   const criticised = voiceRaw ? criticisedVoice(voiceRaw) : null;
-  const voice = criticised && criticised.guidance.trim().length >= 40 ? criticised : null;
+  const voice = criticised && criticised.guidance.trim() ? criticised : null;
 
   if (voiceRaw && !voice) {
     await recordEvent(importId, "BRAND_VOICE", "PARTIAL", "every guidance line was a word limit or a commitment", { messagesAnalyzed: stats.messagesAnalyzed });

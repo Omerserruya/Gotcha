@@ -68,7 +68,7 @@ export async function learnVoice(tenantId: string, human: HumanVoice, feature: s
   });
   // Critique, don't copy (2026-12-15): word limits and commitments never become the voice.
   const criticised = raw ? criticisedVoice(raw) : null;
-  const voice = criticised && criticised.guidance.trim().length >= 40 ? criticised : null;
+  const voice = criticised && criticised.guidance.trim() ? criticised : null;
   if (!voice) return { status: "model_unavailable" };
   const examples = pickVoiceExamples(human.pairs, human.stats.emojiMessageShare);
   return { status: "learned", text: renderObservedVoice(voice, examples, { medianWords: human.stats.medianWords, openingLine: voiceOpeningLine(human.pairs), addressLine: voiceAddressLine(human.pairs.map((p: any) => p.agent)), emojiLine: voiceEmojiLine(human.replies.map((r) => r.body)), greetingWordsLine: voiceGreetingWordsLine(human.pairs) }), summary: voice.summary, voice, examples };
