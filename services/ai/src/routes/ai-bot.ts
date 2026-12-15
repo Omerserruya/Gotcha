@@ -12,6 +12,7 @@ import { Router, Request, Response } from "express";
 import { requireInternalKey } from "@chatcenter/shared";
 import { generateAIBotReply, generateAIBotOneshot, generateExecutionMessage } from "../services/ai-bot.service";
 import { runV3Turn } from "../services/reply-engine/v3/engine";
+import { runLateMatch } from "../services/reply-engine/v3/late-match";
 import { v3Enabled } from "../services/reply-engine/v3/flags";
 import { tagBotReply } from "../services/commerce-measure/egress";
 
@@ -87,6 +88,26 @@ router.post("/v3/turn", async (req: Request, res: Response) => {
     }
     console.error(`[ai-bot/v3] error conv=${conversationId} turn=${turnId}:`, err?.message);
     if (!res.headersSent) res.status(err?.status || 500).json({ error: err?.message || "v3 turn failed" });
+  }
+});
+
+// POST /api/ai-bot/v3/late-match (2026-12-15; the worker's one delayed job after a turn whose result had lateMatch)
+//   body: { tenantId, conversationId, aiAgentId, turnId (the finished turn's), pictureMessageId }
+//   returns: { send: false, why } or { send: true, reply, structuredMessages, ... } (a reply line always; never a hand-over)
+router.post("/v3/late-match", async (req: Request, res: Response) => {
+  const { tenantId, conversationId, aiAgentId, turnId, pictureMessageId } = req.body || {};
+  if (!tenantId || !conversationId || !aiAgentId || typeof turnId !== "string" || typeof pictureMessageId !== "string" || !pictureMessageId) {
+    res.status(400).json({ error: "tenantId, conversationId, aiAgentId, turnId and pictureMessageId are required" });
+    return;
+  }
+  if (!v3Enabled(String(tenantId))) { res.json({ send: false, why: "v3_off" }); return; }
+  try {
+    const out = await runLateMatch({ tenantId: String(tenantId), conversationId: String(conversationId), aiAgentId: String(aiAgentId), turnId, pictureMessageId });
+    console.log(`[ai-bot/v3] late-match conv=${conversationId} pic=${pictureMessageId} after=${turnId}: ${out.send ? "send" : `no (${out.why})`}`);
+    res.json(out.send ? await tagBotReply(String(tenantId), String(conversationId), out) : out);
+  } catch (err: any) {
+    console.error(`[ai-bot/v3] late-match error conv=${conversationId} pic=${pictureMessageId}:`, err?.message);
+    if (!res.headersSent) res.json({ send: false, why: "error" });
   }
 });
 

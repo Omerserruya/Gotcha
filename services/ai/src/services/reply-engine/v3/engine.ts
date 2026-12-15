@@ -58,6 +58,7 @@ import { prefetch, itemsOf, withVariations, variableProductId, compactProduct, F
 import { buildV3Prefix, buildV3MicroPrefix, prefixHash, renderTurnContext, renderOwnerFirst, ownerFirstOn, v3RespondTool, cardIdsOn, V3_PROMPT_VERSION } from "./prompt";
 import { turnImages, isImageRow, MAX_TURN_IMAGES, type TurnMediaRow, type TurnImages } from "./images";
 import type { MatchedProduct } from "./visual-note";
+import { lateMatchOn } from "./late-match-flag";
 import { pictureToMatch, matchTurnPicture, waitForMatch, visualNote, visualMatchOn, matchClock, visualMatchWaitMs, visualVideoWaitMs, PHOTO_FOLLOW_UP_ROWS, LATE_PICTURE_NOTE, NOT_FOUND_PICTURE_NOTE, LOOK_CARDS_MAX, type VisualDeps } from "./visual-note";
 import { continueOnWhatsapp, continueAvailability, readWhatsappContinue, websiteChatConfig, type ContinueResult } from "../../whatsapp-continue.service";
 import { orderVerifyGate, type OrderGate, type OrderGateDeps } from "./order-verify-gate";
@@ -102,6 +103,33 @@ export interface V3TurnInput {
   closedHours?: { nextOpeningIso: string | null; timezone: string; nextOpeningText?: { en?: string; he?: string } | null };
   /** The pipeline's own stages, written into the trace as stageMs.queue and stageMs.lock. */
   pipelineMs?: { queue?: number; lock?: number };
+  /** A late-match follow-up (late-match.ts): the picture's match finished after the reply went; sentBodies are the
+   * AI's replies since the picture, so a product already named is never sent again. */
+  lateFollowUp?: { pictureMessageId: string; sentBodies: string[] };
+}
+
+/** A late-match follow-up with nothing to send (no match yet, a "none", or the product already named): thrown before
+ * any write, so the follow-up writes nothing. */
+export class LateMatchNothing extends Error {
+  constructor(public why: string) { super(`late match: nothing to send (${why})`); this.name = "LateMatchNothing"; }
+}
+
+/** The follow-up's note: the photo check finished after the reply; one short line with what it found. */
+export const LATE_FOLLOW_UP_NOTE = [
+  "## The store's photo check has now finished",
+  "You already answered the customer's last message without knowing which store product is in her picture. The check above has now found it.",
+  "Write ONE short follow-up message: say you found the item in her picture and name it by its name from the note (its card is shown with the message). Do not repeat what you already said, do not greet again, do not ask her to wait, and never set handoff.",
+].join("\n");
+
+/** The message row a picture to match came from (its id is the follow-up's key). */
+export function pictureRowId(rows: any[], cacheKey: string): string | null {
+  if (cacheKey.startsWith("msg:")) return cacheKey.slice(4) || null;
+  if (cacheKey.startsWith("ig:")) {
+    const mediaId = cacheKey.slice(3);
+    const row = [...rows].reverse().find((m) => String((m?.metadata as any)?.igContext?.mediaId ?? "") === mediaId);
+    return row?.id ? String(row.id) : null;
+  }
+  return null;
 }
 
 export interface V3Call { model: string; ms: number; input: number; output: number; cached: number; tools: string[] }
@@ -126,6 +154,8 @@ export interface V3TurnResult {
   ownerAlert?: NoPersonAlert;
   /** The rest of her question, for the team (B, 2026-12-15): the reply answered part and says the rest comes here. */
   teamAsk?: { question: string };
+  /** The picture's match was late and is still running: the worker asks /v3/late-match once, 20 s on (late-match.ts). */
+  lateMatch?: { pictureMessageId: string; cacheKey: string };
   actions: Array<{ tool: string; status: "executed" | "pending_approval" | "refused" | "failed"; approvalRequestId?: string }>;
   structuredMessages: Array<{ messageType: string; body: string; metadata: Record<string, unknown> }>;
   /** Options to tap after a narrowing question (web chat only, the store's own words): quick-replies.ts. */
@@ -1767,6 +1797,13 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const igKind = igTurnRows.length ? attachedIgContext(igTurnRows, gotImages.attached) : null;
   const igNote = igKind ? IG_CONTEXT_NOTES[igKind] : igTurnRows.length && SHARED_MEDIA.test(String(incoming ?? "")) ? SHARED_MEDIA_NOTE : null;
   const matched = matchP && !skipModel ? await waitForMatch(matchP, matchFrom, matchWaitMs) : null;
+  // A late-match follow-up sends only a match that is now there and not yet named (before any write).
+  if (input.lateFollowUp) {
+    if (skipModel || !matchP) throw new LateMatchNothing("no_picture_turn");
+    if (!matched || matched.confidence === "none" || !matched.products.length) throw new LateMatchNothing(matched ? "none" : "still_running");
+    const said = input.lateFollowUp.sentBodies.join("\n");
+    if (matched.products.some((p) => p.title && said.includes(String(p.title)))) throw new LateMatchNothing("already_named");
+  }
   // A video: the model's own budget starts once its match is known (the wait can take most of it).
   if (matchP && !skipModel && matchPic?.kind === "video") deadline = Math.max(deadline, d.now() + budget.ms);
   // A late match: a fixed note so the reply neither claims nor denies the item (visual-note LATE_PICTURE_NOTE).
@@ -1796,7 +1833,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       matchRead = String(p.id);
     } else matchRead = "unread";
   }
-  const context = [context0, matchedBlock, igNote, pictureNote].filter(Boolean).join("\n\n");
+  const context = [context0, matchedBlock, igNote, pictureNote, input.lateFollowUp ? LATE_FOLLOW_UP_NOTE : null].filter(Boolean).join("\n\n");
   // Never silent: which photo did not reach the model and why (ids and reasons only).
   for (const f of gotImages.failed) console.warn(`[reply-engine:v3] image not attached tenant=${input.tenantId} message=${f.id} reason=${f.reason}${f.detail ? ` detail=${f.detail}` : ""}`);
   const attachedIds = new Set(gotImages.attached);
@@ -3370,7 +3407,13 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     // No customer's phone number in the audit (2026-11-27): masked in the hand-over reasons the model writes.
     metadata: { turnId: input.turnId ?? null, inboundIds: input.inboundIds ?? [], ms: d.now() - t0, reply, escalation: result.escalation ? { ...result.escalation, reason: maskPersonal(result.escalation.reason, personNames) } : null, trace: maskTracePhones(trace, personNames) },
   });
-  return { reply, claims: out?.claims ?? [], handoff: handoff ? { reason: handoff } : null, actions, card, sideEffect, trace, result, structuredMessages, ...(quickReplies.length ? { quickReplies } : {}), ...(teamAsk && !handoff ? { teamAsk } : {}), auditId: row?.id ?? null };
+  // The match was late and is still running, the reply went and handed nothing over: one follow-up may send it.
+  const lateKey = matchPic?.cacheKey ?? "";
+  const latePic = matchP && !matched && !skipModel && !input.replay && !input.lateFollowUp && reply && !handoff && lateMatchOn(input.tenantId)
+    ? pictureRowId([...(history as any[]), ...ownTurnRows], lateKey) : null;
+  const lateMatch = latePic ? { pictureMessageId: latePic, cacheKey: lateKey } : null;
+  if (lateMatch) (trace as any).lateMatchAsked = lateMatch.pictureMessageId;
+  return { reply, claims: out?.claims ?? [], handoff: handoff ? { reason: handoff } : null, actions, card, sideEffect, trace, result, structuredMessages, ...(quickReplies.length ? { quickReplies } : {}), ...(teamAsk && !handoff ? { teamAsk } : {}), ...(lateMatch ? { lateMatch } : {}), auditId: row?.id ?? null };
 }
 
 /** The audit row of a v3 turn (the shape replay and the dashboards read: engine, stageMs, calls, tokens, claims). */

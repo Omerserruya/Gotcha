@@ -4882,3 +4882,46 @@ describe("★ withoutCardLinks (2026-12-15): a product's link goes from the text
     expect(withoutCardLinks(`הנה: ${ENC}`, [{ messageType: "video", metadata: { link: ENC } }]).dropped).toBe(0);
   });
 });
+
+describe("★ late-match 2026-12-15: a late match asks for one follow-up; the follow-up sends the match once", () => {
+  beforeEach(() => { process.env.MESSAGING_CARDS = "on"; delete process.env.MESSAGING_CARDS_TENANTS; });
+  afterEach(() => { delete process.env.MESSAGING_CARDS; delete process.env.ENGINE_V3_LATE_MATCH; delete process.env.VISUAL_MATCH_WAIT_MS; delete process.env.VISUAL_MATCH_VIDEO_WAIT_MS; });
+  const MP4 = "/api/uploads/a8302484-de95-4e9d-bb74-a604dfdf6055.mp4";
+  const story = (video: any, replies: string[]) => {
+    H.stores = [];
+    const d = deps(replies.map((reply, i) => respond({ reply, claims: [] }, i ? `r${i + 1}` : undefined)), { knowledge: vi.fn(async () => ""), businessLanguage: async () => "he", images: vi.fn(async () => ({ parts: [], attached: [], failed: [] })) as any, visual: { video, confirmed: async () => [] } } as any);
+    H.history = [{ id: "s1", direction: "INBOUND", body: "יש את זה?", messageType: "text", mediaUrl: null, metadata: { igContext: { kind: "story_reply", mediaId: "m77", mediaType: "video", mediaUrl: MP4 } }, createdAt: new Date() }];
+    return d;
+  };
+  const late = () => vi.fn(() => new Promise(() => {}));
+  const found = (titles: string[]) => vi.fn(async () => ({ status: "ok", cached: true, described: null, transcript: null, match: { confidence: "medium", products: titles.map((title, i) => ({ productId: `p${i}`, title })), reason: "" } }));
+  it("★ late, answered, switch on for the tenant: result.lateMatch with the picture's message", async () => {
+    process.env.ENGINE_V3_LATE_MATCH = "t1"; process.env.VISUAL_MATCH_WAIT_MS = "50"; process.env.VISUAL_MATCH_VIDEO_WAIT_MS = "50";
+    const r = await runV3Turn({ ...IN, incomingMessage: "יש את זה?" } as any, story(late(), ["בסטורי רואים ג׳קט חום. איך קוראים לפריט?"]));
+    expect((r.trace as any).visualMatch).toMatchObject({ late: true });
+    expect(r.lateMatch).toEqual({ pictureMessageId: "s1", cacheKey: "ig:m77" });
+  });
+  it("switch off, or a match in time: no lateMatch", async () => {
+    process.env.VISUAL_MATCH_WAIT_MS = "50"; process.env.VISUAL_MATCH_VIDEO_WAIT_MS = "50";
+    expect((await runV3Turn({ ...IN, incomingMessage: "יש את זה?" } as any, story(late(), ["בסטורי רואים ג׳קט חום."]))).lateMatch).toBeUndefined();
+    process.env.ENGINE_V3_LATE_MATCH = "on";
+    expect((await runV3Turn({ ...IN, incomingMessage: "יש את זה?" } as any, story(found(["ג'קט לונה"]), ["אולי זה ג׳קט לונה."]))).lateMatch).toBeUndefined();
+  });
+  it("★ the follow-up: the match is there, the note asks for one short line, no new lateMatch", async () => {
+    process.env.ENGINE_V3_LATE_MATCH = "on";
+    const d = story(found(["ג'קט לונה חום כהה", "ג'קט בומבר דאלי חום כהה"]), ["מצאתי: נראה שזה ג׳קט לונה חום כהה או ג׳קט בומבר דאלי חום כהה."]);
+    const r = await runV3Turn({ ...IN, incomingMessage: "יש את זה?", lateFollowUp: { pictureMessageId: "s1", sentBodies: ["בסטורי רואים ג׳קט חום."] } } as any, d);
+    expect(JSON.stringify((d.generate.mock.calls[0] as any)[0].messages)).toContain("The store's photo check has now finished");
+    expect(r.reply).toContain("לונה");
+    expect(r.lateMatch).toBeUndefined();
+  });
+  it("the follow-up with nothing new: no match yet, or a product already named: LateMatchNothing, no model call", async () => {
+    process.env.ENGINE_V3_LATE_MATCH = "on"; process.env.VISUAL_MATCH_WAIT_MS = "50"; process.env.VISUAL_MATCH_VIDEO_WAIT_MS = "50";
+    const { LateMatchNothing } = await import("../services/reply-engine/v3/engine");
+    const d1 = story(late(), ["x"]);
+    await expect(runV3Turn({ ...IN, incomingMessage: "יש את זה?", lateFollowUp: { pictureMessageId: "s1", sentBodies: [] } } as any, d1)).rejects.toBeInstanceOf(LateMatchNothing);
+    expect(d1.generate).not.toHaveBeenCalled();
+    const d2 = story(found(["ג'קט לונה חום כהה"]), ["x"]);
+    await expect(runV3Turn({ ...IN, incomingMessage: "יש את זה?", lateFollowUp: { pictureMessageId: "s1", sentBodies: ["זה ג'קט לונה חום כהה"] } } as any, d2)).rejects.toMatchObject({ why: "already_named" });
+  });
+});
