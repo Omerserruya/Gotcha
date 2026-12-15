@@ -421,7 +421,7 @@ window.__gotchaShopifyChatApp = function (boot) {
       imgRetry: "Send again",
       mute: "Mute chat sounds",
       unmute: "Unmute chat sounds",
-      placeholder: "Ask us anything",
+      placeholder: "Write a message…",
       send: "Send",
       startConversation: "Start the conversation",
       showMore: "Show {n} more",
@@ -526,7 +526,7 @@ window.__gotchaShopifyChatApp = function (boot) {
       imgRetry: "שליחה מחדש",
       mute: "השתקת צלילי הצ׳אט",
       unmute: "ביטול השתקה",
-      placeholder: "אפשר לשאול אותנו הכל",
+      placeholder: "כתבו הודעה…",
       send: "שליחה",
       startConversation: "אפשר להתחיל",
       showMore: "עוד {n}",
@@ -1590,17 +1590,30 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".panel[data-look='gotcha'] .skb{background:none;padding:4px 0;}",
     ".panel[data-look='gotcha'] .skl{background-image:linear-gradient(90deg,#E8E1D7 0%,#E8E1D7 35%,#F6F2EC 50%,#E8E1D7 65%,#E8E1D7 100%);}",
     ".panel[data-look='gotcha'] .who{color:#A99C8E;}",
-    // The composer: a white pill, a round send in the main colour once there is something to send.
-    ".panel[data-look='gotcha'] .ft{border-top:1px solid #EEE7DC;padding:12px 14px 6px;padding-bottom:calc(6px + env(safe-area-inset-bottom));background:rgb(var(--pbg));}",
-    ".panel[data-look='gotcha'] .cmp{align-items:center;gap:6px;background:#fff;border:1px solid #E6DDD0;border-radius:99px;",
-    "  padding-block:5px;padding-inline:18px 5px;}",
-    ".panel[data-look='gotcha'] .ta{border:0;background:transparent;border-radius:0;padding:10px 0;min-height:40px;font-size:16px;color:#2B2622;}",
-    "@media (min-width: 561px){.panel[data-look='gotcha'] .ta{font-size:14.5px;}}",
+    /*
+     * The composer (Omer, 15.12, mockup 9): no line above it; one floating
+     * field 12px in from each side, a touch off the chat's ground, a 1px
+     * border and a soft shadow. The photo button sits inside it at the
+     * start, the round send inside it at the end (grey until there is
+     * something to send). The text is 16px (no iOS zoom) and grows to four
+     * lines. Focus: the main colour's border and a 3px ring.
+     */
+    ".panel[data-look='gotcha'] .ft{border-top:0;padding:4px 12px 6px;padding-bottom:calc(6px + env(safe-area-inset-bottom));background:rgb(var(--pbg));}",
+    ".panel[data-look='gotcha'] .cmp{align-items:flex-end;gap:4px;background:#fff;border:1px solid #E6DDD0;border-radius:22px;padding:5px;",
+    "  box-shadow:0 1px 2px rgba(43,38,34,.04),0 4px 14px rgba(43,38,34,.06);transition:border-color .15s,box-shadow .15s;}",
+    "@media (prefers-reduced-motion: reduce){.panel[data-look='gotcha'] .cmp{transition:none}}",
+    ".panel[data-look='gotcha'] .ta{border:0;background:transparent;border-radius:0;padding:6px 4px;min-height:34px;max-height:100px;line-height:22px;font-size:16px;color:#2B2622;}",
+    // Where there is no photo button, the words keep off the round edge.
+    ".panel[data-look='gotcha'] .ta:first-child{padding-inline-start:12px;}",
+    ".panel[data-look='gotcha'] .ta::placeholder{color:#A99C8E;}",
     ".panel[data-look='gotcha'] .ta:focus{border:0;box-shadow:none;}",
-    ".panel[data-look='gotcha'] .cmp:focus-within{border-color:" + brand + ";}",
-    ".panel[data-look='gotcha'] .snd{width:40px;height:40px;border-radius:50%;background:" + brand + ";color:" + inkOn(brand) + ";}",
-    ".panel[data-look='gotcha'] .snd:disabled{opacity:1;background:#D6CCBF;color:#FBF8F3;}",
-    ".panel[data-look='gotcha'] .snd svg{width:18px;height:18px;stroke-width:1.9;}",
+    ".panel[data-look='gotcha'] .cmp:focus-within{border-color:" + brand + ";box-shadow:0 0 0 3px " + brand + "1f;}",
+    ".panel[data-look='gotcha'] .att{width:34px;height:34px;border:0;border-radius:50%;background:transparent;color:#8A7E72;}",
+    ".panel[data-look='gotcha'] .att:hover{background:#F4EFE8;}",
+    ".panel[data-look='gotcha'] .att svg{width:19px;height:19px;stroke-width:1.9;}",
+    ".panel[data-look='gotcha'] .snd{width:34px;height:34px;border-radius:50%;background:" + brand + ";color:" + inkOn(brand) + ";}",
+    ".panel[data-look='gotcha'] .snd:disabled{opacity:1;background:#E3DBD0;color:#FBF8F3;}",
+    ".panel[data-look='gotcha'] .snd svg{width:17px;height:17px;stroke-width:2.2;}",
     ".panel[data-look='gotcha'] .sub{justify-content:center;gap:12px;margin-top:4px;}",
     // Powered by, with our logo, linked.
     ".pwl{display:flex;align-items:center;justify-content:center;gap:6px;padding:2px 0 0;color:#A99C8E;",
@@ -1885,7 +1898,9 @@ window.__gotchaShopifyChatApp = function (boot) {
     attr(fileInput, { type: "file", accept: "image/*", hidden: "", tabindex: "-1", "aria-hidden": "true" });
     attachBtn = el("button", "att");
     attr(attachBtn, { type: "button", "aria-label": T.imgAttach, title: T.imgAttach, "data-act": "attach" });
-    attachBtn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
+    attachBtn.innerHTML = LOOK === "whatsapp"
+      ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>'
+      : '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><circle cx="9" cy="10" r="1.6"/><path d="M21 16l-5-5-8 8"/></svg>';
     on(attachBtn, "click", function () { fileInput.value = ""; fileInput.click(); });
     on(fileInput, "change", function () { chooseImage(fileInput.files && fileInput.files[0]); });
     composer.appendChild(fileInput);
@@ -2329,7 +2344,9 @@ window.__gotchaShopifyChatApp = function (boot) {
     statusText.textContent =
       LOOK === "whatsapp" && WA_ON ? T.waSub
         : offline ? T.offline
-        : LOOK === "gotcha" ? (S.awaitingReply ? T.waitingAi : T.replies)
+        // While a turn runs the line in the chat says what the bot is doing; the header
+        // keeps its own subtitle, never "typing" beside it (Supervisor, demo2 15.12).
+        : LOOK === "gotcha" ? T.replies
         : T.online;
   }
 
@@ -3037,7 +3054,13 @@ window.__gotchaShopifyChatApp = function (boot) {
     vState.repaint = function () { paint(); };
     if (grid && !vState.picks) {
       var seeded = findVariant(product, vState.variantId);
-      vState.picks = grid.columns.map(function (col, i) { return seeded ? seeded.options[i] : null; });
+      var named = !seeded ? namedOptions(product, grid) : null;
+      vState.picks = grid.columns.map(function (col, i) { return seeded ? seeded.options[i] : named ? named[i] : null; });
+      // Every row named and the variant exists: it is the choice, as a selectedVariantId would be.
+      if (named) {
+        var whole = matchPicks(product, vState.picks);
+        if (whole && whole.available) vState.variantId = whole.variantId;
+      }
     }
     // The chosen colour's picture leads (Omer, 09.12), when the store sends one per variant.
     function pictureUrl(variant) {
@@ -3190,7 +3213,12 @@ window.__gotchaShopifyChatApp = function (boot) {
         var gOpts = el("div", "opts");
         attr(gOpts, { "data-grid": "1" });
         if (mustPick) attr(gOpts, { "data-need": "1" });
-        grid.columns.forEach(function (col, i) {
+        // The dots first, then the selects, then the button (Omer's card, 15.12): a store that lists
+        // its size attribute before its colour (Pandora 1425 on demo2) drew the select above the dots.
+        var order = grid.columns.map(function (c, k) { return k; });
+        order.sort(function (a, b) { return (grid.columns[b].colour ? 1 : 0) - (grid.columns[a].colour ? 1 : 0) || a - b; });
+        order.forEach(function (i) {
+          var col = grid.columns[i];
           var row = el("div", "og");
           function pick(value) {
             vState.picks[i] = value;
@@ -3347,6 +3375,29 @@ window.__gotchaShopifyChatApp = function (boot) {
    * actually be bought, and only fall back when there is genuinely
    * nothing being chosen on the shopper's behalf.
    */
+  /*
+   * ★ WHAT THE SHOPPER ALREADY SAID (Supervisor, demo2 15.12): "בזהב? במידה
+   *   17", the bot confirmed both, and the card opened with nothing chosen.
+   *   `selectedVariantId` names a whole variant; `selectedOptions`
+   *   ({ "צבע": "זהב" }, any subset of the rows) names what was said even when
+   *   it is not a whole one. A name or value the card does not have is
+   *   dropped, never guessed: null per row, or null when nothing matched.
+   */
+  function namedOptions(product, grid) {
+    var so = product.selectedOptions;
+    if (!so || typeof so !== "object" || Array.isArray(so)) return null;
+    var byName = {};
+    Object.keys(so).forEach(function (k) { if (typeof so[k] === "string") byName[String(k).trim().toLowerCase()] = so[k].trim(); });
+    var any = false;
+    var picks = grid.columns.map(function (col) {
+      var v = byName[String(col.name).trim().toLowerCase()];
+      if (v == null || col.values.indexOf(v) === -1) return null;
+      any = true;
+      return v;
+    });
+    return any ? picks : null;
+  }
+
   function initialVariant(product) {
     var chosen = product.selectedVariantId ? findVariant(product, product.selectedVariantId) : null;
     if (chosen && chosen.available && !chosen.requiresSellingPlan) return chosen.variantId;
@@ -4310,8 +4361,9 @@ window.__gotchaShopifyChatApp = function (boot) {
   // One line until the visitor actually needs more, then bounded. The
   // ceiling must match the stylesheet's max-height or the two disagree
   // and the textarea grows past a scrollbar it cannot show.
-  var TA_MIN = 38;
-  var TA_MAX = 104;
+  var TA_MIN = LOOK === "whatsapp" ? 38 : 34;
+  // Four lines of 22px and the field's padding in the GOTCHA look (mockup 9).
+  var TA_MAX = LOOK === "whatsapp" ? 104 : 100;
 
   function autoGrow() {
     textarea.style.height = "auto";

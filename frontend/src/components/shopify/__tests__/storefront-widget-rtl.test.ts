@@ -334,7 +334,7 @@ describe("panel chrome", () => {
   it("the placeholder is in the widget language", async () => {
     const h = await boot();
     const ta = h.shadow.querySelector("textarea.ta") as HTMLTextAreaElement;
-    expect(ta.getAttribute("placeholder")).toBe("אפשר לשאול אותנו הכל");
+    expect(ta.getAttribute("placeholder")).toBe("כתבו הודעה…");
   });
 
   it("bubbles align to their own start edge, not the panel's", async () => {
@@ -582,12 +582,14 @@ describe("while a reply is on its way, in Hebrew", () => {
   // Omer, 2026-10-27: one employee is typing, not a plural "מקלידים".
   // The status line sits right under the employee's name, so it does not
   // repeat it.
-  it("the status says מקליד/ה… under the name; the line in the list says what it is doing", async () => {
+  it("the header keeps its subtitle under the name; the line in the list says what it is doing (demo2 15.12)", async () => {
     const h = await boot({ messages: [] });
     (h.shadow.querySelector(".sug-b") as HTMLButtonElement).click();
     await new Promise((r) => setTimeout(r, 5));
     expect(h.shadow.querySelector(".hd-nm")!.textContent).toBe("עוזר החנות");
-    expect(h.shadow.querySelector(".hd-st")!.textContent).toBe("מקליד/ה…");
+    // "מקליד/ה…" beside the line said it twice.
+    expect(h.shadow.querySelector(".hd-st")!.textContent).not.toBe("מקליד/ה…");
+    expect(h.shadow.querySelector(".hd-st")!.textContent).toBe("עונה מיד");
     // Nothing from the server about the step yet: the line's plainest words (Omer, 15.12).
     expect(h.shadow.querySelector(".onit")!.textContent).toBe("עובדים על זה…");
     expect(h.shadow.querySelector(".skb")).not.toBeNull();

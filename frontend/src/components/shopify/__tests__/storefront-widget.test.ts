@@ -726,11 +726,12 @@ describe("★★ once a person has the conversation, nothing says the bot is typ
     { id: "m2", direction: "OUTBOUND", body: "Hello!", messageType: "text", author: null, authorKind: "ai", createdAt: "2026-11-28T17:00:05.000Z", commerce: null },
   ];
 
-  it("with the bot: a message draws the dots and \"Typing…\" (the control)", async () => {
+  it("with the bot: a message draws the waiting rows; the header keeps its subtitle (the control; demo2 15.12)", async () => {
     const h = await boot({ messages: history });
     await send(h, "one more question");
     expect(dots(h)).not.toBeNull();
-    expect(status(h)).toBe("Typing…");
+    // The line in the chat says what the bot is doing; "Typing…" beside it said it twice.
+    expect(status(h)).toBe("Replies right away");
   });
 
   it("★★ after \"talk to a person\": the next message draws no dots and no \"Typing…\"", async () => {
@@ -751,7 +752,7 @@ describe("★★ once a person has the conversation, nothing says the bot is typ
     await send(h, "hello?");
     expect(h.post.mock.calls.some(([p]) => String(p).endsWith("/message"))).toBe(true);
     expect(dots(h)).toBeNull();
-    expect(status(h)).not.toBe("Typing…");
+    expect(status(h)).toBe("Replies right away");
   });
 
   it("★★ the dots already showing go when a poll finds the conversation with a person", async () => {
@@ -765,7 +766,7 @@ describe("★★ once a person has the conversation, nothing says the bot is typ
     expect(dots(h)).not.toBeNull();
     await new Promise((r) => setTimeout(r, 1700));
     expect(dots(h)).toBeNull();
-    expect(status(h)).not.toBe("Typing…");
+    expect(status(h)).toBe("Replies right away");
   });
 });
 
@@ -2032,11 +2033,12 @@ describe("★★ design 7's panel (live widget L2)", () => {
     expect(av.querySelector(".hd-dot")).toBeTruthy();
   });
 
-  it("while a reply is on its way the status says so", async () => {
+  it("while a reply is on its way the line in the chat says so, and the header keeps its subtitle (demo2 15.12)", async () => {
     const h = await boot({ messages: [] });
     (h.shadow.querySelector(".sug-b") as HTMLButtonElement).click();
     await new Promise((r) => setTimeout(r, 5));
-    expect(h.shadow.querySelector(".hd-st")!.textContent).toBe("Typing…");
+    expect(h.shadow.querySelector(".onit")).not.toBeNull();
+    expect(h.shadow.querySelector(".hd-st")!.textContent).toBe("Replies right away");
   });
 
   it("the visitor's bubble takes the ink that reads on the main colour; the assistant's reply is text", async () => {
@@ -2044,8 +2046,8 @@ describe("★★ design 7's panel (live widget L2)", () => {
     const sheet = sheetOf(h.shadow);
     expect(sheet).toContain(".panel[data-look='gotcha'] .row[data-me='1'] .bub{background:#f5e6c8;color:#2B2622;");
     expect(sheet).toContain(".panel[data-look='gotcha'] .row[data-me='0'] .bub{background:none;");
-    expect(sheet).toContain(".panel[data-look='gotcha'] .snd{width:40px;height:40px;border-radius:50%;background:#f5e6c8;color:#2B2622;}");
-    expect(sheet).toContain(".panel[data-look='gotcha'] .snd:disabled{opacity:1;background:#D6CCBF;");
+    expect(sheet).toContain(".panel[data-look='gotcha'] .snd{width:34px;height:34px;border-radius:50%;background:#f5e6c8;color:#2B2622;}");
+    expect(sheet).toContain(".panel[data-look='gotcha'] .snd:disabled{opacity:1;background:#E3DBD0;");
   });
 
   it("questions are rows with an arrow, none bordered as a chip", async () => {
@@ -2077,6 +2079,24 @@ describe("★★ design 7's panel (live widget L2)", () => {
   it("a host that cannot start a fresh conversation is not offered one (the storefront)", async () => {
     const h = await boot({ messages: [] });
     expect(h.shadow.querySelector('[data-act="new"]')).toBeNull();
+  });
+
+  it("★ the composer (mockup 9): the photo button inside the field at the start, send at the end, grey until there is text", async () => {
+    const h = await boot();
+    const cmp = h.shadow.querySelector("form.cmp") as HTMLElement;
+    const kids = Array.from(cmp.children).filter((c) => !(c as HTMLElement).hidden).map((c) => c.className);
+    expect(kids[kids.length - 2]).toBe("ta");
+    expect(kids[kids.length - 1]).toBe("snd");
+    const send = h.shadow.querySelector(".snd") as HTMLButtonElement;
+    expect(send.disabled).toBe(true);
+    const ta = h.shadow.querySelector("textarea") as HTMLTextAreaElement;
+    ta.value = "hi";
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(send.disabled).toBe(false);
+    const css = Array.from(h.shadow.querySelectorAll("style")).map((x) => x.textContent).join("");
+    // No line above it; 16px text (no iOS zoom); four lines of 22px at most.
+    expect(css).toContain(".panel[data-look='gotcha'] .ft{border-top:0;");
+    expect(css).toMatch(/\.panel\[data-look='gotcha'\] \.ta\{[^}]*max-height:100px;line-height:22px;font-size:16px;/);
   });
 
   it("★ Powered by: the words and our logo, linked to gotcha.co.il", async () => {
@@ -2367,7 +2387,7 @@ describe("★★ the visitor's language (live widget L7, W10)", () => {
     const panel = h.shadow.querySelector(".panel")!;
     expect(panel.getAttribute("lang")).toBe("he");
     expect(panel.getAttribute("dir")).toBe("rtl");
-    expect(h.shadow.querySelector("textarea")!.getAttribute("placeholder")).toBe("אפשר לשאול אותנו הכל");
+    expect(h.shadow.querySelector("textarea")!.getAttribute("placeholder")).toBe("כתבו הודעה…");
     expect(h.shadow.querySelector('[data-act="close"]')!.getAttribute("aria-label")).toBe("מזעור");
     expect(textsCalls(h)).toEqual([[expect.stringMatching(/\/texts$/), { locale: "he" }, "opaque-session-token"]]);
     // The tools move to the Hebrew corner: the stylesheet follows the direction.
@@ -2505,6 +2525,37 @@ describe("product card: compact options", () => {
   const opt = (sh: ShadowRoot, text: string) => optionNamed(sh, text) as HTMLOptionElement;
   const add = (sh: ShadowRoot) => Array.from(sh.querySelectorAll("button")).find((b) => b.textContent === "Add to cart") as HTMLButtonElement;
   const picture = (sh: ShadowRoot) => (sh.querySelector(".card-im") as HTMLImageElement).getAttribute("src");
+
+  it("★ the dots come first, then the select, whatever order the store keeps its options in (Pandora 1425, demo2 15.12)", async () => {
+    const flip = (p: any) => ({ ...p, optionNames: ["Size", "Color"], variants: p.variants.map((v: any) => ({ ...v, options: [v.options[1], v.options[0]] })) });
+    const { shadow } = await harness(flip(shoe()));
+    const rows = Array.from(shadow.querySelectorAll(".og")).map((r) => (r.querySelector(".sws") ? "dots" : r.querySelector("select") ? "select" : "?"));
+    expect(rows).toEqual(["dots", "select"]);
+    // Picks still land on the right option: a colour, then a size, makes the variant.
+    dot(shadow, "Navy").click();
+    const s = shadow.querySelector("select.sel-s") as HTMLSelectElement;
+    s.value = "38";
+    s.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(add(shadow).disabled).toBe(false);
+  });
+
+  it("★ selectedOptions: what the shopper named opens chosen, a whole one as the variant (demo2 15.12)", async () => {
+    const a = await harness(shoe({ selectedOptions: { color: "Navy", Size: "38" } }));
+    expect(dot(a.shadow, "Navy").getAttribute("aria-pressed")).toBe("true");
+    expect((a.shadow.querySelector("select.sel-s") as HTMLSelectElement).value).toBe("38");
+    expect(add(a.shadow).disabled).toBe(false);
+  });
+
+  it("★ selectedOptions: a part opens that part chosen; a value the card lacks is dropped, never guessed", async () => {
+    const a = await harness(shoe({ selectedOptions: { Color: "Navy" } }));
+    expect(dot(a.shadow, "Navy").getAttribute("aria-pressed")).toBe("true");
+    expect((a.shadow.querySelector("select.sel-s") as HTMLSelectElement).value).toBe("");
+    expect(add(a.shadow).disabled).toBe(true);
+    document.body.innerHTML = "";
+    const b = await harness(shoe({ selectedOptions: { Color: "Gold", Size: "38" } }));
+    expect(b.shadow.querySelectorAll('.sw[aria-pressed="true"]')).toHaveLength(0);
+    expect((b.shadow.querySelector("select.sel-s") as HTMLSelectElement).value).toBe("38");
+  });
 
   it("4 colours x 7 sizes: two rows, 4 dots and a select of 7 sizes - never 28 combinations", async () => {
     const { shadow } = await harness(shoe());
