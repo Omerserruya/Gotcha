@@ -919,6 +919,30 @@ export const repliedBefore = (history: Array<{ direction?: string; senderName?: 
  * the customer can read). Every other channel's app opens only an encoded one.
  */
 export const READABLE_LINK_CHANNELS = new Set(["WEBCHAT", "SHOPIFY_LIVE_CHAT"]);
+/** A product page's address without its query, fragment, trailing slash or percent-encoding, for comparing. */
+const pageKey = (u: string): string => {
+  let x = String(u ?? "").trim().replace(/[)\].,!?:;'"׳״]+$/u, "");
+  try { x = decodeURI(x); } catch { /* as it is */ }
+  return x.replace(/[?#].*$/, "").replace(/\/+$/, "").replace(/^https?:\/\/(?:www\.)?/i, "").toLowerCase();
+};
+/** The reply without the links of the products its cards show (each card carries its own); a colon left before a cut
+ * link goes too. Links of anything else stay. */
+export function withoutCardLinks(reply: string, cards: Array<{ messageType?: string; metadata?: unknown }>): { text: string; dropped: number } {
+  const carded = new Set<string>();
+  for (const c of cards) {
+    if (!/product/i.test(String(c?.messageType ?? ""))) continue;
+    for (const u of JSON.stringify(c?.metadata ?? {}).match(/https?:\/\/[^"\s\\]+/g) ?? []) if (/\/products?\//i.test(u)) carded.add(pageKey(u));
+  }
+  if (!carded.size) return { text: reply, dropped: 0 };
+  let dropped = 0;
+  const text = reply.replace(/\s*[:：]?\s*(https?:\/\/[^\s<>"]+)/g, (all, url: string) => {
+    if (!carded.has(pageKey(url))) return all;
+    dropped++;
+    return " ";
+  }).replace(/[ \t]{2,}/g, " ").replace(/ +([.!?,])/g, "$1").trim();
+  return text ? { text, dropped } : { text: reply, dropped: 0 };
+}
+
 export function outboundLinks(text: string, channel: unknown): string {
   return READABLE_LINK_CHANNELS.has(String(channel ?? "").toUpperCase()) ? readableLinks(String(text ?? "")) : encodedLinks(text);
 }
@@ -2248,6 +2272,14 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       // rerun of 4a1bcae81, Strongful c3409338 turn 3: "כן, יש את הטייץ המתרחב בצבע חום" after Lisse and Astra flared):
       // which one, by its name, so its card can follow.
       if (!o.handoff && VARIANT_ASK.test(incoming) && lastReplyItems.length >= 2 && namedInReply(o.reply, lastReplyItems).length === 0) st.push(`the customer asks about a size or colour after you showed several products (${lastReplyItems.map((x) => x.title).slice(0, 3).join(" | ")}): say which of them by its name in the answer`);
+      // Look-alikes from her picture, one singled out (2026-12-15, Omer's dev retest 37ad7734: "הנה הקישור לג׳קט בומבר
+      // דאלי" over the cards of both look-alikes): every option by its name, or a question which one. Soft: one re-ask.
+      const lookAlikes = matched?.confidence === "medium" && matched.products.length >= 2 && !matched.look?.length
+        ? matched.products.map((p) => ({ ref: String(p.productId), title: String(p.title) })) as ShownProduct[] : [];
+      if (!o.handoff && lookAlikes.length) {
+        const named = namedInReply(o.reply, lookAlikes);
+        if (named.length > 0 && named.length < lookAlikes.length) st.push(`style: the customer's picture is one of several look-alike products (${lookAlikes.map((x) => x.title).join(" | ")}), and the reply names only ${named.map((x) => x.title).join(" | ")} as if it were the item: name every option and let the customer say which one it is`);
+      }
       if (!o.handoff && offersSearch(o.reply)) st.push("the reply asks whether to search or check: do not ask, search now with the product search tool and answer with what it finds");
       if (!o.handoff && selfPromise(o.reply)) st.push("the reply promises to search, check or come back later; there is no later: search now with the tools, answer from the context, or set handoff");
       if (!o.handoff && DEAD_CHOICE.test(o.reply) && !namesAnOption(o.reply)) st.push("the reply asks which option fits but names none: name the closest options from the context (their names), or ask what the customer needs");
@@ -3264,6 +3296,12 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   if (!structuredMessages.length && reply && !handoff && CARD_TALK.test(reply)) {
     const cut = withoutCardTalk(reply);
     if (cut && cut !== reply) { reply = cut; (trace as any).cardTalkCut = true; }
+  }
+  // A product's link pasted in the text beside its card (2026-12-15, Omer's dev retest 37ad7734: the raw link with its
+  // tracking, then the carousel with the same link): the card carries it, the text does not.
+  if (structuredMessages.length && reply && !handoff) {
+    const cut = withoutCardLinks(reply, structuredMessages);
+    if (cut.dropped) { reply = cut.text; (trace as any).cardLinkCut = cut.dropped; }
   }
   if (!(trace as any).cardIds && Array.isArray(out?.products) && (out!.products as unknown[]).length) (trace as any).cardIds = { given: (out!.products as unknown[]).length, why: "why" in cardChoice ? cardChoice.why : "no_pick" };
   // Not "cards": v2's trace.cards is its list of PRODUCT_n keys, and the replay report reads both.

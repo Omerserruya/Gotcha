@@ -4828,3 +4828,57 @@ describe("★ B 2026-12-15 (Support's audit): part answered, the rest to the tea
     expect(r.handoff).not.toBeNull();
   });
 });
+
+describe("★ Omer's dev retest 2026-12-15 (5f911a6e, 37ad7734): look-alikes as options; no product link beside its card", () => {
+  beforeEach(() => { process.env.MESSAGING_CARDS = "on"; delete process.env.MESSAGING_CARDS_TENANTS; });
+  afterEach(() => { delete process.env.MESSAGING_CARDS; });
+  const MP4 = "/api/uploads/a8302484-de95-4e9d-bb74-a604dfdf6055.mp4";
+  const LUNA = "ג'קט לונה חום כהה", DALI = "ג'קט בומבר דאלי חום כהה";
+  const storyTurn = (replies: string[]) => {
+    H.stores = [];
+    const video = vi.fn(async () => ({ status: "ok", cached: true, described: null, transcript: null, match: { confidence: "medium", products: [{ productId: "2889", title: LUNA }, { productId: "2849", title: DALI }], reason: "" } }));
+    const d = deps(replies.map((reply, i) => respond({ reply, claims: [] }, i ? `r${i + 1}` : undefined)), { knowledge: vi.fn(async () => ""), businessLanguage: async () => "he", images: vi.fn(async () => ({ parts: [], attached: [], failed: [] })) as any, visual: { video, confirmed: async () => [] } } as any);
+    H.history = [{ id: "s1", direction: "INBOUND", body: "הי מה הקישור לגקטטט המהמם?❤️❤️", messageType: "text", mediaUrl: null, metadata: { igContext: { kind: "story_reply", mediaId: "17938897911147462", mediaType: "video", mediaUrl: MP4 } }, createdAt: new Date() }];
+    return d;
+  };
+  const ctx = (d: any) => JSON.stringify((d.generate.mock.calls[0] as any[])[0].messages);
+  it("★ the note: options named, never one singled out even for 'the link'; the link is on the card", async () => {
+    const d = storyTurn(["נראה שזה אחד משני אלה: ג׳קט לונה חום כהה או ג׳קט בומבר דאלי חום כהה ❤️ הקישורים בכרטיסים."]);
+    await runV3Turn({ ...IN, incomingMessage: "הי מה הקישור לגקטטט המהמם?❤️❤️" } as any, d);
+    expect(ctx(d)).toContain("not even when the customer asks for");
+    expect(ctx(d)).toContain("never write a product link in the text");
+  });
+  it("★ turn 5f911a6e's shape (both named): sent as it is, one call", async () => {
+    const d = storyTurn([`הג׳קטים המהממים הם ג׳קט לונה חום כהה וג׳קט בומבר דאלי חום כהה ❤️`]);
+    const r = await runV3Turn({ ...IN, incomingMessage: "הי מה הקישור לגקטטט המהמם?❤️❤️" } as any, d);
+    expect(d.generate).toHaveBeenCalledTimes(1);
+    expect(r.reply).toContain("לונה");
+    expect(r.reply).toContain("דאלי");
+  });
+  it("★ turn 37ad7734's shape (one singled out): asked again, and the draft that names both goes", async () => {
+    const d = storyTurn([`הנה הקישור לג׳קט בומבר דאלי חום כהה ❤️`, `נראה שזה אחד משני אלה: ג׳קט לונה חום כהה או ג׳קט בומבר דאלי חום כהה ❤️`]);
+    const r = await runV3Turn({ ...IN, incomingMessage: "הי מה הקישור לגקטטט המהמם?❤️❤️" } as any, d);
+    expect(d.generate).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify((d.generate.mock.calls[1] as any)[0].messages.at(-1))).toContain("look-alike products");
+    expect(r.reply).toContain("לונה");
+    expect(r.reply).toContain("דאלי");
+    expect(r.handoff).toBeNull();
+  });
+});
+
+describe("★ withoutCardLinks (2026-12-15): a product's link goes from the text when its card goes", () => {
+  const ENC = "https://demo-store.example/product/%d7%9e%d7%a2%d7%99%d7%9c-%d7%93%d7%90%d7%9c%d7%99/";
+  const card = { messageType: "woo_product_carousel", metadata: { commerce: { products: [{ productId: "2849", permalink: `${ENC}?utm_source=gotcha&utm_medium=instagram` }] } } };
+  it("the carded product's link, any encoding or tracking, with its colon", async () => {
+    const { withoutCardLinks } = await import("../services/reply-engine/v3/engine");
+    const r = withoutCardLinks("הנה הקישור לג׳קט בומבר דאלי: https://demo-store.example/product/%D7%9E%D7%A2%D7%99%D7%9C-%D7%93%D7%90%D7%9C%D7%99/ ❤️", [card]);
+    expect(r.dropped).toBe(1);
+    expect(r.text).toBe("הנה הקישור לג׳קט בומבר דאלי ❤️");
+    expect(withoutCardLinks("ראי כאן: https://demo-store.example/product/מעיל-דאלי", [card]).dropped).toBe(1);
+  });
+  it("another link stays; no product card, nothing changes", async () => {
+    const { withoutCardLinks } = await import("../services/reply-engine/v3/engine");
+    expect(withoutCardLinks("מדיניות: https://demo-store.example/returns", [card])).toEqual({ text: "מדיניות: https://demo-store.example/returns", dropped: 0 });
+    expect(withoutCardLinks(`הנה: ${ENC}`, [{ messageType: "video", metadata: { link: ENC } }]).dropped).toBe(0);
+  });
+});
