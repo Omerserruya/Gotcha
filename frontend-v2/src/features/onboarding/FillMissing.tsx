@@ -4,6 +4,7 @@ import { useTranslations } from 'next-intl';
 import { useState, useTransition, type ReactNode } from 'react';
 
 import type { GapField, JobGap } from '@/api/contracts/onboarding-v2';
+import { typedDir } from '@/lib/typed-dir';
 
 import { addPolicy, editLearned, type AddPolicyResult } from './learned-actions';
 import styles from './Onboarding.module.css';
@@ -114,7 +115,8 @@ export function FillMissing({
             <label key={kind} className={styles.field}>
               <span className={styles.fieldLabel}>{t(kind)}</span>
               <textarea
-                dir="auto"
+                // Empty: the page's direction, so the Hebrew placeholder reads in order.
+                dir={typedDir(policy[kind])}
                 className={styles.textarea}
                 rows={4}
                 placeholder={t('pasteHint')}
