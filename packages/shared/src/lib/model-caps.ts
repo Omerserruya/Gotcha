@@ -144,7 +144,10 @@ export function classifyRefusal(err: any, req: Record<string, any> = {}): Refusa
   if (/function tools with reasoning_effort/i.test(message) && Array.isArray(req.tools) && req.tools.length) {
     return { kind: "tools_effort", effort: /'none'/.test(message) ? "none" : "none" };
   }
-  const param = unsupportedParam(err);
+  // The responses route's wording names the refused value, not the param ("'minimal' is not supported with the
+  // 'gpt-6-luna' model. Supported values are: ..."): the request's own effort, quoted, is the param.
+  const effortQuoted = typeof req.reasoning_effort === "string" && message.includes(`'${req.reasoning_effort}'`) && /supported values are/i.test(message);
+  const param = unsupportedParam(err) ?? (effortQuoted && /unsupported_value|unsupported value/i.test(String(err?.code ?? "") + " " + message) ? "reasoning_effort" : null);
   if (param === "reasoning_effort" && /unsupported_value|unsupported value/i.test(String(err?.code ?? "") + " " + message)) {
     const list = /supported values are:([^.]*)/i.exec(message)?.[1] ?? "";
     const supported = [...list.matchAll(/'([a-z]+)'/gi)].map((m) => m[1]!.toLowerCase());
@@ -160,7 +163,10 @@ export function unsupportedParam(err: any): TunableParam | null {
   const code = String(err?.code ?? err?.error?.code ?? "");
   const message = String(err?.message ?? err?.error?.message ?? "");
   if (!/unsupported_(parameter|value)/i.test(code) && !/unsupported (parameter|value)/i.test(message)) return null;
-  const named = String(err?.param ?? err?.error?.param ?? "") || (/'([a-z_]+)'/i.exec(message)?.[1] ?? "");
+  // The /v1/responses route names it "reasoning.effort" (2026-12-15, dev: gpt-6-luna refused 'minimal' there, never
+  // adapted, and every v3 turn of that process handed over).
+  const raw = String(err?.param ?? err?.error?.param ?? "") || (/'([a-z_.]+)'/i.exec(message)?.[1] ?? "");
+  const named = raw === "reasoning.effort" ? "reasoning_effort" : raw;
   return (TUNABLE_PARAMS as readonly string[]).includes(named) ? (named as TunableParam) : null;
 }
 
@@ -234,9 +240,19 @@ export async function withModelAdaptation<T>(
 ): Promise<T> {
   withDeveloperRole(req);
   applyLearned(model, req, { canUseResponses: !!opts.responses });
-  // A route already learned: straight to /responses. Its errors surface as
-  // they are, never adapted or retried back here (no fallback loop).
-  if (opts.responses && usesResponses(model, req)) return opts.responses(req);
+  // /responses: its errors surface as they are, never retried on chat (no fallback loop). The one exception is an
+  // effort value the model does not take (2026-12-15, dev: 'minimal' on gpt-6-luna came back from /responses, was
+  // never adapted, and every v3 turn of that process handed over): learned, and /responses is asked once more.
+  const responses = opts.responses ? async (r: Record<string, any>): Promise<T> => {
+    try {
+      return await opts.responses!(r);
+    } catch (err) {
+      const refusal = classifyRefusal(err, r);
+      if (refusal?.kind !== "effort_value" || !adapt(model, refusal, r)) throw err;
+      return opts.responses!(r);
+    }
+  } : undefined;
+  if (responses && usesResponses(model, req)) return responses(req);
   const seen = new Set<string>();
   for (let attempt = 0; ; attempt++) {
     try {
@@ -246,7 +262,7 @@ export async function withModelAdaptation<T>(
       if (refusal?.kind === "tools_effort" && opts.responses && wantsReasoning(req)) {
         entryFor(model).toolsNeedResponses = true;
         note(model, "tools with reasoning on chat completions (now via /v1/responses)");
-        return opts.responses(req);
+        return responses!(req);
       }
       const fact = refusal ? JSON.stringify(refusal) : "";
       if (!refusal || seen.has(fact) || !adapt(model, refusal, req)) throw err;
