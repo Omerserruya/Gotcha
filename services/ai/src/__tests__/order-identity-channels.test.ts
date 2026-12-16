@@ -70,14 +70,16 @@ describe("★ a blank selector is no selector (2026-12-16, AMITTA: 7 of 7 lookup
     conversation("WHATSAPP", "972501234567", false);
     const r: any = await run("list_customer_orders", { phone: "+972501234567", email: "", customer_id: "" });
     expect(r.ok).toBe(true);
-    expect(prismaMock.auditLog.create).not.toHaveBeenCalled();
+    // Only the call's own ok row; no security denial.
+    expect(prismaMock.auditLog.create.mock.calls.map((c: any) => c[0].data.action)).toEqual(["adapter.ok.woocommerce.list_customer_orders"]);
+    expect((prismaMock.auditLog.create.mock.calls[0] as any)[0].data.metadata.args).toEqual({ phone: "+972501234567" });
     expect(calls.length).toBeGreaterThan(0);
   });
   it("only blanks: the sender's own phone is filled in", async () => {
     conversation("WHATSAPP", "972501234567", false);
     const r: any = await run("list_customer_orders", { email: "  ", customer_id: "" });
     expect(r.ok).toBe(true);
-    expect(calls.some((c) => c.url.includes("972501234567"))).toBe(true);
+    expect(calls.some((c) => c.url.includes("search=501234567"))).toBe(true);
   });
   it("a real email that is not theirs is still refused", async () => {
     conversation("WHATSAPP", "972501234567", false);
