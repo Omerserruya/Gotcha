@@ -51,10 +51,13 @@ describe("★ the refusal", () => {
     const r = siteChatRefusalOf(facts([web(), shop(false)]), { channel: "SHOPIFY_LIVE_CHAT", accountId: "sc1" });
     expect(r).toMatchObject({ code: "site_chat_in_use", error: "site_chat_in_use", active: { channel: "WEBCHAT", accountId: "wc1", platform: "site", lastSeenHost: "shop.example" } });
   });
-  it("a second shop is refused like any other chat", () => {
+  it("one chat per site: a second shop is never refused, each shop is its own site", () => {
     const other = shop(true, { id: "sc2" }, "other.myshopify.com");
-    const r = siteChatRefusalOf(facts([shop(false), other], true), { channel: "SHOPIFY_LIVE_CHAT", accountId: "sc1" });
-    expect(r).toMatchObject({ code: "site_chat_in_use", active: { accountId: "sc2", shopDomain: "other.myshopify.com" } });
+    expect(siteChatRefusalOf(facts([shop(false), other], true), { channel: "SHOPIFY_LIVE_CHAT", accountId: "sc1" })).toBeNull();
+  });
+  it("a live web chat still blocks a Shopify chat", () => {
+    const r = siteChatRefusalOf(facts([web(), shop(false)], true), { channel: "SHOPIFY_LIVE_CHAT", accountId: "sc1" });
+    expect(r?.code).toBe("site_chat_in_use");
   });
   it("the chat that is already on is not refused against itself", () => {
     expect(siteChatRefusalOf(facts([shop(true)], true), { channel: "SHOPIFY_LIVE_CHAT", accountId: "sc1" })).toBeNull();
@@ -92,6 +95,17 @@ describe("★ the status", () => {
     const st = siteChatStatusOf(facts([web({ isActive: false, connectionStatus: "DISCONNECTED" }), shop(true)], true));
     expect(st.active).toMatchObject({ channel: "SHOPIFY_LIVE_CHAT", platform: "shopify", blocked: null });
     expect(st.inactive).toEqual([expect.objectContaining({ channel: "WEBCHAT", blocked: "shopify_app_embed" })]);
+    expect(st.activeShops.map((c) => c.accountId)).toEqual(["sc1"]);
+  });
+  it("two shops on: both in activeShops, active names the first, neither is inactive", () => {
+    const st = siteChatStatusOf(facts([shop(true), shop(true, { id: "sc2" }, "other.myshopify.com")], true));
+    expect(st.activeShops.map((c) => c.accountId)).toEqual(["sc1", "sc2"]);
+    expect(st.active?.accountId).toBe("sc1");
+    expect(st.inactive).toEqual([]);
+  });
+  it("a workspace without Shopify: active is the web chat, activeShops empty", () => {
+    const st = siteChatStatusOf(facts([web()]));
+    expect(st).toMatchObject({ active: { channel: "WEBCHAT" }, activeShops: [], inactive: [] });
   });
   it("none on: active null", () => {
     expect(siteChatStatusOf(facts([shop(false)])).active).toBeNull();
