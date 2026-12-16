@@ -62,6 +62,9 @@ const GID_RE = /^gid:\/\/shopify\/Order\/(\d+)$/i;
 /** A store may prefix names, e.g. "URB-1006" or "EN1006". */
 const NAMEY_RE = /^[A-Za-z][A-Za-z0-9-]*\d+$/;
 
+/** UPU S10 parcel numbers: RR123456789IL, CP..., LX..., EE... */
+export const PARCEL_TRACKING_RE = /^[A-Z]{2}\d{9}[A-Z]{2}$/i;
+
 export function classifyOrderIdentifier(raw: unknown): OrderIdentifier {
   if (raw === null || raw === undefined) return { kind: "missing" };
 
@@ -70,6 +73,12 @@ export function classifyOrderIdentifier(raw: unknown): OrderIdentifier {
 
   const gid = value.match(GID_RE);
   if (gid) return { kind: "internal_id", id: gid[1], detail: "shopify gid" };
+
+  // A postal parcel number (UPU S10: two letters, nine digits, two letters, e.g. RR123456789IL) is a tracking
+  // number, never an order (2026-12-16, AMITTA: a return's tracking number was looked up as an order number).
+  if (PARCEL_TRACKING_RE.test(value.replace(/[\s-]/g, ""))) {
+    return { kind: "malformed", detail: "that is a parcel tracking number, not an order number; ask the customer for the order number from the order confirmation" };
+  }
 
   // An explicit "#" is the customer's own notation and settles it.
   if (value.startsWith("#")) {

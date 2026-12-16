@@ -10,6 +10,7 @@
  */
 
 import { auditLaneTag } from "../run-lane";
+import { PARCEL_TRACKING_RE } from "./shopify-order-identifier";
 import { prisma, encryptCredentials, decryptCredentials, isShopifyAuthorized, shopifyCapabilityForTool } from "@chatcenter/shared";
 import type { ShopifyCapability } from "@chatcenter/shared";
 import { withErrorCode, type KnownErrorCode } from "../../lib/error-code";
@@ -1170,6 +1171,15 @@ export async function executeAdapterTool(opts: {
       // ones, never asked for (2026-10-14; guest orders carry only these). Shopify's by-customer lookups too (12-16).
       if ((slug === "woocommerce" && toolName === "list_customer_orders") || (slug === "shopify" && guard.SHOPIFY_ORDERS_BY_CUSTOMER.has(toolName))) {
         opts.args = guard.withOwnOrderSelectors(guardIdentity, opts.args as Record<string, any>);
+      }
+      // A parcel tracking number (RR123456789IL) is never an order number (2026-12-16).
+      const ref = (opts.args as any)?.order_id ?? (opts.args as any)?.order_number ?? (opts.args as any)?.order_name;
+      if (ref != null && PARCEL_TRACKING_RE.test(String(ref).trim().replace(/[\s-]/g, ""))) {
+        return {
+          ok: false,
+          failure: "refused",
+          reason: "order_ref_is_tracking: that is a parcel tracking number, not an order number. Ask for the order number as it appears in the order confirmation; never use a tracking number as one.",
+        };
       }
       // From a customer conversation a coupon is only ever a store credit for
       // one of their own orders, limited to its customer (the adapter sets
