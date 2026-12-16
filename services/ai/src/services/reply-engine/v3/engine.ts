@@ -44,6 +44,7 @@ import { assertOrderTargetMatchesTurn, isOrderStateChangingTool } from "../../or
 import { loadState, saveState } from "../state";
 import { buildSurface } from "../surface";
 import { runToolRound, newTurnTools, defaultKnowledge, businessFactsKnowledge, knowledgeTraceScope, type RunnerEnv, type ModelToolCall } from "../tools";
+import { cachedQueryInScript } from "../../query-translation.service";
 import { loadEngineSkills } from "../skills";
 import { recordV3SkillRun, type SkillRunDeps } from "./skill-runs";
 import { readOwnerRules, ownerAddressForm, renderOwnerRules, ownerOpener, openerFor, opensWith, opensLike, ownerQuestionList, withQuestionList, questionListNote, type OwnerOpener } from "../owner-rules";
@@ -1139,15 +1140,33 @@ export function fullTitleIn(text: string, title: string): boolean {
  * "We don't have it" (2026-12-15, AMITTA prod 12-14 09:42: "לא מצאתי בחיפוש צ׳ארם שמתאים במיוחד למזל שור, לים או לחורף"
  * after searches in English that were throttled, timed out or found the wrong items, for charms the store sells).
  */
-const NEG_AVAIL = /(?<![\u0590-\u05FF])(?:אין\s+(?:לנו|אצלנו|בחנות|במבחר)|לא\s+(?:מצאתי|מצאנו|מוכרים|מוכרות|מחזיקים|קיים\s+אצלנו|קיימת\s+אצלנו|נמצא(?:ה|ו)?\s+(?:בחנות|בחיפוש|בקטלוג|אצלנו)))(?![\u0590-\u05FF])|\b(?:we\s+(?:don'?t|do\s+not)\s+(?:have|carry|sell|stock|offer)|(?:i|we)\s+(?:couldn'?t|could\s+not|didn'?t|did\s+not)\s+find|(?:not|isn'?t)\s+something\s+we\s+(?:carry|sell))\b/iu;
+const NEG_AVAIL = /(?<![\u0590-\u05FF])(?:אין\s+(?:לנו|אצלנו|בחנות|במבחר|בקטלוג|באתר)|לא\s+(?:מצאתי|מצאנו|מוכרים|מוכרות|מחזיקים|קיימ?(?:ת|ים|ות)?\s+(?:אצלנו|בחנות|בקטלוג|באתר|במבחר)|נמצא(?:ה|ו)?\s+(?:בחנות|בחיפוש|בקטלוג|אצלנו)|מופיע(?:ה|ים|ות)?\s+(?:בין\s+(?:ה)?מוצרים|בחנות|באתר|בקטלוג|במבחר|אצלנו)))(?![\u0590-\u05FF])|\b(?:we\s+(?:don'?t|do\s+not)\s+(?:seem\s+to\s+)?(?:have|carry|sell|stock|offer)|(?:isn'?t|is\s+not|aren'?t|are\s+not)\s+(?:something\s+)?(?:we\s+)?(?:stocked|carried|sold|available)\s+(?:here|in\s+(?:our|the)\s+(?:store|shop))|(?:i|we)\s+(?:couldn'?t|could\s+not|didn'?t|did\s+not)\s+find|(?:not|isn'?t)\s+something\s+we\s+(?:carry|sell)|(?:is\s+)?not\s+(?:in|part\s+of)\s+our\s+(?:store|shop|catalog(?:ue)?|range|products))\b/iu;
 export const saysNotCarried = (reply: string) => (String(reply ?? "").match(/[^.!?\n]+[.!?]*/g) ?? []).some((x) => NEG_AVAIL.test(x) && !/במלאי|in\s+stock|out\s+of\s+stock/i.test(x));
+/** A store search of the turn, for the per-item rule: its query (and that query in the store's script), and its standing. */
+export interface ItemSearch { queries: string[]; state: string }
+/** Words that say "not carried" or name the store, never the item. */
+const NOT_ITEM = /^(?:לא|אין|לנו|אצלנו|בחנות|החנות|חנות|במבחר|בקטלוג|קטלוג|באתר|מצאתי|מצאנו|בחיפוש|מוכרים|מוכרות|מחזיקים|קיים|קיימת|קיימים|קיימות|מופיע|מופיעה|מופיעים|מופיעות|נמצא|נמצאה|נמצאו|בין|המוצרים|מוצרים|במיוחד|שמתאים|שמתאימה|כרגע|עדיין|גם|או|של|את|עם|הם|היא|הוא|we|don|do|not|have|carry|sell|stock|offer|seem|find|found|could|couldn|didn|did|our|the|store|shop|catalog|catalogue|range|products|in|is|isn|are|aren|any|something|here|currently|right|now)$/i;
+const itemWords = (sentence: string) => (String(sentence ?? "").toLowerCase().match(/[\u0590-\u05FF]+|[a-z]+/g) ?? []).filter((w) => !NOT_ITEM.test(w) && (/[a-z]/.test(w) ? w.length >= 3 : w.length >= 2));
+const bare = (w: string) => (/^[\u0590-\u05FF]/.test(w) && w.length >= 3 ? w.replace(/^[והבלכמש]/, "") : w);
+const sameWord = (a: string, b: string) => { const x = bare(a), y = bare(b); return a === b || x === y || (Math.min(x.length, y.length) >= 4 && (x.startsWith(y) || y.startsWith(x))); };
 /**
- * Such a claim may go only when a store search of the turn came back with results ("hit" or "miss"), and none
- * did not run or came back empty: a timeout, a throttle, an error or zero hits rules nothing out.
+ * The "not carried" sentences no search about their item backs (Supervisor 12-16, dev web chat c8b99ddf: "מסכת שנורקל
+ * לא מופיעה בין המוצרים בחנות" went out with no search for it). Per sentence: a search is about it when a word of its
+ * query (or of that query in the store's script) is a word of the sentence's item. It is backed by such a search that
+ * came back with results none titled with its words ("miss"); a "hit" contradicts it, and one that did not run or
+ * found nothing rules nothing out. A search of a whole mixed message is no search about one item (the caller leaves it out).
  */
-export function notCarriedBacked(states: string[], prefetch: { late: boolean; shown: number }): boolean {
-  if (prefetch.late || states.some((x) => x === "unknown" || x === "empty")) return false;
-  return states.some((x) => x === "hit" || x === "miss") || prefetch.shown > 0;
+export function unbackedNotCarried(reply: string, searches: ItemSearch[], namesReadProduct: (sentence: string) => boolean = () => false): string[] {
+  // Not an item at all (a coupon, a code, a discount, shipping), and a variant or another item said beside a product
+  // read this turn ("יש קמח תורמוס במשקל, לבן מתוק לא מופיע אצלנו": Omer 25.11, the variant rules answer it).
+  const sentences = (String(reply ?? "").match(/[^.!?\n]+[.!?]*/g) ?? []).filter((x) => NEG_AVAIL.test(x) && !/במלאי|in\s+stock|out\s+of\s+stock/i.test(x)
+    && !/(?<![\u0590-\u05FF])[והבל]?(?:קופון|קוד|הנחה|הנחות|משלוח|משלוחים|מבצע)|\b(?:coupon|code|discount|shipping|promo)/iu.test(x) && !namesReadProduct(x));
+  return sentences.filter((x) => {
+    const items = itemWords(x);
+    const about = searches.filter((s) => s.queries.some((q) => (String(q ?? "").toLowerCase().match(/[\u0590-\u05FF]+|[a-z]+/g) ?? []).some((w) => items.some((it) => sameWord(it, w)))));
+    if (!about.length || about.some((s) => s.state !== "miss")) return true;
+    return false;
+  }).map((x) => x.trim());
 }
 /** The reply without its "we don't have" sentences. */
 export const withoutNotCarried = (reply: string) => (String(reply ?? "").match(/(?:https?:\/\/\S+|[^.!?\n]|(?<=\d)\.(?=\d))+[.!?]*/g) ?? []).map((x) => x.trim()).filter((x) => x && !(NEG_AVAIL.test(x) && !/במלאי|in\s+stock|out\s+of\s+stock/i.test(x))).join(" ").trim();
@@ -2189,6 +2208,19 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const rulesText = [renderOwnerRules(ownerRules), config.customInstructions, config.instructions].filter((x) => typeof x === "string" && x.trim()).join("\n");
   if (rulesText) sources.set("business_rules", { id: "business_rules", kind: "knowledge", text: rulesText });
   const records: Array<{ tool: string; outcome?: string; decision?: string; args: any; content: string }> = [];
+  // The turn's store searches for the per-item "not carried" rule: the model's, with the query in the store's script
+  // when one was made, and the prefetch's only when its query is one item's (three words at most, not a mixed message).
+  const itemSearches = (): ItemSearch[] => {
+    const out: ItemSearch[] = records.filter((r: any) => r.searchState).map((r: any) => {
+      const q = String(r.args?.query ?? "");
+      let cached: string | null = null;
+      try { cached = cachedQueryInScript(input.tenantId, q, "hebrew") ?? cachedQueryInScript(input.tenantId, q, "arabic"); } catch { cached = null; }
+      return { queries: [q, r.translatedQuery, cached].filter(Boolean) as string[], state: String(r.searchState) };
+    });
+    const pq = String((pf as any).searchedQuery ?? "").trim();
+    if (pq && pq.split(/\s+/).length <= 3) out.push({ queries: [pq], state: (pf.late ?? []).includes("products") ? "unknown" : pf.searched == null ? "unknown" : pf.searched > 0 ? "miss" : "empty" });
+    return out;
+  };
   // The courier, read by the code on a delivery question (2026-11-30, replay of Teva's turn on 0e47bfcb: the model read
   // the order only and said the courier had no record of it, a fact nothing read). With an order number in her
   // message, the courier is read here, before the model: the order number as the reference, her phone beside it. The
@@ -2537,8 +2569,10 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       const optAsk = o.handoff || !(variantUnread(o.reply) || saysNotKnown(o.reply) || V3_NOT_KNOWN.test(o.reply)) ? null
         : askedOptionsOf(incoming, productOptionLists([...sources.values()].filter((x) => x.kind === "product" || x.kind === "tool").map((x) => x.text)), pf.shown.map((x) => x.title));
       if (optAsk) st.push(`the material the reply states is not the one its options give: the reply says it is not stated, and the options of "${optAsk.p.title}" read in this turn are ${optAsk.p.options.map((x) => `${x.name}: ${x.values.join(", ")}`).join("; ")}. Answer whether it comes in ${optAsk.asked.join(" and ")} from them`);
-      if (!o.handoff && saysNotCarried(o.reply) && !notCarriedBacked(records.map((r: any) => String(r.searchState ?? "")).filter(Boolean), { late: (pf.late ?? []).includes("products"), shown: pf.shown.length })) {
-        st.push("the reply says the store does not have something, and the store search for it did not run, timed out, was throttled or found nothing: that rules nothing out. Never say the store does not have it: name the closest items the searches found, or leave that part out");
+      const notCarried = !o.handoff && saysNotCarried(o.reply) ? unbackedNotCarried(o.reply, itemSearches(), (x) => namedByWord(x, pf.shown).length > 0) : [];
+      if (notCarried.length) {
+        (trace as any).notCarriedUnbacked = notCarried.map((x) => x.slice(0, 120));
+        st.push("the reply says the store does not have something, and no store search for that item came back with results: a search that did not run, timed out, was throttled, found nothing, or searched other words rules nothing out. Never say the store does not have it: search for it by its own name, name the closest items the searches found, or leave that part out");
       }
       const denied = o.handoff ? [] : deniedOptions(o.reply, [...sources.values()].filter((x) => x.kind === "product" || x.kind === "tool").map((x) => x.text));
       if (denied.length) st.push(`the material the reply states is not the one its options give: the reply says a product is not available in "${denied.join(", ")}", and the options read in this turn include it. A variant option from the product's options beats a material word in its title: answer from its options`);
