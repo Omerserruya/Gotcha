@@ -4,7 +4,13 @@ import { EllipsisVertical, Sparkles } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 import { useState, useTransition } from 'react';
 
-import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@/design-system/primitives/overlay/Menu';
+import {
+  Menu,
+  MenuContent,
+  MenuItem,
+  MenuSeparator,
+  MenuTrigger,
+} from '@/design-system/primitives/overlay/Menu';
 import { Sheet, SheetClose, SheetContent } from '@/design-system/primitives/overlay/Dialog';
 import {
   claimConversation,
@@ -116,7 +122,13 @@ export function MobileThreadVerbs({
         </MenuTrigger>
         <MenuContent align="end" side="bottom">
           {!mine && !resolved ? (
-            <MenuItem onSelect={() => (greeting === false ? run(() => claimConversation(conversationId)) : setSheet('claim'))}>
+            <MenuItem
+              onSelect={() =>
+                greeting === false
+                  ? run(() => claimConversation(conversationId))
+                  : setSheet('claim')
+              }
+            >
               {verbs('claim')}
             </MenuItem>
           ) : null}

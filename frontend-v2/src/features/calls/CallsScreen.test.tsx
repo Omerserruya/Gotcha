@@ -41,7 +41,12 @@ vi.mock('./actions', () => ({ startCall }));
 /* The browser phone (13.12): a stand-in whose `place` is a spy - no Device, no microphone. */
 const place = vi.hoisted(() => vi.fn());
 vi.mock('./phone/BrowserPhone', () => ({
-  useBrowserPhone: () => ({ state: { phase: 'idle' }, place, hangup: vi.fn(), toggleMute: vi.fn() }),
+  useBrowserPhone: () => ({
+    state: { phase: 'idle' },
+    place,
+    hangup: vi.fn(),
+    toggleMute: vi.fn(),
+  }),
 }));
 beforeEach(() => {
   startCall.mockReset();

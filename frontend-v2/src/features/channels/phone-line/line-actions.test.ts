@@ -53,7 +53,10 @@ describe('★ saving a line', () => {
     put.mockRejectedValue(
       new ApiError({ kind: 'validation', status: 400, developerMessage: 'invalid_default_agent' }),
     );
-    expect(await saveLineRouting('vc1', routing)).toEqual({ ok: false, reason: 'invalid_default_agent' });
+    expect(await saveLineRouting('vc1', routing)).toEqual({
+      ok: false,
+      reason: 'invalid_default_agent',
+    });
     put.mockRejectedValue(new ApiError({ kind: 'not_found', status: 404 }));
     expect(await saveLineRouting('vc1', routing)).toEqual({ ok: false, reason: 'gone' });
   });
@@ -62,7 +65,10 @@ describe('★ saving a line', () => {
 describe('★★ a member’s mobile', () => {
   it('yours goes through your account, in E.164', async () => {
     patch.mockResolvedValue({});
-    expect(await saveMemberPhone('u1', ' +972 50-123-4567 ')).toEqual({ ok: true, phone: '+972501234567' });
+    expect(await saveMemberPhone('u1', ' +972 50-123-4567 ')).toEqual({
+      ok: true,
+      phone: '+972501234567',
+    });
     expect(patch.mock.calls[0]![0].endpoint.path).toBe('/api/account');
     expect(patch.mock.calls[0]![0].body).toEqual({ phoneNumber: '+972501234567' });
   });

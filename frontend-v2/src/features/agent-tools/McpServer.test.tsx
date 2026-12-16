@@ -21,7 +21,11 @@ vi.mock('./agent-tools-actions', () => actions);
 vi.mock('@/i18n/navigation', () => ({ useRouter: () => router }));
 vi.mock('next-intl/server', () => ({
   getTranslations: async (namespace: string) =>
-    createTranslator({ locale: 'en', messages: { capabilities: capEn }, namespace: namespace as 'capabilities' }),
+    createTranslator({
+      locale: 'en',
+      messages: { capabilities: capEn },
+      namespace: namespace as 'capabilities',
+    }),
   getFormatter: async () => ({
     dateTime: (d: Date) => d.toISOString().slice(0, 16).replace('T', ' '),
   }),
@@ -75,8 +79,14 @@ describe('★★ each server state says where it stands', () => {
   });
 
   it('a rejection shows our reason', async () => {
-    await detail({ status: 'REJECTED', rejectionReason: 'Not reachable from the internet', tools: [] });
-    expect(screen.getByTestId('mcp-rejected-reason')).toHaveTextContent('Not reachable from the internet');
+    await detail({
+      status: 'REJECTED',
+      rejectionReason: 'Not reachable from the internet',
+      tools: [],
+    });
+    expect(screen.getByTestId('mcp-rejected-reason')).toHaveTextContent(
+      'Not reachable from the internet',
+    );
     expect(screen.getByTestId('mcp-edit')).toHaveTextContent(o.mcp.editAndSend);
   });
 
@@ -164,7 +174,9 @@ describe('★★ Do it · Ask me · Never per tool', () => {
   it('★ a stored "execute" the ceiling forbids is still shown as current', () => {
     level({ risk: 'money', level: 'execute' });
     expect(screen.getByTestId('level-get_order-execute')).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByTestId('level-why-get_order')).toHaveTextContent(capEn.choice.storedAutomatic);
+    expect(screen.getByTestId('level-why-get_order')).toHaveTextContent(
+      capEn.choice.storedAutomatic,
+    );
   });
 });
 
@@ -227,11 +239,22 @@ describe('★★ connecting a server', () => {
     expect(screen.getByTestId('mcp-secret')).toHaveValue('');
     await act(async () => fireEvent.click(screen.getByTestId('mcp-send')));
     // Nothing about the sign-in changed: no auth goes, so the server is not re-queued.
-    expect(actions.editMcpServer).toHaveBeenCalledWith('srv_1', expect.objectContaining({ secret: '' }), false);
+    expect(actions.editMcpServer).toHaveBeenCalledWith(
+      'srv_1',
+      expect.objectContaining({ secret: '' }),
+      false,
+    );
   });
 
   it('★ v1: a new header name needs its value; the stored one belongs to the old name', async () => {
-    render(wrap(<McpServerForm server={server({ auth: { kind: 'header', headerName: 'X-Key', hasSecret: true } })} onCancel={() => {}} />));
+    render(
+      wrap(
+        <McpServerForm
+          server={server({ auth: { kind: 'header', headerName: 'X-Key', hasSecret: true } })}
+          onCancel={() => {}}
+        />,
+      ),
+    );
     type('mcp-header-name', 'X-Other');
     await act(async () => fireEvent.click(screen.getByTestId('mcp-send')));
     expect(actions.editMcpServer).not.toHaveBeenCalled();

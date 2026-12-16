@@ -18,9 +18,13 @@ vi.mock('@/shell/require-console', () => ({
 }));
 vi.mock('@/features/agent-tools/load-agent-tools', () => load);
 vi.mock('@/features/agent-tools/McpQueue', () => ({
-  McpQueue: ({ servers, sentAt }: { servers: { id: string }[]; sentAt: Record<string, string> }) => (
-    <div data-testid="queue" data-count={servers.length} data-sent={JSON.stringify(sentAt)} />
-  ),
+  McpQueue: ({
+    servers,
+    sentAt,
+  }: {
+    servers: { id: string }[];
+    sentAt: Record<string, string>;
+  }) => <div data-testid="queue" data-count={servers.length} data-sent={JSON.stringify(sentAt)} />,
 }));
 vi.mock('next-intl/server', () => ({
   getTranslations: async (namespace: 'console.toolsQueue') =>
@@ -59,7 +63,10 @@ describe('★★ /system/tools', () => {
   });
 
   it('the queue, each send time formatted here on the server', async () => {
-    load.loadPendingServers.mockResolvedValue([pending(), pending({ id: 'srv_2', submittedAt: null })]);
+    load.loadPendingServers.mockResolvedValue([
+      pending(),
+      pending({ id: 'srv_2', submittedAt: null }),
+    ]);
     await open();
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(consoleEn.toolsQueue.title);
     const queue = screen.getByTestId('queue');

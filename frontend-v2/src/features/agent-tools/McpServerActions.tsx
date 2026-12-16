@@ -60,7 +60,9 @@ export function McpServerActions({ server }: { readonly server: McpServer }) {
       <ConfirmedAction
         label={pending ? t('mcp.withdraw') : t('mcp.remove')}
         sentences={[
-          pending ? t('mcp.withdrawFirst', { name: server.name }) : t('mcp.removeFirst', { name: server.name }),
+          pending
+            ? t('mcp.withdrawFirst', { name: server.name })
+            : t('mcp.removeFirst', { name: server.name }),
           ...(pending ? [] : [t('mcp.removeSecond')]),
         ]}
         yes={pending ? t('mcp.withdrawYes') : t('mcp.removeYes')}

@@ -60,16 +60,24 @@ describe("the phone's customer sections", () => {
   });
 
   it('★ previous conversations leave out the one open, and no contact is quiet, not failed', () => {
-    const history = { total: 2, hasMore: false, conversations: [conv('now', true), conv('before')] };
+    const history = {
+      total: 2,
+      hasMore: false,
+      conversations: [conv('now', true), conv('before')],
+    };
     expect(historySection(history, true)).toEqual({ state: 'ok', items: [conv('before')] });
-    expect(historySection({ ...history, conversations: [conv('now', true)] }, true)).toEqual({ state: 'empty' });
+    expect(historySection({ ...history, conversations: [conv('now', true)] }, true)).toEqual({
+      state: 'empty',
+    });
     expect(historySection(null, true)).toEqual({ state: 'failed' });
     expect(historySection(null, false)).toEqual({ state: 'empty' });
   });
 
   it('★ orders: both sources unread is failed, a store that could not answer is failed, none is quiet', () => {
     const read = { byContact: true, byConversation: false };
-    expect(ordersSection(view([]), { byContact: false, byConversation: false })).toEqual({ state: 'failed' });
+    expect(ordersSection(view([]), { byContact: false, byConversation: false })).toEqual({
+      state: 'failed',
+    });
     expect(ordersSection(view([], 'unavailable'), read)).toEqual({ state: 'failed' });
     expect(ordersSection(view([], 'no_orders'), read)).toEqual({ state: 'empty' });
     expect(ordersSection(view([], 'not_connected'), read)).toEqual({ state: 'empty' });
@@ -99,7 +107,11 @@ describe("the phone's customer sections", () => {
 
   it('notes: only published ones still standing; no contact is quiet', () => {
     const shown = notesSection(
-      [note(), note({ id: 'gone', deletedAt: '2026-10-01' }), note({ id: 'ai', status: 'AI_SUGGESTED' })],
+      [
+        note(),
+        note({ id: 'gone', deletedAt: '2026-10-01' }),
+        note({ id: 'ai', status: 'AI_SUGGESTED' }),
+      ],
       true,
     );
     expect(shown).toEqual({ state: 'ok', items: [note()] });

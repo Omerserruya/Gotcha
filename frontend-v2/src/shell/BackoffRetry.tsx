@@ -72,7 +72,13 @@ export function BackoffRetry({
   // A caller with its own look (the workspace gate) brings its class; anyone
   // else gets the design system's primary button.
   return className !== undefined ? (
-    <button type="button" className={className} disabled={resting} data-testid={testid} onClick={onClick}>
+    <button
+      type="button"
+      className={className}
+      disabled={resting}
+      data-testid={testid}
+      onClick={onClick}
+    >
       {words}
     </button>
   ) : (
@@ -80,5 +86,4 @@ export function BackoffRetry({
       {words}
     </Button>
   );
-
 }

@@ -340,7 +340,7 @@
   }
 
   .textarea {
-    resize: vertical;
+    resize: block;
   }
 
   .code {
@@ -449,7 +449,7 @@
   }
 
   /* A phone: the control goes under the tool's words, never a squeezed second column. */
-  @media (max-width: 640px) {
+  @media (width <= 640px) {
     .tool {
       grid-template-columns: minmax(0, 1fr);
     }

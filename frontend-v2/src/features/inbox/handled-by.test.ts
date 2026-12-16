@@ -37,7 +37,9 @@ describe('★★ every word the backend writes into handledBy parses', () => {
   });
 
   it('★ lastMessageDirection degrades the same way', () => {
-    expect(conversationRowSchema.parse(row({ lastMessageDirection: 'SIDEWAYS' })).lastMessageDirection).toBeNull();
+    expect(
+      conversationRowSchema.parse(row({ lastMessageDirection: 'SIDEWAYS' })).lastMessageDirection,
+    ).toBeNull();
   });
 });
 
@@ -58,7 +60,11 @@ describe('★★ one bad row never fails the list', () => {
   });
 
   it('★ a row broken some other way is left out; the rest stay', () => {
-    const rows = conversationRowsSchema.parse([row({ id: 'a' }), row({ id: undefined }), row({ id: 'c', status: 'LIMBO' })]);
+    const rows = conversationRowsSchema.parse([
+      row({ id: 'a' }),
+      row({ id: undefined }),
+      row({ id: 'c', status: 'LIMBO' }),
+    ]);
     expect(rows.map((r) => r.id)).toEqual(['a']);
   });
 
@@ -68,11 +74,21 @@ describe('★★ one bad row never fails the list', () => {
     });
     const { loadInbox } = await import('./load-inbox');
     await loadInbox(undefined, undefined, 'queue').catch(() => undefined);
-    const call = get.mock.calls.find(([args]) => (args as { endpoint: { path: string } }).endpoint.path.includes('/conversations'));
+    const call = get.mock.calls.find(([args]) =>
+      (args as { endpoint: { path: string } }).endpoint.path.includes('/conversations'),
+    );
     expect(call).toBeDefined();
-    const payload = (call![0] as { payload: { parse: (v: unknown) => { data: { id: string; handledBy: unknown }[] } } }).payload;
+    const payload = (
+      call![0] as {
+        payload: { parse: (v: unknown) => { data: { id: string; handledBy: unknown }[] } };
+      }
+    ).payload;
     const page = payload.parse({
-      data: [row({ id: 'a' }), row({ id: 'b', handledBy: 'sandbox' }), row({ id: 'x', status: 'LIMBO' })],
+      data: [
+        row({ id: 'a' }),
+        row({ id: 'b', handledBy: 'sandbox' }),
+        row({ id: 'x', status: 'LIMBO' }),
+      ],
       page: { limit: 25, hasMore: false, nextCursor: null },
     });
     expect(page.data.map((r) => [r.id, r.handledBy])).toEqual([
@@ -104,7 +120,10 @@ describe('★★ and each reads sensibly', () => {
   it('the menu treats the AI’s pauses as the AI driving (Stop AI, not Assign to me)', () => {
     const viewer = { meId: 'me', role: 'ADMIN', hasColleagues: true };
     for (const handledBy of ['sandbox', 'awaiting_approval']) {
-      const plan = menuPlan([{ id: 'c1', status: 'OPEN', assignedAgentId: null, handledBy }], viewer);
+      const plan = menuPlan(
+        [{ id: 'c1', status: 'OPEN', assignedAgentId: null, handledBy }],
+        viewer,
+      );
       expect(plan.stopAi).toEqual(['c1']);
       expect(plan.assignToMe).toEqual([]);
     }

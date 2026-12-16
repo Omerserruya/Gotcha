@@ -230,7 +230,7 @@
     color: var(--intent-blocked-text);
   }
 
-  @media (max-width: 560px) {
+  @media (width <= 560px) {
     .row {
       grid-template-columns: minmax(0, 1fr) auto;
       row-gap: 6px;

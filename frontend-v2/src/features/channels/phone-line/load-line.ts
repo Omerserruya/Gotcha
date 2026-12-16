@@ -48,11 +48,16 @@ export async function loadPhoneLine(id: string): Promise<PhoneLineRead> {
   const api = serverApi();
   let routing: VoiceRouting;
   try {
-    routing = await api.get({ endpoint: voiceChannelEndpoints.routing(id), payload: voiceRoutingSchema });
+    routing = await api.get({
+      endpoint: voiceChannelEndpoints.routing(id),
+      payload: voiceRoutingSchema,
+    });
   } catch (cause) {
     if (isApiError(cause) && cause.status === 404) return { kind: 'gone' };
     if (isApiError(cause) && cause.status === 403) return { kind: 'forbidden' };
-    logger.warn('channels.phone_line_failed', { status: isApiError(cause) ? cause.status : undefined });
+    logger.warn('channels.phone_line_failed', {
+      status: isApiError(cause) ? cause.status : undefined,
+    });
     return { kind: 'failed' };
   }
 
@@ -78,7 +83,9 @@ export async function loadPhoneLine(id: string): Promise<PhoneLineRead> {
 
   const line = lines.find((l) => l.id === id);
   const identity =
-    line?.numbers.find((n) => n.phoneNumber)?.phoneNumber?.trim() || line?.friendlyName?.trim() || null;
+    line?.numbers.find((n) => n.phoneNumber)?.phoneNumber?.trim() ||
+    line?.friendlyName?.trim() ||
+    null;
 
   return {
     kind: 'ok',

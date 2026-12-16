@@ -26,7 +26,9 @@ import navigation from '@/i18n/messages/en/navigation.json';
 const get = vi.hoisted(() => vi.fn());
 vi.mock('server-only', () => ({}));
 vi.mock('@/api/client/server-api', () => ({ serverApi: () => ({ get }) }));
-vi.mock('@/observability/logger', () => ({ logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() } }));
+vi.mock('@/observability/logger', () => ({
+  logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
+}));
 
 const nav = vi.hoisted(() => ({
   notFound: vi.fn(() => {
@@ -89,13 +91,16 @@ beforeEach(() => {
 });
 
 describe('★★ permissions/me answers 429 (or 5xx): the console says so, once', () => {
-  it.each([429, 503, 500] as const)('%s: the door answers "unread", never not-found', async (status) => {
-    answers(status);
-    await expect(requireConsole()).resolves.toBe('unread');
-    expect(get).toHaveBeenCalledTimes(1);
-    expect(nav.notFound).not.toHaveBeenCalled();
-    expect(nav.redirect).not.toHaveBeenCalled();
-  });
+  it.each([429, 503, 500] as const)(
+    '%s: the door answers "unread", never not-found',
+    async (status) => {
+      answers(status);
+      await expect(requireConsole()).resolves.toBe('unread');
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(nav.notFound).not.toHaveBeenCalled();
+      expect(nav.redirect).not.toHaveBeenCalled();
+    },
+  );
 
   it('★★ the layout draws "couldn’t check your access" and a Try again, not the console', async () => {
     answers(429);
@@ -158,12 +163,15 @@ describe('★★ every console page waits for an open door before it reads', () 
     expect(found.length).toBeGreaterThanOrEqual(7);
   });
 
-  it.each(found.map((path) => [path.slice(here.length) || 'page.tsx', path]))('%s', (_name, path) => {
-    const body = readFileSync(path, 'utf8');
-    const fn = body.slice(body.indexOf('export default async function'));
-    const firstAwait = fn.indexOf('await ');
-    expect(fn.slice(firstAwait - 6, firstAwait + 60)).toContain(
-      "if ((await requireConsole()) !== 'open') return null;",
-    );
-  });
+  it.each(found.map((path) => [path.slice(here.length) || 'page.tsx', path]))(
+    '%s',
+    (_name, path) => {
+      const body = readFileSync(path, 'utf8');
+      const fn = body.slice(body.indexOf('export default async function'));
+      const firstAwait = fn.indexOf('await ');
+      expect(fn.slice(firstAwait - 6, firstAwait + 60)).toContain(
+        "if ((await requireConsole()) !== 'open') return null;",
+      );
+    },
+  );
 });

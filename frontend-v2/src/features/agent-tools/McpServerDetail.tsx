@@ -31,14 +31,24 @@ export async function McpServerDetail({ server }: { readonly server: McpServer }
   const t = await getTranslations('capabilities.ownTools');
   const format = await getFormatter();
   const when = (iso: string | null) =>
-    iso ? format.dateTime(new Date(iso), { dateStyle: 'medium', timeStyle: 'short', hourCycle: 'h23' }) : null;
+    iso
+      ? format.dateTime(new Date(iso), {
+          dateStyle: 'medium',
+          timeStyle: 'short',
+          hourCycle: 'h23',
+        })
+      : null;
   const working = server.status === 'READY';
   const live = server.tools.filter((tool) => !tool.gone);
   const gone = server.tools.filter((tool) => tool.gone);
   const fresh = live.filter((tool) => tool.isNew).length;
 
   return (
-    <div className={styles.detail} data-testid={`mcp-server-${server.id}`} data-status={server.status}>
+    <div
+      className={styles.detail}
+      data-testid={`mcp-server-${server.id}`}
+      data-status={server.status}
+    >
       <header className={styles.head}>
         <span className={styles.headTitle}>
           <span className={styles.name}>{server.name}</span>
@@ -122,9 +132,7 @@ export async function McpServerDetail({ server }: { readonly server: McpServer }
 
       {server.tools.length > 0 ? (
         <section className={styles.tools} data-testid="mcp-tools">
-          <h2 className={styles.heading}>
-            {t('mcp.tools.heading', { count: live.length })}
-          </h2>
+          <h2 className={styles.heading}>{t('mcp.tools.heading', { count: live.length })}</h2>
           <p className={styles.body}>{t('mcp.tools.offFirst')}</p>
           {fresh > 0 ? (
             <p className={styles.note} data-testid="mcp-new-count">

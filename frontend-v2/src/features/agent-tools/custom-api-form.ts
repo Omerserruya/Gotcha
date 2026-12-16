@@ -109,7 +109,9 @@ function hostOfTemplate(template: string): string | null {
 export function checkDraft(
   draft: CustomApiDraft,
   { isNew, hasSecrets }: { readonly isNew: boolean; readonly hasSecrets: boolean },
-): { readonly ok: true; readonly input: CustomApiInput } | { readonly ok: false; readonly problems: readonly DraftProblem[] } {
+):
+  | { readonly ok: true; readonly input: CustomApiInput }
+  | { readonly ok: false; readonly problems: readonly DraftProblem[] } {
   const problems: DraftProblem[] = [];
   if (draft.name.trim() === '') problems.push('name');
   const slug = toSlug(isNew ? draft.slug || draft.name : draft.slug);

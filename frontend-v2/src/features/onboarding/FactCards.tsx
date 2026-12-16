@@ -328,7 +328,11 @@ function Card({
           }}
         >
           <label className={styles.itemTitle} htmlFor={fieldId}>
-            {card.missing ? t('missingLabel') : fixing === 'wrong' ? t('wrongLabel') : t('fixLabel')}
+            {card.missing
+              ? t('missingLabel')
+              : fixing === 'wrong'
+                ? t('wrongLabel')
+                : t('fixLabel')}
           </label>
           <textarea
             id={fieldId}

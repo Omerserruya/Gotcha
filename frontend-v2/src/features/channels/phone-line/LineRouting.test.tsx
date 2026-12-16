@@ -23,7 +23,11 @@ const members = [
 ].map((m) => lineMemberSchema.parse(m));
 const teams = [{ id: 'd1', name: 'Support' }];
 
-function renderForm(over: Record<string, unknown> = {}, messages: unknown = channels, locale = 'en') {
+function renderForm(
+  over: Record<string, unknown> = {},
+  messages: unknown = channels,
+  locale = 'en',
+) {
   return render(
     <NextIntlClientProvider locale={locale} messages={{ channels: messages }}>
       <LineRouting
@@ -88,7 +92,9 @@ describe('★★ a phone line’s call routing (Omer, 13.12)', () => {
 
   it('★ forward with nobody to forward to, or someone without a mobile, is said before Save', async () => {
     renderForm({ inboundMode: 'FORWARD_TO_AGENT' });
-    expect(screen.getByTestId('line-inbound-warning')).toHaveTextContent('Pick a person to forward to.');
+    expect(screen.getByTestId('line-inbound-warning')).toHaveTextContent(
+      'Pick a person to forward to.',
+    );
     // Forwarding hides what only answering in the app uses.
     expect(screen.queryByTestId('line-ring-timeout')).toBeNull();
     await userEvent.selectOptions(screen.getByTestId('line-inbound-agent'), 'u3');
@@ -100,7 +106,9 @@ describe('★★ a phone line’s call routing (Omer, 13.12)', () => {
   it('★ agent first rings the inbound person when no one else is picked, and says so', () => {
     renderForm({ outboundMode: 'AGENT_FIRST', defaultAgentId: 'u2' });
     const pick = screen.getByTestId('line-outbound-agent');
-    expect(within(pick).getAllByRole('option')[0]).toHaveTextContent('Same as incoming calls (Dana Cohen)');
+    expect(within(pick).getAllByRole('option')[0]).toHaveTextContent(
+      'Same as incoming calls (Dana Cohen)',
+    );
     expect(screen.queryByTestId('line-outbound-warning')).toBeNull();
     // The person rung, with their mobile, right there.
     expect(screen.getByTestId('member-phone-input')).toHaveValue('+972501110000');
@@ -109,7 +117,9 @@ describe('★★ a phone line’s call routing (Omer, 13.12)', () => {
   it('★★ the mobile agent first rings is set under their name', async () => {
     saveMemberPhone.mockResolvedValue({ ok: true, phone: '+972521234567' });
     renderForm({ outboundMode: 'AGENT_FIRST', agentFirstAgentId: 'u3' });
-    expect(screen.getByTestId('line-outbound-warning')).toHaveTextContent('has no phone number yet');
+    expect(screen.getByTestId('line-outbound-warning')).toHaveTextContent(
+      'has no phone number yet',
+    );
     expect(screen.getByText('Mobile for Yossi Levi')).toBeInTheDocument();
     expect(screen.getByTestId('member-phone-save')).toBeDisabled();
     await userEvent.type(screen.getByTestId('member-phone-input'), '+972 52 123 4567');

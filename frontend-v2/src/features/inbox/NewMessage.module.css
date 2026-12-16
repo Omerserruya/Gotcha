@@ -226,7 +226,7 @@
   .body {
     inline-size: 100%;
     min-block-size: 120px;
-    resize: vertical;
+    resize: block;
     background-color: var(--panel-field);
     border: var(--border-width-thin) solid var(--border-default);
     border-radius: var(--radius-control);

@@ -56,7 +56,10 @@ export function MobileInboxSearch({
 
   const send = (q: string) => {
     sent.current = q;
-    router.replace({ pathname: '/m/inbox', query: { ...kept.current, ...(q === '' ? {} : { q }) } });
+    router.replace({
+      pathname: '/m/inbox',
+      query: { ...kept.current, ...(q === '' ? {} : { q }) },
+    });
   };
   const cancel = () => {
     if (timer.current) clearTimeout(timer.current);

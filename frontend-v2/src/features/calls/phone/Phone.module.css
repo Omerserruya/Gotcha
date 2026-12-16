@@ -5,6 +5,7 @@
    */
   .bar {
     position: fixed;
+    flex-wrap: wrap;
     inset-block-end: var(--space-16);
     inset-inline-end: var(--space-16);
     z-index: var(--z-toast);
@@ -88,10 +89,6 @@
   .hangup {
     border-color: var(--intent-urgent-edge);
     background-color: var(--intent-urgent-text);
-  }
-
-  .bar {
-    flex-wrap: wrap;
   }
 
   /* The app's minimized call: the whole who-area opens the call screen. */

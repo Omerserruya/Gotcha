@@ -38,9 +38,7 @@ vi.mock('server-only', () => ({}));
 /* What happened after each conversation (13.12): one read per tab, mocked; a test below sets it. */
 const afterRead = vi.hoisted(() => ({
   current: { kind: 'ok', byId: {} } as
-    | { kind: 'ok'; byId: Record<string, unknown> }
-    | { kind: 'absent' }
-    | { kind: 'failed' },
+    { kind: 'ok'; byId: Record<string, unknown> } | { kind: 'absent' } | { kind: 'failed' },
   calls: [] as unknown[][],
 }));
 vi.mock('./load-conversation-actions', () => ({

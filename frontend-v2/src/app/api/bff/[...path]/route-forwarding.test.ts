@@ -19,10 +19,17 @@ vi.mock('@/config/env.server', () => ({
     APP_ORIGIN: 'https://app.gotcha.co.il',
   }),
 }));
-vi.mock('@/auth/session-store', () => ({ activeSession: async () => ({ at: 'token', tid: 't1' }) }));
+vi.mock('@/auth/session-store', () => ({
+  activeSession: async () => ({ at: 'token', tid: 't1' }),
+}));
 vi.mock('@/auth/session', () => ({ sessionCookieOptions: () => ({ name: 'gotcha_session' }) }));
-vi.mock('@/support/support-cookie', () => ({ SUPPORT_COOKIE: 'sup', readSupport: async () => null }));
-vi.mock('@/observability/logger', () => ({ logger: { error: vi.fn(), info: vi.fn(), warn: vi.fn() } }));
+vi.mock('@/support/support-cookie', () => ({
+  SUPPORT_COOKIE: 'sup',
+  readSupport: async () => null,
+}));
+vi.mock('@/observability/logger', () => ({
+  logger: { error: vi.fn(), info: vi.fn(), warn: vi.fn() },
+}));
 
 import { GET } from './route';
 
@@ -30,7 +37,9 @@ const PATH = ['api', 'conversations'];
 const context = { params: Promise.resolve({ path: PATH }) };
 
 const sent = async (headers: Record<string, string>) => {
-  const fetch = vi.fn(async () => new Response('{}', { headers: { 'content-type': 'application/json' } }));
+  const fetch = vi.fn(
+    async () => new Response('{}', { headers: { 'content-type': 'application/json' } }),
+  );
   vi.stubGlobal('fetch', fetch);
   await GET(new NextRequest(`http://app.test/api/bff/${PATH.join('/')}`, { headers }), context);
   return (fetch.mock.calls[0] as unknown as [URL, RequestInit])[1].headers as Headers;
@@ -67,7 +76,14 @@ describe('★★ the BFF says who is asking; the browser does not', () => {
   it('★★ off: the browser’s forwarding headers are still never relayed', async () => {
     forward.value = 'off';
     const headers = await sent(BROWSER);
-    for (const name of ['cf-connecting-ip', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'forwarded', 'x-real-ip']) {
+    for (const name of [
+      'cf-connecting-ip',
+      'x-forwarded-for',
+      'x-forwarded-host',
+      'x-forwarded-proto',
+      'forwarded',
+      'x-real-ip',
+    ]) {
       expect(headers.get(name)).toBeNull();
     }
     expect(headers.get('accept')).toBe('application/json');

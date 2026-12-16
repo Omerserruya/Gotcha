@@ -37,8 +37,16 @@ import {
   type AfterWords,
 } from './ConversationAfter';
 
-const afterT = createTranslator({ locale: 'en', messages: { customers }, namespace: AFTER_NAMESPACE as never });
-const activityT = createTranslator({ locale: 'en', messages: { inbox }, namespace: ACTIVITY_NAMESPACE as never });
+const afterT = createTranslator({
+  locale: 'en',
+  messages: { customers },
+  namespace: AFTER_NAMESPACE as never,
+});
+const activityT = createTranslator({
+  locale: 'en',
+  messages: { inbox },
+  namespace: ACTIVITY_NAMESPACE as never,
+});
 const words: AfterWords = {
   t: (key, values) => (afterT as (k: string, v?: unknown) => string)(key, values),
   activity: (key) => (activityT as (k: string) => string)(key),
@@ -73,16 +81,47 @@ describe('★★ what happened after a conversation', () => {
 
   it('the summary first, then each action oldest first, then the live ones marked live', async () => {
     await draw({
-      summary: { status: 'done', text: 'Wants the blue sofa delivered before Friday.', at: '2026-12-13T09:59:00Z' },
+      summary: {
+        status: 'done',
+        text: 'Wants the blue sofa delivered before Friday.',
+        at: '2026-12-13T09:59:00Z',
+      },
       actions: [
-        action({ id: 'live1', phase: 'live', kind: 'tool', labelKey: 'checking_delivery', detail: {}, at: '2026-12-13T09:00:00Z' }),
-        action({ id: 'f1', kind: 'followup_scheduled', detail: { scheduledAt: '2026-12-15T08:00:00Z' }, at: '2026-12-13T10:02:00Z' }),
-        action({ id: 'crm', kind: 'crm_update', integration: 'hubspot', detail: { fields: [{ key: 'lead_status', label: 'Lead status' }, { key: 'budget' }, 'not-a-field'] }, at: '2026-12-13T10:01:00Z' }),
+        action({
+          id: 'live1',
+          phase: 'live',
+          kind: 'tool',
+          labelKey: 'checking_delivery',
+          detail: {},
+          at: '2026-12-13T09:00:00Z',
+        }),
+        action({
+          id: 'f1',
+          kind: 'followup_scheduled',
+          detail: { scheduledAt: '2026-12-15T08:00:00Z' },
+          at: '2026-12-13T10:02:00Z',
+        }),
+        action({
+          id: 'crm',
+          kind: 'crm_update',
+          integration: 'hubspot',
+          detail: {
+            fields: [
+              { key: 'lead_status', label: 'Lead status' },
+              { key: 'budget' },
+              'not-a-field',
+            ],
+          },
+          at: '2026-12-13T10:01:00Z',
+        }),
       ],
     });
     const lines = within(screen.getByTestId('after-c1')).getAllByRole('listitem');
     // Raw textContent keeps the bidi isolates; this compares the words.
-    const isolates = new RegExp(`[${String.fromCharCode(0x2066)}-${String.fromCharCode(0x2069)}]`, 'g');
+    const isolates = new RegExp(
+      `[${String.fromCharCode(0x2066)}-${String.fromCharCode(0x2069)}]`,
+      'g',
+    );
     expect(lines.map((l) => l.textContent?.replace(isolates, ''))).toEqual([
       'Wants the blue sofa delivered before Friday.',
       'Lead updated: Lead status and 1 more',
@@ -91,9 +130,9 @@ describe('★★ what happened after a conversation', () => {
     ]);
     expect(screen.getByTestId('after-action-live1')).toHaveAttribute('data-phase', 'live');
     // The vendor's mark for HubSpot; GOTCHA's own actions draw the kind's icon.
-    expect(screen.getByTestId('after-action-crm').querySelector('img')?.getAttribute('src')).toMatch(
-      /\/integrations\/hubspot\.png$/,
-    );
+    expect(
+      screen.getByTestId('after-action-crm').querySelector('img')?.getAttribute('src'),
+    ).toMatch(/\/integrations\/hubspot\.png$/);
     expect(screen.getByTestId('after-action-f1').querySelector('img')).toBeNull();
   });
 
@@ -102,25 +141,61 @@ describe('★★ what happened after a conversation', () => {
       summary: null,
       actions: [
         action({ id: 'done', kind: 'note' }),
-        action({ id: 'wait', kind: 'meeting_scheduled', status: 'awaiting_approval', approvalId: 'ap9', reason: 'requires_approval', detail: { scheduledAt: '2026-12-14T12:30:00Z' } }),
-        action({ id: 'fail', kind: 'crm_update', status: 'failed', reason: 'crm_auth_failed', integration: 'monday' }),
-        action({ id: 'review', kind: 'crm_update', status: 'awaiting_approval', reason: 'requires_approval' }),
-        action({ id: 'order', phase: 'live', kind: 'order_action', labelKey: 'cancelling_order', integration: 'shopify' }),
-        action({ id: 'skip', kind: 'task', status: 'skipped', reason: 'no_crm_connected', detail: { title: 'Send the quote' } }),
+        action({
+          id: 'wait',
+          kind: 'meeting_scheduled',
+          status: 'awaiting_approval',
+          approvalId: 'ap9',
+          reason: 'requires_approval',
+          detail: { scheduledAt: '2026-12-14T12:30:00Z' },
+        }),
+        action({
+          id: 'fail',
+          kind: 'crm_update',
+          status: 'failed',
+          reason: 'crm_auth_failed',
+          integration: 'monday',
+        }),
+        action({
+          id: 'review',
+          kind: 'crm_update',
+          status: 'awaiting_approval',
+          reason: 'requires_approval',
+        }),
+        action({
+          id: 'order',
+          phase: 'live',
+          kind: 'order_action',
+          labelKey: 'cancelling_order',
+          integration: 'shopify',
+        }),
+        action({
+          id: 'skip',
+          kind: 'task',
+          status: 'skipped',
+          reason: 'no_crm_connected',
+          detail: { title: 'Send the quote' },
+        }),
       ],
     });
     expect(screen.getByTestId('after-action-done')).toHaveTextContent(/^Note recorded$/);
     const approval = screen.getByTestId('after-approval');
     expect(approval).toHaveTextContent('Awaiting approval');
     expect(approval).toHaveAttribute('href', '/approvals?id=ap9');
-    expect(screen.getByTestId('after-action-wait')).toHaveTextContent(/^Call booking for 12\/14 at 12:30Awaiting approval$/);
+    expect(screen.getByTestId('after-action-wait')).toHaveTextContent(
+      /^Call booking for 12\/14 at 12:30Awaiting approval$/,
+    );
     expect(screen.getByTestId('after-action-fail')).toHaveTextContent(
       'Lead updateFailed: The CRM needs to be connected again',
     );
     // After close, "awaiting" is Intelligence review's queue: the state, no link, no repeated reason.
-    expect(screen.getByTestId('after-action-review')).toHaveTextContent(/^Lead updateAwaiting approval$/);
+    expect(screen.getByTestId('after-action-review')).toHaveTextContent(
+      /^Lead updateAwaiting approval$/,
+    );
     expect(screen.getAllByTestId('after-approval')).toHaveLength(1);
-    expect(screen.getByTestId('after-action-order')).toHaveTextContent('Order cancellationDuring the conversation');
+    expect(screen.getByTestId('after-action-order')).toHaveTextContent(
+      'Order cancellationDuring the conversation',
+    );
     expect(screen.getByTestId('after-action-skip')).toHaveTextContent(
       'Task: Send the quoteNot done: No CRM connected',
     );
@@ -159,7 +234,13 @@ describe('★★ what happened after a conversation', () => {
     await draw({
       summary: null,
       actions: [
-        action({ id: 'odd', kind: 'teleport', status: 'pondering', integration: 'acme', labelKey: 'nope' }),
+        action({
+          id: 'odd',
+          kind: 'teleport',
+          status: 'pondering',
+          integration: 'acme',
+          labelKey: 'nope',
+        }),
         { id: 'broken' },
         action({ id: 'ok', kind: 'handover' }),
       ],
@@ -177,7 +258,12 @@ describe('★★ what happened after a conversation', () => {
     await draw({
       summary: { status: 'done', text: 'Short.' },
       actions: [
-        action({ id: 'crm', kind: 'crm_update', detail: { fields: ['a', 'b', 'c', 'd', 'e'].map((key) => ({ key })) }, at: '2026-12-13T09:00:00Z' }),
+        action({
+          id: 'crm',
+          kind: 'crm_update',
+          detail: { fields: ['a', 'b', 'c', 'd', 'e'].map((key) => ({ key })) },
+          at: '2026-12-13T09:00:00Z',
+        }),
         ...many,
       ],
     });
@@ -191,7 +277,9 @@ describe('★★ what happened after a conversation', () => {
     for (const r of KNOWN_REASONS) expect(after.reason[r]).toBeTruthy();
     for (const r of KNOWN_REASONS) expect(customers.card.after.reason[r]).toBeTruthy();
     for (const r of SUMMARY_REASONS) expect(after.summaryReason[r]).toBeTruthy();
-    expect(Object.keys(after.status).sort()).toEqual(Object.keys(customers.card.after.status).sort());
+    expect(Object.keys(after.status).sort()).toEqual(
+      Object.keys(customers.card.after.status).sort(),
+    );
     expect(Object.keys(after.kind).sort()).toEqual(Object.keys(customers.card.after.kind).sort());
     // Every past-tense line has its not-done form, in both languages.
     expect(Object.keys(after.intent).sort()).toEqual(Object.keys(after.kind).sort());

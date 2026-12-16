@@ -13,7 +13,10 @@ vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh }) }));
 
 const show = (locale: 'en' | 'he' = 'en') =>
   render(
-    <NextIntlClientProvider locale={locale} messages={{ common: locale === 'en' ? common : commonHe }}>
+    <NextIntlClientProvider
+      locale={locale}
+      messages={{ common: locale === 'en' ? common : commonHe }}
+    >
       <BackoffRetry />
     </NextIntlClientProvider>,
   );
