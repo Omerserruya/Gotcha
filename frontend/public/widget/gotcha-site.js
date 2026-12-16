@@ -494,6 +494,12 @@ window.__gotchaSiteMount = function (opts) {
         // on only when the server says it, so an older answer changes nothing.
         var ai = res && res.conversation && res.conversation.aiReplies;
         if (typeof ai === "boolean") messages.aiReplies = ai;
+        // The reply's phase (Backend feat/visitor-phase-1215): the poll sends it
+        // beside `data`. Kept as sent - null ends a turn - and absent stays
+        // absent, so the poll fallback draws "searching products" as the socket does.
+        var has = Object.prototype.hasOwnProperty;
+        if (res && has.call(res, "phase")) messages.phase = res.phase;
+        else if (d && !Array.isArray(d) && has.call(d, "phase")) messages.phase = d.phase;
         return messages;
       })
       .catch(function () { return []; });
@@ -607,7 +613,10 @@ window.__gotchaSiteMount = function (opts) {
       return Promise.resolve({ data: { messages: [] } });
     }
     return loadMessages(conversationId).then(function (messages) {
-      return { data: { conversationId: conversationId, isHandedOver: messages.handedOver === true, aiReplies: messages.aiReplies, messages: messages } };
+      var data = { conversationId: conversationId, isHandedOver: messages.handedOver === true, aiReplies: messages.aiReplies, messages: messages };
+      // Passed through only when the poll carried one: the chat reads a missing key as "no news".
+      if (Object.prototype.hasOwnProperty.call(messages, "phase")) data.phase = messages.phase;
+      return { data: data };
     });
   }
 
