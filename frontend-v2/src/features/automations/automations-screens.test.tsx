@@ -1088,7 +1088,10 @@ describe('★★ the new triggers and steps (Backend 972ae66d), edited where the
       try {
         showBuilder(flow());
         expect(screen.getByTestId('builder-add-fab')).toHaveAccessibleName(
-          automationsMessages.builder.addAfter.replace('{step}', automationsMessages.nodes.send_message_text),
+          automationsMessages.builder.addAfter.replace(
+            '{step}',
+            automationsMessages.nodes.send_message_text,
+          ),
         );
         expect(screen.queryByTestId('builder-keys')).toBeNull();
       } finally {
@@ -1110,7 +1113,9 @@ describe('★★ the new triggers and steps (Backend 972ae66d), edited where the
         fireEvent.change(field, { target: { value: 'בדיקת עורך 16.12 (טיוטה)' } });
         fireEvent.keyDown(field, { key: 'Enter' });
         fireEvent.blur(field);
-        expect(screen.getByTestId('builder-name-shown')).toHaveTextContent('בדיקת עורך 16.12 (טיוטה)');
+        expect(screen.getByTestId('builder-name-shown')).toHaveTextContent(
+          'בדיקת עורך 16.12 (טיוטה)',
+        );
       } finally {
         restore();
       }

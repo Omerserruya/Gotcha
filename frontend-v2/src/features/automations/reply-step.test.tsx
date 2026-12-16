@@ -210,4 +210,3 @@ describe('★★ the public reply in several wordings (Omer, 15.12)', () => {
     expect(inspector.queryByTestId('inspector-variant-add')).toBeNull();
   });
 });
-

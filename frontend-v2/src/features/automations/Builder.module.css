@@ -1288,6 +1288,8 @@
 
     .crumbs {
       flex-basis: 100%;
+      flex-wrap: wrap;
+      row-gap: 4px;
     }
 
     .name,
@@ -1296,12 +1298,6 @@
       min-inline-size: 0;
       max-inline-size: 100%;
     }
-
-    .crumbs {
-      flex-wrap: wrap;
-      row-gap: 4px;
-    }
-
 
     /* The status and the run line stay whole; the name gives way. */
     .status,

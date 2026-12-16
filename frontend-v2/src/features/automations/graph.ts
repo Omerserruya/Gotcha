@@ -844,4 +844,3 @@ export function nodesForSave(nodes: readonly AutomationNode[]): AutomationNode[]
     return { ...n, data: kept.length > 0 ? { ...rest, textVariants: kept } : rest };
   });
 }
-

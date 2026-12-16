@@ -596,44 +596,44 @@ export function Builder({
 
   const sidePanel = (
     <>
-          {panel === 'runs' ? (
-            <RunLog automationId={automation.id} canJudge={canJudge} />
-          ) : chosen ? (
-            <Inspector
-              key={chosen.id}
-              node={chosen}
-              graph={graph}
-              trigger={trigger}
-              automationId={automation.id}
-              webhook={webhook}
-              stats={stats?.[chosen.id] ?? null}
-              statsRead={stats !== null}
-              variables={catalog?.variables ?? []}
-              choices={choices}
-              reach={catalog?.context.reach ?? null}
-              /*
+      {panel === 'runs' ? (
+        <RunLog automationId={automation.id} canJudge={canJudge} />
+      ) : chosen ? (
+        <Inspector
+          key={chosen.id}
+          node={chosen}
+          graph={graph}
+          trigger={trigger}
+          automationId={automation.id}
+          webhook={webhook}
+          stats={stats?.[chosen.id] ?? null}
+          statsRead={stats !== null}
+          variables={catalog?.variables ?? []}
+          choices={choices}
+          reach={catalog?.context.reach ?? null}
+          /*
                 The system's own routes keep the channel-type checkboxes: the
                 website chat's and Shopify chat's are known by their one type
                 (`defaultRouteOf`), and accounts would unmake them.
               */
-              channelAccounts={
-                catalog?.context.channelAccounts === true &&
-                automation.origin !== 'setup' &&
-                defaultRouteOf(automation) === null
-              }
-              automationName={name}
-              onNode={(next: AutomationNode) =>
-                setGraph({ ...graph, nodes: graph.nodes.map((n) => (n.id === next.id ? next : n)) })
-              }
-              onGraph={(next: Graph) => {
-                commit(next);
-                if (!next.nodes.some((n) => n.id === chosen.id)) setSelected(null);
-              }}
-              onTrigger={setTrigger}
-            />
-          ) : (
-            <p className={styles.quiet}>{t('builder.pick')}</p>
-          )}
+          channelAccounts={
+            catalog?.context.channelAccounts === true &&
+            automation.origin !== 'setup' &&
+            defaultRouteOf(automation) === null
+          }
+          automationName={name}
+          onNode={(next: AutomationNode) =>
+            setGraph({ ...graph, nodes: graph.nodes.map((n) => (n.id === next.id ? next : n)) })
+          }
+          onGraph={(next: Graph) => {
+            commit(next);
+            if (!next.nodes.some((n) => n.id === chosen.id)) setSelected(null);
+          }}
+          onTrigger={setTrigger}
+        />
+      ) : (
+        <p className={styles.quiet}>{t('builder.pick')}</p>
+      )}
     </>
   );
 
@@ -1151,25 +1151,25 @@ export function Builder({
                     ];
                     const list = (
                       <>
-                          {options.map((o) => (
-                            <ContextMenuItem
-                              key={o.type}
-                              disabled={o.why !== null}
-                              onSelect={() => replace(menuFor, o.type)}
-                              data-testid={`menu-replace-${o.type}`}
-                            >
-                              {t(`nodes.${o.type}` as 'nodes.wait')}
-                            </ContextMenuItem>
-                          ))}
-                          {reasons.map((why) => (
-                            <p
-                              key={why}
-                              className={styles.menuWhy}
-                              data-testid={`menu-replace-why-${why}`}
-                            >
-                              {t(`inspector.typeRefused.${why}`)}
-                            </p>
-                          ))}
+                        {options.map((o) => (
+                          <ContextMenuItem
+                            key={o.type}
+                            disabled={o.why !== null}
+                            onSelect={() => replace(menuFor, o.type)}
+                            data-testid={`menu-replace-${o.type}`}
+                          >
+                            {t(`nodes.${o.type}` as 'nodes.wait')}
+                          </ContextMenuItem>
+                        ))}
+                        {reasons.map((why) => (
+                          <p
+                            key={why}
+                            className={styles.menuWhy}
+                            data-testid={`menu-replace-why-${why}`}
+                          >
+                            {t(`inspector.typeRefused.${why}`)}
+                          </p>
+                        ))}
                       </>
                     );
                     return narrow ? (
@@ -1515,4 +1515,3 @@ function isTextField(el: EventTarget): boolean {
   if (!(el instanceof HTMLInputElement)) return false;
   return !['checkbox', 'radio', 'button', 'submit', 'range', 'color', 'file'].includes(el.type);
 }
-

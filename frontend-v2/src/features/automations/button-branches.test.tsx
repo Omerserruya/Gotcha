@@ -269,9 +269,13 @@ describe('★★ the canvas and the step’s panel', () => {
   it('★★ "+ Link button" adds a link: named so on it, a link field, no branch for it, and it says why', () => {
     show(fresh([{ id: 'yes', type: 'reply', title: 'Yes' }]));
     expect(screen.queryByTestId('inspector-button-type-0')).toBeNull();
-    expect(screen.getByTestId('inspector-button-kind-0')).toHaveTextContent(automationsMessages.inspector.buttonKind.reply);
+    expect(screen.getByTestId('inspector-button-kind-0')).toHaveTextContent(
+      automationsMessages.inspector.buttonKind.reply,
+    );
     fireEvent.click(screen.getByTestId('inspector-add-link'));
-    expect(screen.getByTestId('inspector-button-kind-1')).toHaveTextContent(automationsMessages.inspector.buttonKind.url);
+    expect(screen.getByTestId('inspector-button-kind-1')).toHaveTextContent(
+      automationsMessages.inspector.buttonKind.url,
+    );
     expect(screen.getByLabelText(automationsMessages.inspector.buttonUrl)).toBe(
       screen.getByTestId('inspector-button-url-1'),
     );

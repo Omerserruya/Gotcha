@@ -201,11 +201,7 @@ export function PostPicker({
           ) : null}
 
           <span>
-            <Button
-              size="sm"
-              onClick={() => setDraft([...postIds])}
-              data-testid="post-picker-open"
-            >
+            <Button size="sm" onClick={() => setDraft([...postIds])} data-testid="post-picker-open">
               {postIds.length > 0 ? t('change') : t('choose')}
             </Button>
           </span>
@@ -218,91 +214,103 @@ export function PostPicker({
                 data-testid="post-picker-dialog"
               >
                 <div className={styles.postDialogBody}>
-              {accounts.length > 1 ? (
-                <select
-                  className={styles.postAccount}
-                  value={accountId}
-                  onChange={(e) => setAccountId(e.target.value)}
-                  aria-label={t('account')}
-                  data-testid="post-picker-account"
-                >
-                  {accounts.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name}
-                    </option>
-                  ))}
-                </select>
-              ) : null}
-
-              {page && 'reason' in page ? (
-                <p className={styles.buttonProblem} role="alert" data-testid="post-picker-problem">
-                  {t(`problem.${page.reason}`)}
-                  {page.detail ? (
-                    <>
-                      {' '}
-                      {t('metaSaid')} <bdi dir="auto">{page.detail}</bdi>
-                    </>
+                  {accounts.length > 1 ? (
+                    <select
+                      className={styles.postAccount}
+                      value={accountId}
+                      onChange={(e) => setAccountId(e.target.value)}
+                      aria-label={t('account')}
+                      data-testid="post-picker-account"
+                    >
+                      {accounts.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name}
+                        </option>
+                      ))}
+                    </select>
                   ) : null}
-                </p>
-              ) : page && shown.length === 0 ? (
-                <p className={styles.quiet} data-testid="post-picker-empty">
-                  {t('empty')}
-                </p>
-              ) : (
-                <ul className={styles.postGrid} data-testid="post-picker-grid" aria-busy={reading}>
-                  {shown.map((post) => {
-                    const on = (draft ?? []).includes(post.id);
-                    const date = when(post);
-                    const type = kind(post);
-                    return (
-                      <li key={post.id}>
-                        <button
-                          type="button"
-                          role="checkbox"
-                          className={styles.postTile}
-                          aria-checked={on}
-                          onClick={() => toggle(post.id)}
-                          data-testid={`post-picker-post-${post.id}`}
-                        >
-                          <span className={styles.postThumb}>
-                            {post.thumbnailUrl ? (
-                              // eslint-disable-next-line @next/next/no-img-element -- Meta's own link, short-lived
-                              <img
-                                src={post.thumbnailUrl}
-                                alt=""
-                                referrerPolicy="no-referrer"
-                                loading="lazy"
-                              />
-                            ) : null}
-                            <span className={styles.postBox} data-on={on || undefined} aria-hidden="true">
-                              {on ? <Check size={12} /> : null}
-                            </span>
-                          </span>
-                          <bdi dir="auto" className={styles.postCaption}>
-                            {post.caption ?? t('noCaption')}
-                          </bdi>
-                          <span className={styles.postMeta}>
-                            {[type, date].filter(Boolean).join(' · ')}
-                          </span>
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-              {page && 'posts' in page && page.nextCursor ? (
-                <button
-                  type="button"
-                  className={styles.textButton}
-                  disabled={reading}
-                  onClick={() => read(accountId, page.nextCursor!)}
-                  data-testid="post-picker-more"
-                >
-                  {reading ? t('reading') : t('more')}
-                </button>
-              ) : !page && reading ? (
-                <p className={styles.quiet}>{t('reading')}</p>
-              ) : null}
+
+                  {page && 'reason' in page ? (
+                    <p
+                      className={styles.buttonProblem}
+                      role="alert"
+                      data-testid="post-picker-problem"
+                    >
+                      {t(`problem.${page.reason}`)}
+                      {page.detail ? (
+                        <>
+                          {' '}
+                          {t('metaSaid')} <bdi dir="auto">{page.detail}</bdi>
+                        </>
+                      ) : null}
+                    </p>
+                  ) : page && shown.length === 0 ? (
+                    <p className={styles.quiet} data-testid="post-picker-empty">
+                      {t('empty')}
+                    </p>
+                  ) : (
+                    <ul
+                      className={styles.postGrid}
+                      data-testid="post-picker-grid"
+                      aria-busy={reading}
+                    >
+                      {shown.map((post) => {
+                        const on = (draft ?? []).includes(post.id);
+                        const date = when(post);
+                        const type = kind(post);
+                        return (
+                          <li key={post.id}>
+                            <button
+                              type="button"
+                              role="checkbox"
+                              className={styles.postTile}
+                              aria-checked={on}
+                              onClick={() => toggle(post.id)}
+                              data-testid={`post-picker-post-${post.id}`}
+                            >
+                              <span className={styles.postThumb}>
+                                {post.thumbnailUrl ? (
+                                  // eslint-disable-next-line @next/next/no-img-element -- Meta's own link, short-lived
+                                  <img
+                                    src={post.thumbnailUrl}
+                                    alt=""
+                                    referrerPolicy="no-referrer"
+                                    loading="lazy"
+                                  />
+                                ) : null}
+                                <span
+                                  className={styles.postBox}
+                                  data-on={on || undefined}
+                                  aria-hidden="true"
+                                >
+                                  {on ? <Check size={12} /> : null}
+                                </span>
+                              </span>
+                              <bdi dir="auto" className={styles.postCaption}>
+                                {post.caption ?? t('noCaption')}
+                              </bdi>
+                              <span className={styles.postMeta}>
+                                {[type, date].filter(Boolean).join(' · ')}
+                              </span>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                  {page && 'posts' in page && page.nextCursor ? (
+                    <button
+                      type="button"
+                      className={styles.textButton}
+                      disabled={reading}
+                      onClick={() => read(accountId, page.nextCursor!)}
+                      data-testid="post-picker-more"
+                    >
+                      {reading ? t('reading') : t('more')}
+                    </button>
+                  ) : !page && reading ? (
+                    <p className={styles.quiet}>{t('reading')}</p>
+                  ) : null}
                 </div>
                 <span className={styles.postDialogActions}>
                   <Button onClick={() => setDraft(null)} data-testid="post-picker-cancel">
