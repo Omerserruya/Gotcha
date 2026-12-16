@@ -45,7 +45,8 @@ export async function OwnToolsRail({
                 {server.status === 'READY' ? (
                   <span className={styles.railCount}>
                     {t('railTools', {
-                      on: server.tools.filter((tool) => !tool.gone && tool.level !== 'never').length,
+                      on: server.tools.filter((tool) => !tool.gone && tool.level !== 'never')
+                        .length,
                       count: server.tools.filter((tool) => !tool.gone).length,
                     })}
                   </span>

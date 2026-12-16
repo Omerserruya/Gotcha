@@ -32,9 +32,11 @@ import { startChannelPurgeWorker } from "./lib/channel-purge.queue";
 import { internalVisitorImagesRouter } from "./routes/internal-visitor-images";
 import { internalImportAttachmentsRouter } from "./routes/internal-import-attachments";
 import { internalRelevanceRouter } from "./routes/internal-relevance";
+import { internalAiTagsRouter } from "./routes/internal-ai-tags";
 import { internalVoiceCallerRouter } from "./routes/internal-voice-caller";
 import { signedMediaHandler } from "./lib/media-serving";
 import { relayBusEvent } from "./lib/socket-bridge";
+import { relayPhaseToVisitor } from "./subscribers/visitor-phase-relay";
 import { relayToVisitor, relayConversationState } from "./subscribers/shopify-visitor-relay";
 
 const config = { name: "conversation-service", port: parseInt(process.env.PORT || "4002", 10) };
@@ -65,6 +67,8 @@ initSocket(httpServer);
 // `data` as a hint and THIS is the only code that can honour it.
 subscribeToEvents((event) => {
   try {
+    // The web chat's "what the bot is doing now" (2026-12-15): to the visitor's own room, as well.
+    relayPhaseToVisitor(getIO(), event);
     relayBusEvent(getIO(), event);
   } catch {
     // Socket not ready yet - event is dropped (acceptable per MVP spec)
@@ -118,6 +122,7 @@ app.use(internalUploadsRouter(uploadsDir));
 app.use(internalVisitorImagesRouter(uploadsDir));
 app.use(internalImportAttachmentsRouter(uploadsDir));
 app.use(internalRelevanceRouter());
+app.use(internalAiTagsRouter());
 app.use(internalVoiceCallerRouter());
 // A deleted channel's conversations: auth's delete queues the purge (internal key, not under /api).
 app.use(internalChannelPurgeRouter);

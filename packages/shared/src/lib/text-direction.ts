@@ -120,7 +120,16 @@ const SKU_RE = /\b[A-Z0-9]{2,}(?:[-_/][A-Z0-9]+)+\b/g;
 /** International phone numbers. */
 const PHONE_RE = /\+\d[\d\s\-().]{6,}\d/g;
 
-const NEUTRAL_ATOM_PATTERNS: RegExp[] = [URL_RE, EMAIL_RE, MONEY_RE, SKU_RE, PHONE_RE];
+/**
+ * A number with its own punctuation (Omer, demo2 15.12): "09:30-22:00" inside Hebrew drew as
+ * "00:22-30:09". Times and their ranges, dates ("16.12-20.12"), prices with their sign and their
+ * ranges ("₪199-₪299", "199₪"), phone and order numbers ("050-1234567", "#10482"). It starts and
+ * ends on a digit or a currency sign, so the sentence keeps its own comma and full stop; a bare
+ * "17" stays text (segmentBidiText). Twin of the widget's ATOMS (widget-rtl-parity.test.ts).
+ */
+const NUMBER_RUN_RE = /#?[$₪€£¥₹]?\d(?:[\d.,:\/]*\d)?(?:\s?[-\u2013\u2014]\s?[$₪€£¥₹]?\d(?:[\d.,:\/]*\d)?)*(?:\s?[$₪€£¥₹]|\s?(?:USD|ILS|EUR|GBP|JPY|AED|SAR|INR|NIS)\b)?/g;
+
+const NEUTRAL_ATOM_PATTERNS: RegExp[] = [URL_RE, EMAIL_RE, PHONE_RE, NUMBER_RUN_RE, MONEY_RE, SKU_RE];
 
 /**
  * Remove the atoms above so only real prose votes on direction.
@@ -281,6 +290,8 @@ export function segmentBidiText(text: string | null | undefined): BidiSegment[] 
   let cursor = 0;
   let match: RegExpExecArray | null;
   while ((match = combined.exec(src)) !== null) {
+    // A bare number has nothing to reorder: it stays in the words around it.
+    if (/^\d+$/.test(match[0])) continue;
     if (match.index > cursor) {
       segments.push({ text: src.slice(cursor, match.index), kind: "text" });
     }

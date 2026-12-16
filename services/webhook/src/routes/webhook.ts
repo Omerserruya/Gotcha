@@ -31,6 +31,9 @@ import type { NormalizedInboundMessage, NormalizedStatusUpdate, NormalizedOutbou
 import * as sharedIndex from "@chatcenter/shared";
 import { paymentBlockFromStatus } from "@chatcenter/shared/src/lib/whatsapp-phone-handoff";
 import { splitPartIds } from "@chatcenter/shared/src/channels/meta-attachments";
+
+/** How long an Instagram echo waits before the worker reads it (our own send stores its mid in the meantime). */
+export const IG_ECHO_DELAY_MS = 15_000;
 /** The payment signal's durable setting, through the shared reader and writer (read when used). */
 const PAYMENT_SETTINGS = {
   read: (t: string, k: string) => sharedIndex.readDurableSetting(t, k),
@@ -515,7 +518,7 @@ router.post("/", async (req: Request, res: Response) => {
       );
     }
 
-    // Step 4c: Messages the BUSINESS sent from a provider-native app, mirrored
+    // Step 4c (Instagram too since 2026-12-15): Messages the BUSINESS sent from a provider-native app, mirrored
     // back to us. WhatsApp Coexistence only today: the owner replied from the
     // WhatsApp Business app on their phone. Separate job name → separate
     // handler, because an echo is OUTBOUND and must never be fed to the bot as
@@ -527,10 +530,11 @@ router.post("/", async (req: Request, res: Response) => {
         "process-echo",
         {
           tenantId,
-          channel: adapter.channel as "WHATSAPP",
+          channel: adapter.channel as "WHATSAPP" | "INSTAGRAM",
           channelAccountId,
           echo: {
             externalMessageId: echo.externalMessageId,
+            ...(echo.appId ? { appId: echo.appId } : {}),
             customerExternalId: echo.customerExternalId,
             businessExternalId: echo.businessExternalId,
             timestamp: echo.timestamp.toISOString(),
@@ -543,7 +547,9 @@ router.post("/", async (req: Request, res: Response) => {
             ...(echo.content.messageEvent ? { messageEvent: echo.content.messageEvent } : {}),
           },
         },
-        { attempts: 3, backoff: { type: "exponential", delay: 1000 } }
+        // Instagram echoes our own sends too, often before the send has stored its mid: the echo waits so the mid
+        // check in the worker sees it (2026-12-15).
+        { attempts: 3, backoff: { type: "exponential", delay: 1000 }, ...(adapter.channel === "INSTAGRAM" ? { delay: IG_ECHO_DELAY_MS } : {}) }
       );
     }
 

@@ -73,3 +73,15 @@ describe("★ a card's variations and page price are read side by side", () => {
     expect(H.order).toEqual(["product", `page:${STORE}/product/kiss-me-highlight/`]);
   });
 });
+
+describe("the options the shopper named (2026-12-15)", () => {
+  it("the one in-stock variation for them is selected, with its price; a value the store lacks selects nothing", async () => {
+    H.product = variable({ attributes: [{ name: "גוון", variation: true, options: ["קריסטל"] }] });
+    const card = await readCard("t1", STORE, "ILS", "1013", null, null, { "גוון": "קריסטל" });
+    expect(card?.selectedVariantId).toBe("2");
+    expect(card?.selectedOptions).toBeUndefined();
+    const none = await readCard("t1", STORE, "ILS", "1013", null, null, { "גוון": "זהב" });
+    expect(none?.selectedVariantId).toBeNull();
+    expect(none?.selectedOptions).toBeUndefined();
+  });
+});

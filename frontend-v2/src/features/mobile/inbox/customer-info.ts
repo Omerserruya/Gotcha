@@ -94,7 +94,10 @@ export function orderLine(order: OrderCard): OrderLine {
 }
 
 /** The team's notes still standing and published; a deleted or suggested one is not a note. */
-export function notesSection(notes: readonly Note[] | null, hasContact: boolean): Section<readonly Note[]> {
+export function notesSection(
+  notes: readonly Note[] | null,
+  hasContact: boolean,
+): Section<readonly Note[]> {
   if (!hasContact) return empty;
   if (notes === null) return failed;
   const shown = notes.filter((n) => n.deletedAt === null && n.status === 'PUBLISHED');

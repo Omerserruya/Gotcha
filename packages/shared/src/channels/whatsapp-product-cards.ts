@@ -3,7 +3,8 @@
  *
  * WhatsApp has no carousel for a free-form reply, so each card is its own interactive cta_url message: the product
  * image as the header, the title (bold) and the subtitle (price and stock, from the store's live read) as the body,
- * and one URL button to the product page. At most 3 per reply, so a reply never floods the chat.
+ * and one URL button to the product page. At most 2 per reply (Omer 2026-12-15; it was 3), so a reply never floods
+ * the chat.
  *
  * A card whose cta_url Meta refuses (an image format it will not take as a header, an old client) is sent again
  * without the header, then as plain text with the link, so the person still gets the product. All of this is
@@ -11,7 +12,7 @@
  */
 import { cutTo, type ProductCardElement } from "./product-cards-template";
 
-export const MAX_WHATSAPP_CARDS = 3;
+export const MAX_WHATSAPP_CARDS = 2;
 /** Meta: the cta_url display_text is at most 20 characters; the body at most 1024. */
 export const WA_BUTTON_MAX = 20;
 const WA_BODY_MAX = 1024;
@@ -34,7 +35,7 @@ export interface WhatsAppCard {
   button: string;
 }
 
-/** The cards WhatsApp can send: an https page and a title each, at most 3, in order. */
+/** The cards WhatsApp can send: an https page and a title each, at most MAX_WHATSAPP_CARDS, in order. */
 export function whatsappCards(cards: ProductCardElement[]): WhatsAppCard[] {
   return (cards ?? [])
     .map((c) => {

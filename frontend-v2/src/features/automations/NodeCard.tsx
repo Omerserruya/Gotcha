@@ -100,7 +100,9 @@ export function NodeCard({
       {node.type === 'send_buttons' || node.type === 'send_message_text' ? (
         str(node.data.text).trim() ? (
           <span className={styles.bubble}>
-            <bdi dir="auto">{str(node.data.text)}</bdi>
+            <bdi dir="auto" className={styles.bubbleText} data-testid={`card-preview-${node.id}`}>
+              {str(node.data.text)}
+            </bdi>
           </span>
         ) : (
           <span className={styles.cardLine}>{t('builder.card.empty')}</span>

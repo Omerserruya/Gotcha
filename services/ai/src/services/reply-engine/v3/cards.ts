@@ -27,7 +27,26 @@ export const V3_CARD_CAP = 6;
 export const V3_CARD_TIMEOUT_MS = 2500;
 
 export interface ShownProduct { ref: string; title: string; url?: string | null; handle?: string | null }
-export interface CardRef { productId?: string; handle?: string }
+export interface CardRef { productId?: string; handle?: string; options?: Record<string, string> }
+
+/**
+ * The options the shopper named for each product, from respond.products[].options, by store id (2026-12-15): strings
+ * only, at most 6 per product, 40 characters each. The card resolves them against its own options (card-options.ts).
+ */
+export function namedOptionsById(raw: unknown, resolve: (id: unknown) => unknown): Map<string, Record<string, string>> {
+  const out = new Map<string, Record<string, string>>();
+  if (!Array.isArray(raw)) return out;
+  for (const x of raw) {
+    if (!x || typeof x !== "object") continue;
+    const o = (x as any).options;
+    if (!o || typeof o !== "object" || Array.isArray(o)) continue;
+    const clean: Record<string, string> = {};
+    for (const [k, v] of Object.entries(o).slice(0, 6)) if (typeof v === "string" && k.trim() && v.trim()) clean[k.trim().slice(0, 40)] = v.trim().slice(0, 40);
+    const id = String(resolve((x as any).id) ?? "").trim();
+    if (id && Object.keys(clean).length && !out.has(id)) out.set(id, clean);
+  }
+  return out;
+}
 export interface StructuredMessage { messageType: string; body: string; metadata: Record<string, unknown> }
 /** The part of v2's product turn the cards need (WooTurn and ShopifyTurn both have it). */
 export interface CardTurn {

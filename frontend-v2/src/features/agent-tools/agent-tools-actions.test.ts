@@ -148,9 +148,16 @@ describe('★★ custom API tools: the existing route', () => {
   });
 
   it('a test sends the args and returns what came back', async () => {
-    api.post.mockResolvedValue({ ok: true, result: { status: 'shipped' }, meta: { status: 200, durationMs: 81 } });
+    api.post.mockResolvedValue({
+      ok: true,
+      result: { status: 'shipped' },
+      meta: { status: 200, durationMs: 81 },
+    });
     const result = await testCustomApiTool('cat_1', { order_id: '42' });
     expect(api.post.mock.calls[0]![0].body).toEqual({ args: { order_id: '42' } });
-    expect(result).toMatchObject({ ok: true, test: { ok: true, meta: { status: 200, durationMs: 81 } } });
+    expect(result).toMatchObject({
+      ok: true,
+      test: { ok: true, meta: { status: 200, durationMs: 81 } },
+    });
   });
 });

@@ -1866,7 +1866,7 @@
     font-size: 14px;
     line-height: 1.5;
     color: var(--text-primary);
-    resize: vertical;
+    resize: block;
   }
 
   .qAnswers {

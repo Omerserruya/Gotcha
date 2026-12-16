@@ -17,7 +17,13 @@ import { executeAdapterTool } from "./connectors/integration-framework";
 
 export const BT_WINDOW_DAYS = 60;
 export const BT_MAX_ORDERS = 3000;
-export const BT_MIN_TOGETHER = 3;
+/**
+ * Privacy floor (2026-12-15, Omer via Supervisor): a pair is kept only when at least 5 orders had both, and a store with
+ * fewer than BT_MIN_STORE_ORDERS paid orders in the window keeps no pairs at all: on a small store a pair could point to
+ * the few people who bought it.
+ */
+export const BT_MIN_TOGETHER = 5;
+export const BT_MIN_STORE_ORDERS = 50;
 export const BT_MIN_CONFIDENCE = 0.1;
 /** Partners kept per product (the best by confidence, then lift). */
 export const BT_MAX_PARTNERS = 10;
@@ -136,16 +142,21 @@ export async function shopifyOrders(tenantId: string, now: number, read: ReadToo
   return out;
 }
 
-export interface BtDeps { db?: any; read?: ReadTool; now?: () => number; store?: (tenantId: string) => Promise<string | null> }
+export interface BtDeps { db?: any; read?: ReadTool; now?: () => number; store?: (tenantId: string) => Promise<string | null>; minStoreOrders?: number }
 const defaultStore = async (tenantId: string) => (await (await import("./product-index-screen.service")).tenantStore(tenantId))?.storeKey ?? null;
 
 /** Recount one store's pairs and replace its rows. Never throws. */
-export async function refreshStorePairs(tenantId: string, storeKey: string, deps: BtDeps = {}): Promise<{ ordersSeen: number; pairs: number; kindPairs: number; capped: boolean } | { error: string }> {
+export async function refreshStorePairs(tenantId: string, storeKey: string, deps: BtDeps = {}): Promise<{ ordersSeen: number; pairs: number; kindPairs: number; capped: boolean; skipped?: "few_orders" } | { error: string }> {
   const db = deps.db ?? prisma;
   const now = (deps.now ?? Date.now)();
   try {
     const orders = storeKey.startsWith("shopify:") ? await shopifyOrders(tenantId, now, deps.read) : await wooOrders(tenantId, now, deps.read);
     const { pairs, ordersSeen } = countPairs(orders);
+    // Too few orders to say anything without pointing at people: the store's old rows go too, and nothing is written.
+    if (ordersSeen < (deps.minStoreOrders ?? BT_MIN_STORE_ORDERS)) {
+      await db.productPair.deleteMany({ where: { tenantId, storeKey } });
+      return { ordersSeen, pairs: 0, kindPairs: 0, capped: !!orders.capped, skipped: "few_orders" };
+    }
     // The same orders at the level of the products' groups (categories, type, tags in the index), for a product with no
     // pairs of its own yet (a new one): stored in the same table under group keys (KIND_PREFIX).
     const groups = await groupsOfStore(db, tenantId, storeKey);
@@ -189,7 +200,7 @@ export async function runBoughtTogetherTick(deps: BtDeps = {}): Promise<void> {
     const store = await (deps.store ?? defaultStore)(tenantId).catch(() => null);
     if (!store) continue;
     const r = await refreshStorePairs(tenantId, store, deps);
-    console.log(`[bought-together] tenant=${tenantId} ${"error" in r ? `failed: ${r.error}` : `orders=${r.ordersSeen} pairs=${r.pairs} kind_pairs=${r.kindPairs}${r.capped ? ` capped_at=${BT_MAX_ORDERS} (only the newest orders of the window were read)` : ""}`}`);
+    console.log(`[bought-together] tenant=${tenantId} ${"error" in r ? `failed: ${r.error}` : `orders=${r.ordersSeen}${(r as any).skipped ? ` skipped=${(r as any).skipped} (under ${BT_MIN_STORE_ORDERS} paid orders)` : ""} pairs=${r.pairs} kind_pairs=${r.kindPairs}${r.capped ? ` capped_at=${BT_MAX_ORDERS} (only the newest orders of the window were read)` : ""}`}`);
   }
 }
 

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { generateResponse, callWithRetry, getDefaultModel, getMicroModel, platformPaidScope } from "../ai.service";
+import { liveModelOr } from "@chatcenter/shared/src/lib/platform-models";
 import { isAiAccessDenied } from "./stage-utils";
 
 /**
@@ -26,7 +27,7 @@ export interface StructuredCallArgs<T extends z.ZodTypeAny> {
    * Cheap, bounded extraction work routes to the micro tier. "import": the knowledge stages (extraction,
    * dedupe, curation and the passes after them) run on the strongest model (2026-11-18, Omer).
    */
-  tier?: "default" | "micro" | "import";
+  tier?: "default" | "micro" | "import" | "memory" | "voice";
   maxTokens?: number;
   /** `metadata.type` on the usage record, so cost is attributable per stage. */
   feature: string;
@@ -44,6 +45,19 @@ export interface StructuredCallArgs<T extends z.ZodTypeAny> {
 export function getImportModel(env: NodeJS.ProcessEnv = process.env): string {
   return String(env.HISTORICAL_IMPORT_MODEL ?? "").trim() || "gpt-6.2-sol";
 }
+/**
+ * Per-stage model seams (2026-12-15, the import model A/B): HISTORICAL_MEMORY_MODEL for customer memory,
+ * HISTORICAL_VOICE_MODEL for brand voice, HISTORICAL_RELEVANCE_MODEL for the import's relevance pass. Unset (as in
+ * prod today) each is exactly what it was: the default model. A retired or unknown name falls back the same way.
+ */
+export function getStageModel(stage: "memory" | "voice" | "relevance", env: NodeJS.ProcessEnv = process.env): string {
+  const v = stage === "memory" ? env.HISTORICAL_MEMORY_MODEL : stage === "voice" ? env.HISTORICAL_VOICE_MODEL : env.HISTORICAL_RELEVANCE_MODEL;
+  return liveModelOr(String(v ?? "").trim() || undefined, getDefaultModel());
+}
+/** HISTORICAL_IMPORT_NO_NOTIFY=1: finalize sends no completion email (test-only seam for the A/B harness; default off). */
+export function importNoNotify(env: NodeJS.ProcessEnv = process.env): boolean {
+  return /^(1|true|yes|on)$/i.test(String(env.HISTORICAL_IMPORT_NO_NOTIFY ?? "").trim());
+}
 /** HISTORICAL_IMPORT_PLATFORM_PAID=true|1: the import's calls are the platform's, not the tenant's (default off). */
 export function importPlatformPaid(env: NodeJS.ProcessEnv = process.env): boolean {
   return /^(1|true|yes|on)$/i.test(String(env.HISTORICAL_IMPORT_PLATFORM_PAID ?? "").trim());
@@ -52,7 +66,8 @@ export function importPlatformPaid(env: NodeJS.ProcessEnv = process.env): boolea
 export async function structuredCall<T extends z.ZodTypeAny>(
   args: StructuredCallArgs<T>,
 ): Promise<z.infer<T> | null> {
-  const model = args.tier === "micro" ? getMicroModel() : args.tier === "import" ? getImportModel() : getDefaultModel();
+  const model = args.tier === "micro" ? getMicroModel() : args.tier === "import" ? getImportModel()
+    : args.tier === "memory" || args.tier === "voice" ? getStageModel(args.tier) : getDefaultModel();
   const messages = [
     { role: "system" as const, content: args.system },
     { role: "user" as const, content: args.user },

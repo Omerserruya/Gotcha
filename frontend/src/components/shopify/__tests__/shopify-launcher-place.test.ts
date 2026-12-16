@@ -173,4 +173,28 @@ describe("★★ the launcher's place on a Shopify store (gotcha-shopify-bootstr
       .join("");
     expect(css).toContain(".pop{position:absolute;bottom:68px;right:0;");
   });
+
+  /*
+   * Widget parity (16.12): the bootstrap ignored ux.launcher.size while the
+   * code snippet honoured it. Both now size through the shared launcher core.
+   */
+  it("★ the merchant's size: the bubble, the pop-up above it, and the panel's variable", async () => {
+    const host = await mount({ size: 72 });
+    const css = Array.from(host.shadowRoot!.querySelectorAll("style"))
+      .map((s) => s.textContent)
+      .join("");
+    expect(css).toContain(".ldr{position:relative;width:72px;height:72px;");
+    expect(css).toContain(".pop{position:absolute;bottom:84px;right:0;");
+    expect(host.style.getPropertyValue("--gotcha-size")).toBe("72px");
+  });
+
+  it.each([
+    [null, "56px"],
+    [48, "56px"],
+    [30, "44px"],
+    [200, "96px"],
+  ])("size %s draws %s (unset and the old 48 are the design's 56; 44-96)", async (size, px) => {
+    const host = await mount({ size });
+    expect(host.style.getPropertyValue("--gotcha-size")).toBe(px);
+  });
 });

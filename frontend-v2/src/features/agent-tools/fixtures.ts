@@ -28,10 +28,33 @@ export function tool(over: Record<string, unknown> = {}): McpTool {
 
 export const TOOLS: readonly McpTool[] = [
   tool(),
-  tool({ name: 'update_address', title: 'Change a delivery address', description: 'Updates the address on an open order.', risk: 'change', level: 'ask' }),
-  tool({ name: 'cancel_order', title: 'Cancel an order', description: 'Cancels an order that has not shipped.', risk: 'irreversible' }),
-  tool({ name: 'issue_refund', title: 'Refund a payment', description: 'Refunds all or part of a payment.', risk: 'money' }),
-  tool({ name: 'sync_inventory', title: null, description: null, effect: 'somethingNew', risk: undefined, changedSinceLastDiscovery: 'added' }),
+  tool({
+    name: 'update_address',
+    title: 'Change a delivery address',
+    description: 'Updates the address on an open order.',
+    risk: 'change',
+    level: 'ask',
+  }),
+  tool({
+    name: 'cancel_order',
+    title: 'Cancel an order',
+    description: 'Cancels an order that has not shipped.',
+    risk: 'irreversible',
+  }),
+  tool({
+    name: 'issue_refund',
+    title: 'Refund a payment',
+    description: 'Refunds all or part of a payment.',
+    risk: 'money',
+  }),
+  tool({
+    name: 'sync_inventory',
+    title: null,
+    description: null,
+    effect: 'somethingNew',
+    risk: undefined,
+    changedSinceLastDiscovery: 'added',
+  }),
 ];
 
 export function server(over: Record<string, unknown> = {}): McpServer {

@@ -24,6 +24,7 @@ import { prisma, getInternalServiceKey } from "@chatcenter/shared";
 import { classifyConversation, teamIdentityOf, senderIds, type Relevance, type RelevanceProfile } from "../conversation-relevance.service";
 import { getCompanyContext } from "../company-context.service";
 import { recordEvent, mapLimited, type StageResult } from "./stage-utils";
+import { getStageModel } from "./llm";
 
 export const IMPORT_WINDOW = 12;
 /** Every window must be personal at least this sure for the contact to be marked personal. */
@@ -105,6 +106,8 @@ export async function runRelevanceStage(args: { tenantId: string; importId: stri
   const profile = await (deps.profile ?? (async (t: string) => (await getCompanyContext(t).catch(() => null)) as any))(tenantId);
   const users = await db.user.findMany({ where: { tenantId }, select: { email: true, phoneNumber: true }, take: 500 }).catch(() => []);
   const team = teamIdentityOf(users);
+  // Only when the A/B seam is set: otherwise classifyConversation picks its own default, as before.
+  const relevanceModel = String(process.env.HISTORICAL_RELEVANCE_MODEL ?? "").trim() ? getStageModel("relevance") : undefined;
   const marked = { personal: 0, business: 0 };
   let written = 0;
 
@@ -125,7 +128,7 @@ export async function runRelevanceStage(args: { tenantId: string; importId: stri
           labels.push(await (deps.classify ?? classifyConversation)(tenantId, profile, {
             channel: "WHATSAPP", customerExternalId: c.externalId, conversationId: c.conversationId,
             firstDirection: (messages[0]?.direction as any) ?? null, messages: w as any, team,
-          }, { db }));
+          }, { db, ...(relevanceModel ? { model: relevanceModel } : {}) }));
           // One window that is not personal settles it: the contact is business, no more calls.
           if (labels[labels.length - 1]!.category !== "personal") break;
         }

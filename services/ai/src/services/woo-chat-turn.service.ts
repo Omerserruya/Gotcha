@@ -24,6 +24,7 @@ import {
   type SendShopifyProductsResult,
   type WooCommercePayload,
   type WooProductCard,
+  chooseCardOptions,
 } from "@chatcenter/shared";
 import { executeAdapterTool, loadConnection } from "./connectors/integration-framework";
 import { boughtTogether, btLookupSize, withShare, kindPartners } from "./bought-together.service";
@@ -115,7 +116,7 @@ async function cardSwatchMaps(tenantId: string, raw: any): Promise<{ override: R
   return { override: override ?? null, store: store ?? null };
 }
 
-export async function readCard(tenantId: string, storeUrl: string, currency: string | null, productId: string, reason: string | null, selectedVariantId: string | null = null): Promise<WooProductCard | null> {
+export async function readCard(tenantId: string, storeUrl: string, currency: string | null, productId: string, reason: string | null, selectedVariantId: string | null = null, options: Record<string, string> | null = null): Promise<WooProductCard | null> {
   // Listed by the store in the last two minutes: that listing, not one more read.
   let raw: any = recentlyListedWooProduct(storeUrl, productId);
   if (!raw) {
@@ -138,7 +139,13 @@ export async function readCard(tenantId: string, storeUrl: string, currency: str
     variations = v.ok && Array.isArray(v.result) ? (v.result as any[]) : [];
   }
   const sw = await swatchesP;
-  const card = buildWooProductCard(raw, variations, { storeUrl, currency, reason, selectedVariantId, swatchOverride: sw.override, swatchStore: sw.store });
+  // The options the shopper named (card-options.ts): one in-stock variation for all of them is selected, with its price;
+  // else the ones the card has are pre-selected.
+  const first = buildWooProductCard(raw, variations, { storeUrl, currency, reason, selectedVariantId, swatchOverride: sw.override, swatchStore: sw.store });
+  const chosen = first && !selectedVariantId && options ? chooseCardOptions(first, options) : {};
+  const card = chosen.selectedVariantId
+    ? buildWooProductCard(raw, variations, { storeUrl, currency, reason, selectedVariantId: chosen.selectedVariantId, swatchOverride: sw.override, swatchStore: sw.store })
+    : first && chosen.selectedOptions ? { ...first, selectedOptions: chosen.selectedOptions } : first;
   // A store discount the API does not carry (Smoovee: ₪262 → ₪170.30 from a
   // discount-rules plugin): the page's price, with the old one struck through.
   // Variants get it only when they all sell at the price that was discounted.
@@ -245,7 +252,7 @@ export async function buildWooCards(
   const refs = resolved.filter((r): r is NonNullable<typeof r> => !!r);
   if (!refs.length) return { reason: "no_products: pass the product_id from a search result" };
   const { currency } = await resolveWooCurrency(tenantId).catch(() => ({ currency: undefined }));
-  const cards = (await Promise.all(refs.map((r) => readCard(tenantId, where.storeUrl, currency ?? null, r.productId, r.reason ?? null, r.variantId ?? null))))
+  const cards = (await Promise.all(refs.map((r) => readCard(tenantId, where.storeUrl, currency ?? null, r.productId, r.reason ?? null, r.variantId ?? null, r.options ?? null))))
     .filter((c): c is WooProductCard => !!c);
   if (!cards.length) return { reason: "no_matching_products: none of those ids is a published product in this store" };
 

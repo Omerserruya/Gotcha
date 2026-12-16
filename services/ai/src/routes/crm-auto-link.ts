@@ -24,6 +24,7 @@
 import { Router, Request, Response, NextFunction } from "express";
 import { prisma, requireInternalKey } from "@chatcenter/shared";
 import { getCrmAdapter } from "../services/connectors/crm-adapter-resolver";
+import { inBackgroundLane } from "../services/run-lane";
 import {
   linkOrCreateCrmContact,
   type IdentityHints,
@@ -217,7 +218,9 @@ router.post("/auto-link-identifier", async (req: Request, res: Response) => {
       return;
     }
 
-    const outcome = await linkOrCreateCrmContact({ adapter, hints, mode: "search_only" });
+    // Background lane (2026-12-15): this runs on every inbound and no one waits on it, so it waits for the store's
+    // rate budget and leaves its live share to the conversation's own calls.
+    const outcome = await inBackgroundLane("identity_link", () => linkOrCreateCrmContact({ adapter, hints, mode: "search_only" }));
 
     // Persist the bridge on the local Contact pointer when we matched a CRM
     // record. The local row is upsert-by-(tenant, channel, externalId) so

@@ -9,7 +9,9 @@
  * each adapter stays small (one file, ~150-300 LOC of provider logic).
  */
 
-import { auditLaneTag } from "../run-lane";
+import { PARCEL_TRACKING_RE } from "./shopify-order-identifier";
+import { alertIntegration, checkFailing } from "./integration-alert";
+import { auditLaneTag, isBackgroundLane } from "../run-lane";
 import { prisma, encryptCredentials, decryptCredentials, isShopifyAuthorized, shopifyCapabilityForTool } from "@chatcenter/shared";
 import type { ShopifyCapability } from "@chatcenter/shared";
 import { withErrorCode, type KnownErrorCode } from "../../lib/error-code";
@@ -362,14 +364,21 @@ export async function clearFirewallChallenge(tenantIntegrationId: string, tenant
  * QUOTA_EXCEEDED code and lastTestedAt is when it was seen; the status stays as it is. The next successful call clears
  * it. Never the call's problem: a note that cannot be written is only logged.
  */
+/** The row before a write, to see a transition; null when it cannot be read (never the caller's problem). */
+async function readBefore(id: string, select: Record<string, true>): Promise<any> {
+  try { return await (prisma as any).tenantIntegration.findUnique({ where: { id }, select }); } catch { return null; }
+}
 const quotaFlagged = new Set<string>();
 const quotaChecked = new Set<string>();
 export async function noteQuotaLimit(tenantIntegrationId: string): Promise<void> {
   if (!tenantIntegrationId || quotaFlagged.has(tenantIntegrationId)) return;
   try {
+    const before = await readBefore(tenantIntegrationId, { lastError: true });
     await prisma.tenantIntegration.update({ where: { id: tenantIntegrationId }, data: { lastError: withErrorCode("QUOTA_EXCEEDED"), lastTestedAt: new Date() } });
     quotaFlagged.add(tenantIntegrationId);
     quotaChecked.add(tenantIntegrationId);
+    // Entering quota: the bell, once (2026-12-15).
+    if (!String(before?.lastError ?? "").startsWith("[QUOTA_EXCEEDED]")) await alertIntegration(tenantIntegrationId, "quota");
   } catch (e: any) {
     console.warn("[integration-framework] quota note failed:", e?.message);
   }
@@ -394,6 +403,9 @@ export async function setConnectionStatus(opts: {
   status: "CONNECTED" | "ERROR" | "DISCONNECTED";
   lastError?: string;
 }): Promise<void> {
+  const before = opts.status === "ERROR"
+    ? await readBefore(opts.tenantIntegrationId, { status: true })
+    : null;
   await (prisma as any).tenantIntegration.update({
     where: { id: opts.tenantIntegrationId },
     data: {
@@ -403,6 +415,8 @@ export async function setConnectionStatus(opts: {
       lastTestResult: opts.status === "CONNECTED",
     },
   });
+  // Entering auth: the bell, once (2026-12-15).
+  if (opts.status === "ERROR" && before && before.status !== "ERROR") await alertIntegration(opts.tenantIntegrationId, "auth");
 }
 
 /**
@@ -769,8 +783,104 @@ function checkRateLimit(tenantId: string, slug: string): { allowed: boolean; ret
   return { allowed: true };
 }
 
+/**
+ * A provider whose limit is per store and known gets its own bucket at that limit, and a call WAITS for a token
+ * instead of being refused (2026-12-15, Support: 77 of one store's customer lookups and its search_products and
+ * update_customer calls refused in 7 days by the 10-burst, 1-per-second default). Shopify's Admin REST limit is a
+ * 40-request bucket leaking 2 a second per store and app, so the
+ * bucket is 40 at 2 a second. Live calls wait up to LIVE_WAIT_MS; background calls (an import's lookups, the
+ * per-inbound identity link) leave `reserve` tokens to live calls and wait up to BACKGROUND_WAIT_MS.
+ */
+interface StoreLimit { burst: number; perSec: number; reserve: number }
+const STORE_LIMITS: Record<string, StoreLimit> = {
+  shopify: {
+    burst: Number(process.env.SHOPIFY_RATE_BURST ?? 40),
+    perSec: Number(process.env.SHOPIFY_RATE_PER_SEC ?? 2),
+    reserve: Number(process.env.SHOPIFY_RATE_LIVE_RESERVE ?? 20),
+  },
+};
+export const LIVE_WAIT_MS = 8_000;
+export const BACKGROUND_WAIT_MS = 120_000;
+
+/** One token from a store's bucket, waiting for it when it is not there yet. Refused only past the wait. */
+export async function acquireStoreToken(
+  tenantId: string,
+  slug: string,
+  opts: { background?: boolean; sleep?: (ms: number) => Promise<void>; now?: () => number } = {},
+): Promise<{ allowed: boolean; retryAfterMs?: number; waitedMs: number }> {
+  const limit = STORE_LIMITS[slug]!;
+  const now = opts.now ?? Date.now;
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const key = `${tenantId}:${slug}`;
+  const started = now();
+  const floor = opts.background ? Math.min(limit.reserve, limit.burst - 1) : 0;
+  const deadline = started + (opts.background ? BACKGROUND_WAIT_MS : LIVE_WAIT_MS);
+  const refillPerMs = limit.perSec / 1000;
+  for (;;) {
+    const t = now();
+    const b = RATE_BUCKETS.get(key) ?? { tokens: limit.burst, lastRefillMs: t };
+    b.tokens = Math.min(limit.burst, b.tokens + (t - b.lastRefillMs) * refillPerMs);
+    b.lastRefillMs = t;
+    RATE_BUCKETS.set(key, b);
+    if (b.tokens >= 1 + floor) {
+      b.tokens -= 1;
+      return { allowed: true, waitedMs: t - started };
+    }
+    const wait = Math.ceil((1 + floor - b.tokens) / refillPerMs);
+    if (t + wait > deadline) return { allowed: false, retryAfterMs: wait, waitedMs: t - started };
+    // Short steps, so a live call that arrives meanwhile is not queued behind a long background sleep.
+    await sleep(Math.min(wait, 250));
+  }
+}
+export const hasStoreLimit = (slug: string): boolean => !!STORE_LIMITS[slug];
+
+// ─── Customer lookup cache ───────────────────────────────────
+//
+// The same customer is looked up on every inbound (the identity link), by the reply engine and by the import, and
+// a store answered one prod tenant 2,721 phone lookups for about 1,000 numbers in 7 days (2026-12-15). A lookup's
+// answer, found or not found, is kept for a while per store and value; any write to the store forgets them all, so
+// a customer just created or changed is read fresh. A failed lookup is never kept.
+const LOOKUP_TOOLS: Record<string, ReadonlySet<string>> = {
+  shopify: new Set(["get_customer_by_phone", "get_customer_by_email"]),
+};
+export const LOOKUP_HIT_TTL_MS = 15 * 60_000;
+export const LOOKUP_MISS_TTL_MS = 10 * 60_000;
+const LOOKUP_MAX = 20_000;
+const LOOKUPS = new Map<string, { value: unknown; until: number }>();
+
+export function lookupCacheKey(tenantId: string, slug: string, toolName: string, args: Record<string, unknown>): string | null {
+  if (!LOOKUP_TOOLS[slug]?.has(toolName)) return null;
+  const v = String(args.phone ?? args.email ?? "").trim().toLowerCase();
+  return v ? `${tenantId}:${slug}:${toolName}:${v}` : null;
+}
+export function cachedLookup(key: string, now = Date.now()): { value: unknown } | null {
+  const e = LOOKUPS.get(key);
+  if (!e) return null;
+  if (e.until <= now) { LOOKUPS.delete(key); return null; }
+  return { value: e.value };
+}
+export function rememberLookup(key: string, value: unknown, now = Date.now()): void {
+  const found = value != null && !(Array.isArray(value) && value.length === 0);
+  LOOKUPS.delete(key);
+  LOOKUPS.set(key, { value, until: now + (found ? LOOKUP_HIT_TTL_MS : LOOKUP_MISS_TTL_MS) });
+  // Oldest first out: a Map keeps insertion order.
+  while (LOOKUPS.size > LOOKUP_MAX) LOOKUPS.delete(LOOKUPS.keys().next().value!);
+}
+/** Lookups on their way to the provider, by cache key: a second identical one waits for the first (it settles always). */
+const LOOKUPS_INFLIGHT = new Map<string, Promise<void>>();
+function sharedLookup(): { promise: Promise<void>; settle: () => void } {
+  let settle!: () => void;
+  const promise = new Promise<void>((r) => { settle = r; });
+  return { promise, settle };
+}
+export const __lookupsInflight = () => LOOKUPS_INFLIGHT.size;
+export function forgetLookups(tenantId: string, slug: string): void {
+  const prefix = `${tenantId}:${slug}:`;
+  for (const k of LOOKUPS.keys()) if (k.startsWith(prefix)) LOOKUPS.delete(k);
+}
+
 /** Test-only: drop all rate buckets. */
-export function __resetRateLimits() { RATE_BUCKETS.clear(); QUOTA_PAUSES.clear(); }
+export function __resetRateLimits() { RATE_BUCKETS.clear(); QUOTA_PAUSES.clear(); LOOKUPS.clear(); LOOKUPS_INFLIGHT.clear(); }
 
 /**
  * A provider that says the account's quota or billing limit is used up (2026-11-30, prod, GOTCHA: 184 airtable
@@ -846,6 +956,12 @@ async function auditAdapterCall(opts: {
   } catch (err: any) {
     // Audit failures must never break tool dispatch.
     console.warn("[integration-framework] audit log failed:", err?.message);
+  }
+  // An errored call may tip the connection into "failing": the bell, once (2026-12-15). Throttled to one check per
+  // connection per 5 minutes, and it never throws.
+  if (opts.failure === "errored") {
+    const slug = String(opts.toolFunctionName ?? "").split(".")[0];
+    if (slug) await checkFailing(opts.tenantId, slug);
   }
 }
 
@@ -1044,6 +1160,23 @@ export function listAdapters(): ProviderAdapter[] {
 
 // ─── Tool execution wrapper ──────────────────────────────────
 
+/** "My orders": tools that find the customer's orders by who the customer is, not by an order number. */
+/**
+ * Shopify without read_all_orders shows only the last 60 days of orders (2026-12-16, AMITTA: lookups of older
+ * orders came back order_not_found and the AI said there was no such order). Known only when the grant was read.
+ */
+export const ORDER_OUTSIDE_WINDOW =
+  "order_outside_window: this order may be older than 60 days, and this store's connection cannot read older orders. " +
+  "Do not say the order does not exist. Tell the customer the team will check it, and hand the conversation over.";
+export function outsideOrderWindow(config: unknown): boolean {
+  const c = (config ?? null) as Record<string, any> | null;
+  const fromState = capabilityStateFromConfig(c).grantedScopes;
+  const raw: unknown[] = fromState.length ? fromState : Array.isArray(c?.grantedScopes) ? c!.grantedScopes : [];
+  return raw.length > 0 && !raw.map(String).includes("read_all_orders");
+}
+
+const OWN_ORDERS_TOOLS = new Set(["woocommerce.list_customer_orders", "shopify.find_latest_order", "shopify.get_customer_orders"]);
+
 /**
  * Top-level entry: dispatch a `<provider>.<tool>` call. Resolves the
  * adapter, loads the connection, refreshes tokens, executes, and returns
@@ -1150,10 +1283,41 @@ export async function executeAdapterTool(opts: {
       if (!guardIdentity) {
         return { ok: false, failure: "refused", reason: "access_denied: requester identity could not be resolved for this conversation" };
       }
+      // A blank selector is no selector (2026-12-16, AMITTA): dropped before anything judges it.
+      opts.args = guard.withoutBlankSelectors(opts.args as Record<string, any>);
       // "Where is my order?" with no phone or email: the customer's OWN proven
-      // ones, never asked for (2026-10-14; guest orders carry only these).
-      if (slug === "woocommerce" && toolName === "list_customer_orders") {
+      // ones, never asked for (2026-10-14; guest orders carry only these). Shopify's by-customer lookups too (12-16).
+      if ((slug === "woocommerce" && toolName === "list_customer_orders") || (slug === "shopify" && guard.SHOPIFY_ORDERS_BY_CUSTOMER.has(toolName))) {
         opts.args = guard.withOwnOrderSelectors(guardIdentity, opts.args as Record<string, any>);
+      }
+      // Nothing proves who this customer is, and the tool would look them up by who they are: say so, and say what
+      // to ask for (2026-12-15, Support's audit). Not a security event: the customer asked for their own orders.
+      const a = opts.args as Record<string, any>;
+      const noSelector = slug === "woocommerce"
+        ? toolName === "list_customer_orders" && a?.phone == null && a?.email == null && a?.customer_id == null
+        : OWN_ORDERS_TOOLS.has(`${slug}.${toolName}`) && guard.hasNoIdentity(guardIdentity);
+      if (noSelector && opts.conversationId) {
+        return { ok: false, failure: "refused", reason: guard.noIdentityReason(await guard.orderVerificationOn(opts.tenantId, opts.conversationId)) };
+      }
+      // An order opened by a pair is read, never changed (2026-12-15).
+      const readOnly = guard.pairOnlyRefusal(guardIdentity, slug, toolName);
+      if (readOnly) return { ok: false, failure: "refused", reason: readOnly };
+      // A phone number given as the order number is never one (2026-12-15).
+      const ref = (opts.args as any)?.order_id ?? (opts.args as any)?.order_number ?? (opts.args as any)?.order_name;
+      // A parcel tracking number (RR123456789IL) is never an order number either (2026-12-16).
+      if (ref != null && PARCEL_TRACKING_RE.test(String(ref).trim().replace(/[\s-]/g, ""))) {
+        return {
+          ok: false,
+          failure: "refused",
+          reason: "order_ref_is_tracking: that is a parcel tracking number, not an order number. Ask for the order number as it appears in the order confirmation; never use a tracking number as one.",
+        };
+      }
+      if (ref != null && guard.phoneShapedOrderRef(ref)) {
+        return {
+          ok: false,
+          failure: "refused",
+          reason: "order_ref_is_phone: that is a phone number, not an order number. Ask for the order number as it appears in the order confirmation; never use a phone number as one.",
+        };
       }
       // From a customer conversation a coupon is only ever a store credit for
       // one of their own orders, limited to its customer (the adapter sets
@@ -1176,6 +1340,8 @@ export async function executeAdapterTool(opts: {
           args: opts.args as Record<string, any>,
           provider: slug === "woocommerce" ? "woocommerce" : "shopify",
         });
+        const ask = await guard.pairAskFor(guardIdentity, opts.tenantId, opts.conversationId);
+        if (ask) return { ok: false, failure: "refused", reason: ask };
         return {
           ok: false,
           failure: "refused",
@@ -1199,8 +1365,25 @@ export async function executeAdapterTool(opts: {
   const paused = quotaPausedFor(opts.tenantId, slug);
   if (paused > 0) return { ok: false, failure: "refused", reason: `quota_exhausted:${slug}:retry_after_ms=${paused}` };
 
-  // Rate limit BEFORE loading the connection - denial is cheap.
-  const rl = checkRateLimit(opts.tenantId, slug);
+  // A customer lookup answered a moment ago is answered again from memory: no provider call, no token.
+  const lookupKey = lookupCacheKey(opts.tenantId, slug, toolName, opts.args ?? {});
+  let cached = lookupKey ? cachedLookup(lookupKey) : null;
+  // The same lookup already on its way (2026-12-15, support item 1): wait for its answer instead of a second call.
+  // Kept per store and value; a failed one gives nothing and this call goes on its own.
+  if (!cached && lookupKey) {
+    const pending = LOOKUPS_INFLIGHT.get(lookupKey);
+    if (pending) { await pending; cached = cachedLookup(lookupKey); }
+  }
+  const inflight = !cached && lookupKey && !LOOKUPS_INFLIGHT.has(lookupKey) ? sharedLookup() : null;
+  if (inflight) LOOKUPS_INFLIGHT.set(lookupKey!, inflight.promise);
+  try {
+
+  // Rate limit BEFORE loading the connection - denial is cheap. A store with a known limit waits for its token.
+  const rl = cached
+    ? { allowed: true as const }
+    : hasStoreLimit(slug)
+      ? await acquireStoreToken(opts.tenantId, slug, { background: isBackgroundLane() })
+      : checkRateLimit(opts.tenantId, slug);
   if (!rl.allowed) {
     const reason = `rate_limited:${slug}:retry_after_ms=${rl.retryAfterMs}`;
     await auditAdapterCall({
@@ -1342,7 +1525,7 @@ export async function executeAdapterTool(opts: {
   try {
     let result: unknown;
     try {
-      result = await runExecute(fresh);
+      result = cached ? cached.value : await runExecute(fresh);
     } catch (err: any) {
       const message = err?.message || "execution_failed";
       if (!isAuthError(message)) throw err;
@@ -1359,12 +1542,18 @@ export async function executeAdapterTool(opts: {
       });
       result = await runExecute(refreshed);
     }
+    if (!cached) {
+      // A lookup's answer is kept; any write to the store forgets the store's lookups.
+      if (lookupKey) rememberLookup(lookupKey, result);
+      else if (toolDef.category !== "READ") forgetLookups(opts.tenantId, slug);
+    }
     // Success. If the integration was ERROR and we never had to refresh (token
     // was already valid), recover the status now.
-    if (conn.status === "ERROR") {
+    if (conn.status === "ERROR" && !cached) {
       await setConnectionStatus({ tenantIntegrationId: conn.tenantIntegrationId, status: "CONNECTED" });
     }
-    await auditAdapterCall({
+    // A cached answer made no provider call: no adapter.ok row, which counts provider calls.
+    if (!cached) await auditAdapterCall({
       tenantId: opts.tenantId, conversationId: opts.conversationId, contactId: opts.contactId,
       actingFor: opts.actingFor,
       toolFunctionName: opts.toolFunctionName, args: opts.args, ok: true,
@@ -1390,6 +1579,8 @@ export async function executeAdapterTool(opts: {
           args: opts.args as Record<string, any>,
           provider: slug === "woocommerce" ? "woocommerce" : "shopify",
         });
+        const ask = await guard.pairAskFor(guardIdentity, opts.tenantId, opts.conversationId);
+        if (ask) return { ok: false, failure: "refused", reason: ask };
         return {
           ok: false,
           failure: "refused",
@@ -1399,7 +1590,8 @@ export async function executeAdapterTool(opts: {
             "to the contact details already stored on that account, or a human agent.",
         };
       }
-      result = post.result;
+      // An order opened by its number and the phone or email on it: never its personal details (2026-12-15).
+      result = guard.redactPairOrder(guardIdentity, post.result, slug === "woocommerce" || slug === "konimbo" ? "woocommerce" : "shopify");
       // A guest order of theirs may carry another identifier of theirs (the
       // checkout email): link it the way any identifier is linked. Off the
       // reply's path.
@@ -1465,7 +1657,11 @@ export async function executeAdapterTool(opts: {
         lastError: message.slice(0, 200),
       });
     }
-    const reason = message.slice(0, 240);
+    // An order number Shopify does not find, on a grant without read_all_orders: it may simply be older than the
+    // 60 days that grant can read (2026-12-16, AMITTA). Never "no such order".
+    const reason = slug === "shopify" && /^order_not_found/.test(message) && outsideOrderWindow(conn.config)
+      ? ORDER_OUTSIDE_WINDOW
+      : message.slice(0, 240);
     await auditAdapterCall({
       tenantId: opts.tenantId, conversationId: opts.conversationId, contactId: opts.contactId,
       actingFor: opts.actingFor,
@@ -1473,6 +1669,10 @@ export async function executeAdapterTool(opts: {
       durationMs: Date.now() - start,
     });
     return { ok: false, failure: "errored", reason };
+  }
+  } finally {
+    // The shared lookup always settles: a lookup that waited on this one makes its own call when it failed.
+    if (inflight) { if (LOOKUPS_INFLIGHT.get(lookupKey!) === inflight.promise) LOOKUPS_INFLIGHT.delete(lookupKey!); inflight.settle(); }
   }
 }
 

@@ -1,6 +1,8 @@
 import { prisma, normalizePhone, withHistoricalRecords } from "@chatcenter/shared";
 import { getSourceOfTruth } from "../connectors/source-of-truth";
+import { BACKGROUND_WAIT_MS } from "../connectors/integration-framework";
 import { recordEvent, type StageResult } from "./stage-utils";
+import { inBackgroundLane } from "../run-lane";
 
 /**
  * Resolve imported participants to customers GOTCHA and the business already
@@ -43,17 +45,23 @@ const CONCURRENCY = 4;
  * for live conversations during an import.
  */
 export const LOOKUP_GAP_MS = 1200;
-/** Attempts per customer when the lookup is refused for rate or answers 429. */
+/**
+ * Attempts per customer for a failure that is not about rate. A refusal for rate or a 429 is never the end of a
+ * customer's lookup (2026-12-15, Support: an import's lookups must be throttled, never skipped): it waits and tries
+ * again, for up to RATE_RETRY_BUDGET_MS in all.
+ */
 export const LOOKUP_ATTEMPTS = 4;
+export const RATE_RETRY_BUDGET_MS = 30 * 60_000;
 /** Longest single wait between attempts. */
 const LOOKUP_MAX_WAIT_MS = 15_000;
 
 /**
  * A vendor lookup that is merely slow must not be able to stall the stage. Six
  * seconds is generous for a single customer search and still bounds the worst
- * case for a thousand of them.
+ * case for a thousand of them. The lookups run in the adapters' background lane (2026-12-15), where a call may
+ * first wait for the store's rate budget: that wait is on top.
  */
-const LOOKUP_TIMEOUT_MS = 6000;
+const LOOKUP_TIMEOUT_MS = 6000 + BACKGROUND_WAIT_MS;
 
 export async function runIdentityStage(args: {
   tenantId: string;
@@ -105,7 +113,8 @@ export async function runIdentityStage(args: {
     let vendorCustomerId: string | null = null;
     if (canIdentify && phone) {
       const outcome = await identifyWithRetry(
-        () => lookups.run(() => withTimeout(sourceOfTruth!.identifyCustomer({ phone }), LOOKUP_TIMEOUT_MS)),
+        // Background lane: the store keeps part of its rate budget for live conversations, and these wait for theirs.
+        () => lookups.run(() => withTimeout(inBackgroundLane("historical_import", () => sourceOfTruth!.identifyCustomer({ phone })), LOOKUP_TIMEOUT_MS)),
         sleep,
       );
       if (outcome.checked) {
@@ -365,15 +374,18 @@ function reasonCode(reason: string | undefined): string {
 
 /**
  * One customer's lookup, retried while it is refused for rate (honouring the
- * retry_after_ms it carries, with a growing floor). Found or not found is an
- * answer; anything else after the last attempt is "not checked".
+ * retry_after_ms it carries, with a growing floor) until the rate budget is spent. Found or not found is an
+ * answer; any other failure, or a spent budget, is "not checked".
  */
 export async function identifyWithRetry(
   lookup: () => Promise<{ ok?: boolean; contacts?: Array<{ id?: unknown }>; reason?: string } | null | undefined>,
   sleep: (ms: number) => Promise<void>,
   attempts: number = LOOKUP_ATTEMPTS,
+  rateBudgetMs: number = RATE_RETRY_BUDGET_MS,
 ): Promise<LookupOutcome> {
   let last = "unknown";
+  let rateWaited = 0;
+  let rateWaits = 0;
   for (let attempt = 1; attempt <= attempts; attempt++) {
     let reason: string | undefined;
     try {
@@ -389,9 +401,14 @@ export async function identifyWithRetry(
     }
     last = reasonCode(reason);
     const wait = retryableWait(reason);
-    if (wait === null || attempt === attempts) break;
-    const floor = 500 * 2 ** (attempt - 1);
-    await sleep(Math.min(LOOKUP_MAX_WAIT_MS, Math.max(wait + 50, floor)));
+    if (wait === null) break;
+    // Rate: waited out with a growing floor, and not counted as an attempt, within the budget.
+    const floor = 500 * 2 ** Math.min(rateWaits++, 5);
+    const ms = Math.min(LOOKUP_MAX_WAIT_MS, Math.max(wait + 50, floor));
+    if (rateWaited + ms > rateBudgetMs) break;
+    rateWaited += ms;
+    attempt--;
+    await sleep(ms);
   }
   return { checked: false, reason: last };
 }

@@ -247,6 +247,21 @@ describe("extraction: the model's output to items", () => {
     ]);
   });
 
+  it("★ Support 2026-12-15: a name part that is an ordinary word stays where it is not used as a name", () => {
+    expect(svc.maskStored("כל הקמחים שלנו ללא גלוטן ומגיעים באריזה סגורה", ["גלוטן"])).toBe("כל הקמחים שלנו ללא גלוטן ומגיעים באריזה סגורה");
+    expect(svc.maskStored("We have a gluten free range", ["Free Spirit"])).toBe("We have a gluten free range");
+    expect(svc.maskStored("היי דנה, אנחנו שולחים לכל הארץ", ["דנה כהן"])).toBe("היי the customer, אנחנו שולחים לכל הארץ");
+    expect(svc.maskStored("דנה, אנחנו שולחים לכל הארץ", ["דנה"])).toBe("the customer, אנחנו שולחים לכל הארץ");
+    expect(svc.maskStored("Shipping is free, Dana Levi", ["Dana Levi"])).toBe("Shipping is free, the customer");
+  });
+
+  it("★ Support 2026-12-15: a one-day answer is never a standing fact", () => {
+    for (const t of ["אנחנו פתוחים היום עד 19:00", "שולח היום", "מחר אין משלוחים", "כרגע אין שליחויות לאילת", "We are open today until 7pm", "It ships tomorrow"]) expect([t, svc.refusalOf(t)]).toEqual([t, "one_day"]);
+    for (const t of ["עד איזה שעה אתם פתוחים היום?\nהיום עד 19:00", "ההזמנה שלך יוצאת היום", "Your order ships today"]) expect([t, svc.refusalOf(t)]).toEqual([t, "one_day"]);
+    // A rule that holds every day stays (Supervisor 2026-12-15).
+    for (const t of ["אנחנו פתוחים א-ה עד 19:00", "משלוח לכל הארץ תוך 3 ימי עסקים", "We ship every weekday", "הזמנה עד 14:00 יוצאת היום", "משלוח מגיע מחר אם הוזמן עד 12", "Orders placed before 2pm ship today", "כל יום אנחנו שולחים עד 16:00, מה שהוזמן היום עד 12 יוצא היום"]) expect([t, svc.refusalOf(t)]).toEqual([t, null]);
+  });
+
   it("masks phones, emails and the customer's name in what is stored", () => {
     const out = svc.maskStored("Dana Levi, call 052-1234567 or mail dana@x.com. Thanks Dana", ["Dana Levi"]);
     expect(out).not.toMatch(/Dana|Levi|1234567|dana@x\.com/);
@@ -623,3 +638,15 @@ describe("★ learning closes the unanswered questions it answers (Omer 2026-12-
   });
 });
 
+
+describe("★ no en or em dash in a stored fact (2026-12-15)", () => {
+  it("between digits a range: עד in Hebrew, to in English; any other one a hyphen", () => {
+    expect(svc.plainDashes("הם נמשכים 3–5 ימי עסקים.")).toBe("הם נמשכים 3 עד 5 ימי עסקים.");
+    expect(svc.plainDashes("משלוח 3 — 5 ימים")).toBe("משלוח 3 עד 5 ימים");
+    expect(svc.plainDashes("Delivery takes 3–5 business days.")).toBe("Delivery takes 3 to 5 business days.");
+    expect(svc.plainDashes("פתוח בימים א–ה")).toBe("פתוח בימים א-ה");
+    expect(svc.plainDashes("Open Sunday — Thursday")).toBe("Open Sunday - Thursday");
+    expect(svc.plainDashes("שעות 9-17 בלי שינוי")).toBe("שעות 9-17 בלי שינוי");
+    expect(svc.plainDashes("x–y—z 1–2")).not.toMatch(/[–—]/);
+  });
+});

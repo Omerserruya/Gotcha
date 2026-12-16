@@ -12,7 +12,13 @@
 import crypto from "crypto";
 import { prisma } from "@chatcenter/shared";
 
-export type JobStatus = "QUEUED" | "RUNNING" | "COMPLETE" | "FAILED";
+/**
+ * PARTIAL (2026-12-15): the run finished but a gap remains (policies or contact not found, often a site that
+ * refuses automatic reading); `gaps` says which. Terminal, like COMPLETE; a retry may run it again.
+ */
+export type JobStatus = "QUEUED" | "RUNNING" | "COMPLETE" | "PARTIAL" | "FAILED";
+
+export interface JobGap { field: "policies" | "contact"; reason: "site_blocked" | "not_found" }
 /** STALLED is derived at read time, never stored: RUNNING with an old heartbeat. */
 export type JobView = Omit<DiscoverJob, "status"> & { status: JobStatus | "STALLED" };
 
@@ -81,6 +87,21 @@ export interface DiscoverJob {
   error: { code: string; stage: Stage } | null;
   /** Stages whose durable output exists; a retry skips their writes. */
   doneStages: Stage[];
+  /**
+   * "rescan": an existing workspace read again (2026-12-15): no widget prefill, and an older scan's page documents
+   * the new documents supersede are retired (soft). Absent on an onboarding scan.
+   */
+  mode?: "scan" | "rescan";
+  /** A dry run writes nothing: `plan` lists what it would write and retire. */
+  dryRun?: boolean;
+  plan?: RescanPlan | null;
+  /** What the run did not find, set when it finishes (PARTIAL when any). */
+  gaps?: JobGap[];
+}
+
+export interface RescanPlan {
+  write: Array<{ key: string; title: string; chars: number; action: "create" | "update" | "kept_edited" }>;
+  retire: Array<{ id: string; title: string; url: string | null; supersededBy: string }>;
 }
 
 /** A RUNNING job with no heartbeat for this long is reported STALLED. */
@@ -113,6 +134,33 @@ export function useJobRows(delegate: JobDelegate | null): void {
 const emptyCounts = (): JobCounts => ({ pagesPlanned: 0, pagesRead: 0, pagesBlocked: 0, products: 0, policies: 0, faqs: 0, documents: 0 });
 const emptyFound = (): JobFound => ({ platform: null, productCount: 0, productsSampled: 0, policies: [], faqCount: 0, contact: false, hours: false, brand: false, tools: [], blocked: false });
 
+/**
+ * Dry runs live here, never on the discovery row (2026-12-15): the row holds the tenant's real last scan, which the
+ * setup state and the setup screen read, and a dry run must leave it byte for byte as it was. Keyed by jobId; one
+ * process owns a dry run from start to end (the route runs it in-process). Finished ones are kept an hour to be read.
+ */
+const dryRuns = new Map<string, { tenantId: string; job: DiscoverJob }>();
+const DRY_KEEP_MS = 60 * 60_000;
+
+function pruneDryRuns(now = Date.now()): void {
+  for (const [id, d] of dryRuns) {
+    const at = Date.parse(d.job.finishedAt ?? d.job.heartbeatAt);
+    if (now - at > DRY_KEEP_MS) dryRuns.delete(id);
+  }
+}
+
+/** A dry run of this tenant, by its id (null when unknown, another tenant's, or expired). */
+export function readDryRun(tenantId: string, jobId: string): DiscoverJob | null {
+  const d = dryRuns.get(jobId);
+  return d && d.tenantId === tenantId ? d.job : null;
+}
+
+/** Is a dry run of this tenant still doing work? */
+export function liveDryRun(tenantId: string, now = Date.now()): DiscoverJob | null {
+  for (const d of dryRuns.values()) if (d.tenantId === tenantId && isLive(d.job, now)) return d.job;
+  return null;
+}
+
 export async function readJob(tenantId: string): Promise<DiscoverJob | null> {
   const row = await rows().findUnique({ where: { tenantId }, select: { job: true } });
   const job = row?.job as DiscoverJob | null | undefined;
@@ -140,7 +188,7 @@ export function isLive(job: DiscoverJob | null, now = Date.now()): boolean {
  * Begin a new job for this domain, superseding any other. Creates the
  * discovery row when there is none. Returns the new job.
  */
-export async function startJob(tenantId: string, domain: string, locale: string, now = new Date()): Promise<DiscoverJob> {
+export async function startJob(tenantId: string, domain: string, locale: string, now = new Date(), opts: { mode?: "scan" | "rescan"; dryRun?: boolean } = {}): Promise<DiscoverJob> {
   const job: DiscoverJob = {
     jobId: crypto.randomUUID(),
     domain,
@@ -156,7 +204,13 @@ export async function startJob(tenantId: string, domain: string, locale: string,
     found: emptyFound(),
     error: null,
     doneStages: [],
+    ...(opts.mode === "rescan" ? { mode: "rescan" as const, dryRun: opts.dryRun === true, plan: null } : {}),
   };
+  if (job.dryRun === true) {
+    pruneDryRuns(now.getTime());
+    dryRuns.set(job.jobId, { tenantId, job });
+    return job;
+  }
   await rows().upsert({
     where: { tenantId },
     update: { job, websiteDomain: domain },
@@ -176,6 +230,13 @@ export async function mutateJob(
   change: (job: DiscoverJob) => void,
   now = new Date(),
 ): Promise<DiscoverJob> {
+  const dry = readDryRun(tenantId, jobId);
+  if (dry) {
+    change(dry);
+    dry.heartbeatAt = now.toISOString();
+    if (dry.events.length > MAX_EVENTS) dry.events = dry.events.slice(-MAX_EVENTS);
+    return dry;
+  }
   const job = await readJob(tenantId);
   if (!job || job.jobId !== jobId) throw new JobSuperseded();
   change(job);

@@ -738,7 +738,7 @@
     color: var(--text-primary);
     font: inherit;
     font-size: 13px;
-    resize: vertical;
+    resize: block;
   }
 
   .contNudge {
@@ -1134,6 +1134,7 @@
   .frame {
     /* The stage is narrower than a page: the panel keeps its place across, and rises with the launcher. */
     --place-side: 14px;
+
     inset-block: 0 calc(var(--place-bottom, 16px) + var(--place-size, 46px) + 14px);
     inline-size: min(400px, 100%);
   }
@@ -1528,6 +1529,7 @@
   /* The WhatsApp widget (design 7): WhatsApp's own panel - no chat on the site. */
   .waWidget {
     --place-side: 14px;
+
     display: flex;
     flex-direction: column;
     inset-block-start: 14px;

@@ -13,8 +13,8 @@
  */
 import { resolveProductRef } from "../../product-search.service";
 import { readableLinks } from "./links";
-import { copiedExample, examplesFromVoice, voiceWithoutExamples, voiceMedianWords, voiceAddressForm, voiceEmojiShare, ownerAsksEmoji, OWNER_EMOJI_SHARE, withinEmojiShare, voiceGreetingWords, withBusinessGreeting, tooLongForVoice, tooLongLimit, HOW_TO_ASK, howToLimit, VOICE_LENGTH_FLOOR, voiceGreetingShare, opensUnlikeVoice } from "../../historical-intelligence/voice-examples";
-import { rangeDeniedButKnown, asksForPerson } from "../gates";
+import { copiedExample, examplesFromVoice, voiceWithoutExamples, voiceWithoutLength, voiceAddressForm, voiceEmojiShare, ownerAsksEmoji, OWNER_EMOJI_SHARE, withinEmojiShare, voiceGreetingWords, withBusinessGreeting, voiceGreetingShare, opensUnlikeVoice } from "../../historical-intelligence/voice-examples";
+import { rangeDeniedButKnown, asksForPerson, safetyCase } from "../gates";
 import * as shared from "@chatcenter/shared";
 import { recordUnansweredQuestion, savedHandoverMode, NO_PERSON_LINE, type NoPersonAlert } from "@chatcenter/shared";
 const { prisma } = shared;
@@ -58,21 +58,29 @@ import { prefetch, itemsOf, withVariations, variableProductId, compactProduct, F
 import { buildV3Prefix, buildV3MicroPrefix, prefixHash, renderTurnContext, renderOwnerFirst, ownerFirstOn, v3RespondTool, cardIdsOn, V3_PROMPT_VERSION } from "./prompt";
 import { turnImages, isImageRow, MAX_TURN_IMAGES, type TurnMediaRow, type TurnImages } from "./images";
 import type { MatchedProduct } from "./visual-note";
-import { pictureToMatch, matchTurnPicture, waitForMatch, visualNote, visualMatchOn, matchClock, PHOTO_FOLLOW_UP_ROWS, LATE_PICTURE_NOTE, NOT_FOUND_PICTURE_NOTE, LOOK_CARDS_MAX, type VisualDeps } from "./visual-note";
+import { lateMatchOn } from "./late-match-flag";
+import { phaseReporter, type PhaseReporter } from "./phase";
+import { liveTagDeps, tagNote, pickedTag, type TagDeps } from "./conversation-tag";
+import { toolPhase } from "@chatcenter/shared/src/lib/visitor-phase";
+import { pictureToMatch, matchTurnPicture, waitForMatch, visualNote, visualMatchOn, matchClock, visualMatchWaitMs, visualVideoWaitMs, PHOTO_FOLLOW_UP_ROWS, LATE_PICTURE_NOTE, NOT_FOUND_PICTURE_NOTE, CHECKING_PICTURE_NOTE, CHECKED_NOTHING_NOTE, LOOK_CARDS_MAX, type VisualDeps } from "./visual-note";
 import { continueOnWhatsapp, continueAvailability, readWhatsappContinue, websiteChatConfig, type ContinueResult } from "../../whatsapp-continue.service";
 import { orderVerifyGate, type OrderGate, type OrderGateDeps } from "./order-verify-gate";
+import { orderPairGate, pairNote, hasPairAsk, sparePairAsk, pairFlow, openOrderNote, PAIR_ORDER_TOOL, type PairGate, type PairGateDeps } from "./order-pair-gate";
+import { checkOrderPair, openOrderGrants } from "../../order-pair-check.service";
+import { IDENTITY_PROVING_CHANNELS, noIdentityReason } from "../../connectors/customer-access-guard";
 import { ORDER_VERIFY_LINES, readOrderVerification, startOrderVerification, confirmOrderCode, latestOrderChallengeFor, orderGranted } from "../../order-verification.service";
 
 /** The live order verification effects. */
 // Calls, not references: a test that mocks @chatcenter/shared without these exports still loads the engine.
+const livePairGateDeps: PairGateDeps = { check: (a) => checkOrderPair(a), granted: (...a) => orderGranted(...a), open: (...a) => openOrderGrants(...a) };
 const liveOrderGateDeps: OrderGateDeps = { latest: (...a) => latestOrderChallengeFor(...a), confirm: (...a) => confirmOrderCode(...a), start: (a) => startOrderVerification(a), granted: (...a) => orderGranted(...a) };
 import { STORE_CODE_FACT, voiceForPrompt } from "../prompt";
-import { verifyTurn, styleReasons, checkClaim, DONE_ACTION, statesUndeclared, type V3Claim, type V3Source } from "./verify";
+import { verifyTurn, styleReasons, checkClaim, DONE_ACTION, statesUndeclared, linksNotInSources, withRealLinks, dropComposedLinks, type V3Claim, type V3Source } from "./verify";
 import { BANNED_HE, fixInCode, withoutHedges } from "../../reply-style-check.service";
 import { renderCard, nextCard, HANDOFF, type CardUpdate } from "./card";
 import { beforeModel, damagedCase, CALL_ME, asksCollectedAgain, alreadyPending, STOP_USE_LINE, type EdgeDecision } from "./edges";
-import { hasStopUse, claimsTeam, withoutTeamClaims, attributeGiven, saysNotKnown, defersCheck, neutralSecondPerson, dropSentencesBy } from "../gates";
-import { pickCards, stageV3Cards, COMPLEMENT_ASK, complementRefs, idShadow, namedByWord, namedInReply, shownLastIn, FOLLOW_UP_ASK, type CardTurn, type CardRef, type ShownProduct } from "./cards";
+import { hasStopUse, useRisk, claimsTeam, withoutTeamClaims, attributeGiven, saysNotKnown, defersCheck, neutralSecondPerson, dropSentencesBy } from "../gates";
+import { pickCards, stageV3Cards, COMPLEMENT_ASK, complementRefs, idShadow, namedOptionsById, namedByWord, namedInReply, shownLastIn, FOLLOW_UP_ASK, type CardTurn, type CardRef, type ShownProduct } from "./cards";
 import { videoPool, pickVideoOffers, renderVideoOffers, chosenVideo, type VideoPool, type VideoOffer } from "../../product-video.service";
 import { heldCatalogue, loadWooCatalogue, wooCategoryNames, namesStoreWord, wooShippingRates, shippingRatesText, wooCategoryOverview, wooInStockSiblings } from "../../connectors/woocommerce.adapter";
 import { promoAsk, promoBlocks, wooRule, shopifyRule, type StoreRule } from "./promos";
@@ -101,6 +109,34 @@ export interface V3TurnInput {
   closedHours?: { nextOpeningIso: string | null; timezone: string; nextOpeningText?: { en?: string; he?: string } | null };
   /** The pipeline's own stages, written into the trace as stageMs.queue and stageMs.lock. */
   pipelineMs?: { queue?: number; lock?: number };
+  /** A late-match follow-up (late-match.ts): the picture's match finished after the reply went; sentBodies are the
+   * AI's replies since the picture, so a product already named is never sent again. */
+  lateFollowUp?: { pictureMessageId: string; sentBodies: string[] };
+}
+
+/** A late-match follow-up with nothing to send (no match yet, a "none", or the product already named): thrown before
+ * any write, so the follow-up writes nothing. */
+export class LateMatchNothing extends Error {
+  constructor(public why: string) { super(`late match: nothing to send (${why})`); this.name = "LateMatchNothing"; }
+}
+
+/** The follow-up's note: the photo check finished after the reply; one short line with what it found. */
+export const LATE_FOLLOW_UP_NOTE = [
+  "## The store's photo check has now finished",
+  "You already answered the customer's last message without knowing which store product is in her picture. The check above has now found it.",
+  "Write ONE short follow-up message: say you found the item in her picture and name it by its name from the note (its card is shown with the message). Do not repeat what you already said, do not greet again, do not ask her to wait, and never set handoff.",
+  "Keep the voice of your first reply (\"we\" unless it said \"I\"), and speak to the customer in the plural unless the context says her address.",
+].join("\n");
+
+/** The message row a picture to match came from (its id is the follow-up's key). */
+export function pictureRowId(rows: any[], cacheKey: string): string | null {
+  if (cacheKey.startsWith("msg:")) return cacheKey.slice(4) || null;
+  if (cacheKey.startsWith("ig:")) {
+    const mediaId = cacheKey.slice(3);
+    const row = [...rows].reverse().find((m) => String((m?.metadata as any)?.igContext?.mediaId ?? "") === mediaId);
+    return row?.id ? String(row.id) : null;
+  }
+  return null;
 }
 
 export interface V3Call { model: string; ms: number; input: number; output: number; cached: number; tools: string[] }
@@ -123,6 +159,10 @@ export interface V3TurnResult {
   handoff: { reason: string } | null;
   /** On a "none" account, the suppressed hand-over the owner hears about (the worker marks and alerts; 2026-12-09). */
   ownerAlert?: NoPersonAlert;
+  /** The rest of her question, for the team (B, 2026-12-15): the reply answered part and says the rest comes here. */
+  teamAsk?: { question: string };
+  /** The picture's match was late and is still running: the worker asks /v3/late-match once, 20 s on (late-match.ts). */
+  lateMatch?: { pictureMessageId: string; cacheKey: string };
   actions: Array<{ tool: string; status: "executed" | "pending_approval" | "refused" | "failed"; approvalRequestId?: string }>;
   structuredMessages: Array<{ messageType: string; body: string; metadata: Record<string, unknown> }>;
   /** Options to tap after a narrowing question (web chat only, the store's own words): quick-replies.ts. */
@@ -137,6 +177,10 @@ export interface V3TurnResult {
 }
 
 export interface V3Deps {
+  /** The workspace's conversation tags, and the AI's add (conversation-tag.ts). */
+  tags?: TagDeps;
+  /** The turn's phases for the web chat widget (phase.ts); runV3Turn sets it. */
+  phase?: PhaseReporter;
   generate: typeof generateResponse;
   /** The owner-rule judge (owner-rule-check.ts); a seam for tests. Absent: the judge runs on `generate` only when that is the real one. */
   ruleCheck?: RuleCheck;
@@ -148,6 +192,8 @@ export interface V3Deps {
   handoverMode?: (tenantId: string, channelAccountId: string | null) => Promise<string | null>;
   /** Order verification by code (order-verify-gate.ts); a seam for tests. Absent: the live one. */
   orderGate?: OrderGateDeps;
+  /** The order-number-and-phone-or-email check (verification off; order-pair-gate.ts); a seam for tests. */
+  pairGate?: PairGateDeps;
   continueOnWhatsapp?: (a: { tenantId: string; conversation: any; phone: string; consentText: string; locale: "he" | "en"; lane: string }) => Promise<ContinueResult>;
   /** Skill-run recording (skill-runs.ts); a seam for tests. Absent: the live one. */
   skillRuns?: SkillRunDeps;
@@ -371,6 +417,74 @@ const OFFERS_SEARCH = /(?<![\u0590-\u05FF])(?:אפשר|רוצה|רוצים|תר�
  * "לגבי הצבע השחור, הוא לא מופיע במידע שמצאתי עבור החלקים העליונים" with no variations read): read them first.
  */
 const VARIANT_UNREAD = /(?:צבע|גוון|מידה|מידות|שחור|לבן|בצבע|במידה)[^.!?\n]{0,60}(?:לא\s+(?:מופיע|מופיעה|מופיעים|מצוין|מצוינת|רשום|רשומה)\s+(?:ב|ל)?(?:מידע|פרטים|נתונים)|אין\s+(?:לי\s+)?מידע)|(?:אין\s+(?:לי\s+)?מידע|לא\s+(?:מופיע|מצוין)\s+(?:ב|ל)?(?:מידע|פרטים|נתונים))[^.!?\n]{0,60}(?:צבע|גוון|מידה|מידות|שחור|לבן)|\b(?:colou?r|size)\b[^.!?]{0,60}\b(?:not\s+(?:listed|shown|mentioned)\s+in\s+the\s+(?:info|information|details)|no\s+information)\b/iu;
+/**
+ * The reply says a product does not come in an option its read options have (2026-12-15, dev demo2 cab59a: "צמיד ה-ME
+ * קישורים מופיע בכסף סטרלינג, ולא מופיע בזהב", and its variations were כסף/זהב/זהב ורוד; the title's "כסף סטרלינג" won).
+ * The options of this turn's product reads (a variation's option, an attribute's options, a variant's "size / colour"
+ * title) beat a material word in a title. Returns the denied options that are in them.
+ */
+const OPTION_DENIED = /(?:לא\s+(?:מופיע|מופיעה|מופיעים|קיים|קיימת|קיימים|זמין|זמינה|זמינים|מגיע|מגיעה|מגיעים|נמכר|נמכרת|יוצר|מיוצר|מיוצרת)|אין\s+(?:אותו|אותה|אותם|לנו|לו|לה)?)\s*(?:גם\s+)?ב-?([\u0590-\u05FF"'׳״]{2,}(?:\s+[\u0590-\u05FF"'׳״]{2,})?)|\b(?:not\s+(?:available|offered|sold|made)|doesn'?t\s+come|does\s+not\s+come)\s+in\s+([a-z]+(?:\s+[a-z]+)?)/giu;
+const escRe = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/**
+ * The option lists of this turn's product reads (2026-12-15, demo2 18:50: the search's store text said «מידה: 16 ס"מ,
+ * ... · צבע: זהב, זהב ורוד, כסף» and the reply said the gold was not stated): from a product JSON (its attributes'
+ * options, its variations' or variants' "size / colour") and from a search summary line (PRODUCT_n: "title" | ...
+ * store text: «name: a, b, c · ...»). Only lists of two values or more.
+ */
+export type ProductOptions = { title: string; options: Array<{ name: string; values: string[] }> };
+export function productOptionLists(sourceTexts: string[]): ProductOptions[] {
+  const out: ProductOptions[] = [];
+  const add = (title: string, name: string, values: string[]) => {
+    const v = [...new Set(values.map((x) => String(x ?? "").trim()).filter(Boolean))];
+    if (!title || !name || v.length < 2) return;
+    let p = out.find((x) => x.title === title);
+    if (!p) { p = { title, options: [] }; out.push(p); }
+    if (!p.options.some((o) => o.name === name)) p.options.push({ name, values: v.slice(0, 12) });
+  };
+  const fromJson = (o: any) => {
+    if (!o || typeof o !== "object") return;
+    if (Array.isArray(o)) { o.forEach(fromJson); return; }
+    const title = String(o.name ?? o.title ?? "").trim();
+    if (title && Array.isArray(o.attributes)) for (const a of o.attributes) {
+      const opts = Array.isArray(a?.options) ? a.options.map(String) : typeof a?.options === "string" ? a.options.split(/,\s*/) : [];
+      if (opts.length) add(title, String(a?.name ?? "").trim(), opts);
+    }
+    const vs = Array.isArray(o.product_variations) ? o.product_variations.map((v: any) => v?.option) : Array.isArray(o.variants) ? o.variants.map((v: any) => v?.title) : [];
+    const parts = vs.filter((x: any) => typeof x === "string" && x.includes("/")).map((x: string) => x.split("/").map((y) => y.trim()));
+    if (title && parts.length) for (let k = 0; k < Math.max(...parts.map((x: string[]) => x.length)); k++) add(title, `option ${k + 1}`, parts.map((x: string[]) => x[k]).filter(Boolean));
+    for (const k of ["result", "products", "items"]) if (o[k]) fromJson(o[k]);
+  };
+  for (const text of sourceTexts) {
+    const t = String(text ?? "");
+    const j = t.indexOf("{") >= 0 || t.indexOf("[") >= 0 ? t.slice(Math.min(...[t.indexOf("{"), t.indexOf("[")].filter((x) => x >= 0))) : "";
+    try { if (j) fromJson(JSON.parse(j)); } catch { /* not JSON: a summary */ }
+    for (const m of t.matchAll(/PRODUCT_\d+:\s*"([^"]+)"[^\n]*?store text:\s*«([^»]*)»/g)) {
+      for (const seg of m[2].split(/\s·\s/)) {
+        const f = /^([^:]{1,24}):\s*(.+)$/.exec(seg.trim());
+        if (f && f[2].includes(",")) add(m[1], f[1].trim(), f[2].split(/,\s*/));
+      }
+    }
+  }
+  return out;
+}
+const optionKey = (w: string) => wordKey(String(w ?? "").replace(HE_PREFIX, ""));
+export function deniedOptions(reply: string, sourceTexts: string[]): string[] {
+  const out: string[] = [];
+  const listed = new Set(productOptionLists(sourceTexts).flatMap((p) => p.options.flatMap((o) => o.values.map((v) => v.trim()))));
+  for (const m of String(reply ?? "").matchAll(OPTION_DENIED)) {
+    const words = String(m[1] ?? m[2] ?? "").trim().split(/\s+/);
+    // The longest leading run that is an option ("זהב ורוד" before "זהב").
+    for (let n = words.length; n >= 1; n--) {
+      const t = words.slice(0, n).join(" ");
+      const e = escRe(t);
+      // A JSON string's content, its escaped quotes too ("17 ס\"מ / זהב").
+      const c = String.raw`(?:[^"\\]|\\.)*`;
+      const inOptions = new RegExp(String.raw`"option"\s*:\s*"${c}(?<![\u0590-\u05FFa-z])${e}(?![\u0590-\u05FFa-z])|"options"\s*:\s*\[[^\]]*"${e}"|"title"\s*:\s*"(?:${c}/\s*${e}\s*(?:/|")|${e}\s*/)`, "iu");
+      if (listed.has(t) || sourceTexts.some((x) => inOptions.test(x))) { out.push(t); break; }
+    }
+  }
+  return [...new Set(out)];
+}
 export const variantUnread = (reply: string) => VARIANT_UNREAD.test(String(reply ?? ""));
 export const offersSearch = (reply: string) => OFFERS_SEARCH.test(String(reply ?? ""));
 export function selfPromise(reply: string): boolean {
@@ -686,6 +800,8 @@ export function groundedAnswer(reply: string, claims: V3Claim[], sources: Map<st
 /** A yes, a no, an okay, a number: an answer, never small talk. */
 const YES_NO = /^(?:כן|לא|אוקיי?|אוקי|בטח|בסדר|סבבה|נכון|ok(?:ay)?|yes|no|sure|\d+)[\s!.?🙏😊👍]*$/iu;
 class CallTimeout extends Error { constructor(ms: number) { super(`the model call ran past ${ms} ms`); this.name = "CallTimeout"; } }
+/** The one retry after a timed-out model call: shorter, so the turn still ends inside the worker's clock. */
+export const retryCeilingMs = (env: NodeJS.ProcessEnv = process.env) => { const n = Number(env.ENGINE_V3_RETRY_TIMEOUT_MS); return Number.isFinite(n) && n >= 1000 && n <= 30000 ? n : 8000; };
 const callCeilingMs = (env: NodeJS.ProcessEnv = process.env) => { const n = Number(env.ENGINE_V3_CALL_TIMEOUT_MS); return Number.isFinite(n) && n >= 1000 && n <= 60000 ? n : 12000; };
 class Aborted extends Error { constructor() { super("v3 turn aborted"); this.name = "AbortError"; } }
 const WRITE_TOOL = (t: string) => !/(?:^|[._])(?:get|list|search|find|lookup|read|check|fetch|track)[a-z_]*$/i.test(t.split(".").pop() ?? t) && t !== "search_knowledge";
@@ -914,6 +1030,180 @@ export const repliedBefore = (history: Array<{ direction?: string; senderName?: 
  * the customer can read). Every other channel's app opens only an encoded one.
  */
 export const READABLE_LINK_CHANNELS = new Set(["WEBCHAT", "SHOPIFY_LIVE_CHAT"]);
+/** A product page's address without its query, fragment, trailing slash or percent-encoding, for comparing. */
+const pageKey = (u: string): string => {
+  let x = String(u ?? "").trim().replace(/[)\].,!?:;'"׳״]+$/u, "");
+  try { x = decodeURI(x); } catch { /* as it is */ }
+  return x.replace(/[?#].*$/, "").replace(/\/+$/, "").replace(/^https?:\/\/(?:www\.)?/i, "").toLowerCase();
+};
+/**
+ * The customer's voice fixes of a reply, in code (Supervisor 2026-12-15, the late-match proof):
+ * - look-alikes (a medium match) never open with a yes: "כן, זה נראה כמו X או Y" says we have her item;
+ * - a past-tense "you" in the singular ("איזה מהם התכוונת?") to a customer whose address is not known: the plural,
+ *   as the rest of the reply speaks to her ("התכוונתם");
+ * - our own voice in the plural where the turn speaks as "we" ("אנחנו בודקים", then "לא הצלחתי"): "לא הצלחנו".
+ */
+const YES_OPENING = /^\s*(?:כן|yes|yep|yeah)\s*(?:[,.!:\-–]\s*|\s+(?=[\u0590-\u05FFA-Za-z]))/iu;
+export function withoutYesOpening(reply: string): string {
+  const t = String(reply ?? "");
+  return YES_OPENING.test(t) ? t.replace(YES_OPENING, "") : t;
+}
+/** Second-person singular past forms that are nothing else (no noun spelled the same), to their plural. */
+const YOU_PAST_PLURAL: Record<string, string> = {
+  התכוונת: "התכוונתם", חיפשת: "חיפשתם", רצית: "רציתם", ראית: "ראיתם", התעניינת: "התעניינתם", קנית: "קניתם", ביקשת: "ביקשתם", שלחת: "שלחתם", בחרת: "בחרתם",
+};
+const YOU_PAST = new RegExp(`(?<![\u0590-\u05FF])([וש]?)(${Object.keys(YOU_PAST_PLURAL).join("|")})(?![\u0590-\u05FF])`, "gu");
+export function pluralPastYou(reply: string): string {
+  return String(reply ?? "").replace(YOU_PAST, (_m, lead: string, w: string) => `${lead}${YOU_PAST_PLURAL[w]}`);
+}
+/**
+ * "לך" in a question to her, when her address is not known: "לכם" (Supervisor 12-15, Omer's retest: "איזו מהן נראית
+ * לך?"). Only inside a sentence that asks her (ends in "?"); "לך" elsewhere ("לך ל..." as an order, "שלך") is left.
+ */
+export function pluralYouInQuestion(reply: string): string {
+  return String(reply ?? "").replace(/[^.!?\n]*\?/g, (q) => q.replace(/(?<![\u0590-\u05FF])(ו?)לך(?![\u0590-\u05FF])/gu, "$1לכם"));
+}
+/** Our own first-person singular past forms, to "we". */
+const WE_PAST_PLURAL: Record<string, string> = {
+  הצלחתי: "הצלחנו", מצאתי: "מצאנו", בדקתי: "בדקנו", זיהיתי: "זיהינו", ראיתי: "ראינו", חיפשתי: "חיפשנו", הבנתי: "הבנו", שלחתי: "שלחנו", הספקתי: "הספקנו",
+};
+const WE_PAST = new RegExp(`(?<![\u0590-\u05FF])([וש]?)(${Object.keys(WE_PAST_PLURAL).join("|")})(?![\u0590-\u05FF])`, "gu");
+export function ourVoicePlural(reply: string): string {
+  return String(reply ?? "").replace(WE_PAST, (_m, lead: string, w: string) => `${lead}${WE_PAST_PLURAL[w]}`);
+}
+/** The bot's earlier lines speak as "I" (then the follow-up keeps "I"); otherwise "we" is the voice. */
+export function speaksAsI(bodies: string[]): boolean {
+  const t = bodies.join("\n");
+  return /(?<![\u0590-\u05FF])(?:אני|[וש]?(?:בדקתי|מצאתי|הצלחתי|ראיתי|אבדוק|אחפש))(?![\u0590-\u05FF])/u.test(t) && !/(?<![\u0590-\u05FF])(?:אנחנו|בודקים|נבדוק|מצאנו)(?![\u0590-\u05FF])/u.test(t);
+}
+/** The text holds the product's whole title (one family's titles share most words: a loose match names them all). */
+/**
+ * The text names a product by its own words (Supervisor 2026-12-15, demo2 web chat: "כבר יש לה צמיד פנדורה?" carded
+ * the ME bracelet, "שרשרת עם חריטה" a bracelet with a plate for engraving, "תליון לב עם זרקונים" the bee pendant, and a
+ * care answer or a privacy ask carded the product in play). A title's distinctive words are those few of the store's
+ * titles carry (df at most DISTINCT_DF); it is named when a sentence of the text holds half of them or more. A sentence
+ * that offers to show products, or asks what she has already, names none. A title with none: its full title.
+ */
+const DISTINCT_DF = 3;
+const OFFER_TO_SHOW = /(?:רוצה|רוצים|תרצי|תרצה|תרצו|אפשר)\s+ש(?:אציג|אראה|נציג|נראה|אשלח|נשלח|אחפש|נחפש)|\b(?:want|like)\s+me\s+to\s+(?:show|send|find)|\bshall\s+i\s+show\b/iu;
+/** A question about what the customer (or the one the gift is for) has already: it names no store product. */
+const OWNS_ASK = /(?<![\u0590-\u05FF])(?:כבר\s+)?יש\s+(?:לה|לך|לו|לכם|לכן)(?![\u0590-\u05FF])|\b(?:do|does)\s+(?:you|she|he|they)\s+(?:already\s+)?(?:have|own)\b/iu;
+const HE_PREFIX = /^(?:וה|וב|ול|ומ|וש|שה|שב|של|מה|ו|ה|ב|ל|מ|ש|כ)(?=[\u0590-\u05FF]{2,})/u;
+const wordKey = (w: string) => {
+  const t = w.toLowerCase().replace(/[׳'`"״]/g, "");
+  if (!/[\u0590-\u05FF]/.test(t)) return t;
+  return t.replace(/[הת]$/u, "");
+};
+const titleWords = (t: string) => [...new Set((String(t ?? "").match(/[\p{L}\p{N}׳'"״]+/gu) ?? []).map(wordKey).filter((w) => /[a-z0-9]/i.test(w) ? w.length >= 1 : w.length >= 2))];
+export function namesByOwnWords(text: string, title: string, titles: string[]): boolean {
+  const df = new Map<string, number>();
+  for (const t of titles) for (const w of titleWords(t)) df.set(w, (df.get(w) ?? 0) + 1);
+  const ownOf = (t: string) => titleWords(t).filter((w) => (df.get(w) ?? 0) <= DISTINCT_DF);
+  const own = ownOf(title);
+  if (!own.length) return fullTitleIn(text, title);
+  // Clauses of the sentences that do not only offer products or ask what she has.
+  const clauses = (String(text ?? "").match(/[^.!?\n]+[.!?]*/g) ?? [])
+    .filter((x) => !OFFER_TO_SHOW.test(x) && !(/[?？]/.test(x) && OWNS_ASK.test(x)))
+    .flatMap((x) => x.split(/[,;:،]|\s(?:או|or)\s/u));
+  // Half its own words or more in one clause ("צמיד טניס" names "צמיד טניס כסף סטרלינג נוצץ"; "תליון לב עם זרקונים"
+  // does not name "תליון ציפוי זהב 14K דבורה עם זרקונים"), and no other title fits that clause better ("מומנטס עם
+  // סוגר לב ועץ משפחה" names the family clasp, not the halo clasp it shares two words with).
+  const hits = (t: string, words: Set<string>) => { const o = ownOf(t); const n = o.filter((w) => words.has(w)).length; return o.length && n >= Math.max(1, Math.ceil(o.length / 2)) ? n : 0; };
+  return clauses.some((x) => {
+    const words = new Set((x.match(/[\p{L}\p{N}׳'"״]+/gu) ?? []).flatMap((w) => [wordKey(w), wordKey(w.replace(HE_PREFIX, ""))]));
+    const mine = hits(title, words);
+    return mine > 0 && titles.every((t) => t === title || hits(t, words) <= mine);
+  });
+}
+/**
+ * She asks whether a product the turn has read comes in an option its list holds ("יש את צמיד ME קישורים גם בזהב?
+ * במידה 17"): the product (named in her message by its own words, else the only one with lists) and the values she
+ * asked that the list has.
+ */
+export function askedOptionsOf(incoming: string, lists: ProductOptions[], titles: string[]): { p: ProductOptions; asked: string[] } | null {
+  if (!lists.length || !VARIANT_ASK.test(String(incoming ?? ""))) return null;
+  const all = [...new Set([...titles, ...lists.map((l) => l.title)])];
+  const named = lists.filter((l) => namesByOwnWords(incoming, l.title, all));
+  const p = named.length === 1 ? named[0] : !named.length && lists.length === 1 ? lists[0] : null;
+  if (!p) return null;
+  const words = new Set((String(incoming).match(/[\p{L}\p{N}׳'"״]+/gu) ?? []).flatMap((w) => [wordKey(w), optionKey(w)]));
+  const text = String(incoming);
+  const asked = p.options.flatMap((o) => o.values).filter((v) => {
+    const vw = (v.match(/[\p{L}\p{N}׳'"״]+/gu) ?? []).map(wordKey);
+    if (!vw.length) return false;
+    // A number value ("17 ס"מ") by its number; a word value by all its words.
+    const num = /^\d+/.exec(v)?.[0];
+    return num ? new RegExp(`(?<!\\d)${num}(?!\\d)`).test(text) : vw.every((w) => words.has(w));
+  });
+  return asked.length ? { p, asked: [...new Set(asked)] } : null;
+}
+/** The product's options, said from its read, when nothing else could answer (wording pending Omer). */
+export function optionsLine(p: ProductOptions, locale: string): string {
+  const named = p.options.filter((o) => !/^option \d+$/.test(o.name));
+  const opts = (named.length ? named : p.options).map((o) => `${/^option \d+$/.test(o.name) ? "" : `${o.name}: `}${o.values.join(", ")}`).join("; ");
+  return locale === "he" ? `${p.title} קיים באפשרויות האלה: ${opts}.` : `${p.title} comes in these options: ${opts}.`;
+}
+const normTitle = (t: string) => String(t ?? "").replace(/[׳'`"״]/g, "").replace(/\s+/g, " ").trim();
+export function fullTitleIn(text: string, title: string): boolean {
+  const t = normTitle(title);
+  return t.length >= 3 && normTitle(text).includes(t);
+}
+/**
+ * "We don't have it" (2026-12-15, AMITTA prod 12-14 09:42: "לא מצאתי בחיפוש צ׳ארם שמתאים במיוחד למזל שור, לים או לחורף"
+ * after searches in English that were throttled, timed out or found the wrong items, for charms the store sells).
+ */
+const NEG_AVAIL = /(?<![\u0590-\u05FF])(?:אין\s+(?:לנו|אצלנו|בחנות|במבחר)|לא\s+(?:מצאתי|מצאנו|מוכרים|מוכרות|מחזיקים|קיים\s+אצלנו|קיימת\s+אצלנו|נמצא(?:ה|ו)?\s+(?:בחנות|בחיפוש|בקטלוג|אצלנו)))(?![\u0590-\u05FF])|\b(?:we\s+(?:don'?t|do\s+not)\s+(?:have|carry|sell|stock|offer)|(?:i|we)\s+(?:couldn'?t|could\s+not|didn'?t|did\s+not)\s+find|(?:not|isn'?t)\s+something\s+we\s+(?:carry|sell))\b/iu;
+export const saysNotCarried = (reply: string) => (String(reply ?? "").match(/[^.!?\n]+[.!?]*/g) ?? []).some((x) => NEG_AVAIL.test(x) && !/במלאי|in\s+stock|out\s+of\s+stock/i.test(x));
+/**
+ * Such a claim may go only when a store search of the turn came back with results ("hit" or "miss"), and none
+ * did not run or came back empty: a timeout, a throttle, an error or zero hits rules nothing out.
+ */
+export function notCarriedBacked(states: string[], prefetch: { late: boolean; shown: number }): boolean {
+  if (prefetch.late || states.some((x) => x === "unknown" || x === "empty")) return false;
+  return states.some((x) => x === "hit" || x === "miss") || prefetch.shown > 0;
+}
+/** The reply without its "we don't have" sentences. */
+export const withoutNotCarried = (reply: string) => (String(reply ?? "").match(/(?:https?:\/\/\S+|[^.!?\n]|(?<=\d)\.(?=\d))+[.!?]*/g) ?? []).map((x) => x.trim()).filter((x) => x && !(NEG_AVAIL.test(x) && !/במלאי|in\s+stock|out\s+of\s+stock/i.test(x))).join(" ").trim();
+/** The business's rules speak of a damaged item: its warranty, a repair, a defect (Hebrew or English). */
+const RULES_DAMAGE = /(?<![\u0590-\u05FF])(?:ה|ב|ו|ל|של)?(?:אחריות|תיקון|תיקונים|לתקן|נשבר|נשברה|שבור|שבורה|פגום|פגומה|פגם|פגמים|תקלה|תקלות)(?![\u0590-\u05FF])|\b(?:warrant(?:y|ies)|repairs?|damaged?|broken|defect(?:s|ive)?|faulty)\b/iu;
+/** Harm beyond the break itself (an injury, fire, smoke...): the safety words with "broken" and "defective" taken out. */
+const BREAK_WORDS = /(?<![\u0590-\u05FF])[וש]?(?:נשבר|נשברה|נשברו|פגום|פגומה|פגומים)(?![\u0590-\u05FF])|\b(?:broke|broken|defective)\b/giu;
+export const harmBeyondBreak = (inbound: string[]) => safetyCase(inbound.map((t) => String(t ?? "").replace(BREAK_WORDS, " ")));
+export const rulesCoverDamage = (rulesText: string | null | undefined) => RULES_DAMAGE.test(String(rulesText ?? ""));
+/** The late follow-up's fixed ask when the check found nothing sure and no draft could go (pending Omer's wording). */
+export const LATE_ASK_LINE = {
+  he: "לא הצלחנו לזהות בוודאות מהתמונה. אפשר לשלוח לנו את שם הפריט או קישור אליו?",
+  en: "We couldn't tell the item for sure from the picture. Could you send us its name or a link to it?",
+} as const;
+/**
+ * The checking reply, in Omer's wording (2026-12-15): "שנייה, כבר מוצאים לכם את {item}", {item} a short noun phrase for
+ * what is in the picture ("החולצה הזאת", "הג׳קט הזה"), "זה" when it cannot be told. Anything else the model wrote
+ * becomes the "זה" form. English keeps the model's line.
+ */
+const CHECKING_HE = /^שנייה, כבר מוצאים לכם את (?:[\u0590-\u05FF׳"'-]+\s?){1,4}[.!]?$/u;
+export function checkingLine(reply: string, locale: string): string {
+  const t = String(reply ?? "").trim();
+  if (locale !== "he") return t;
+  return CHECKING_HE.test(t) ? t : "שנייה, כבר מוצאים לכם את זה";
+}
+/** The reply without the links of the products its cards show (each card carries its own); a colon left before a cut
+ * link goes too. Links of anything else stay. */
+export function withoutCardLinks(reply: string, cards: Array<{ messageType?: string; metadata?: unknown }>): { text: string; dropped: number } {
+  const carded = new Set<string>();
+  for (const c of cards) {
+    if (!/product/i.test(String(c?.messageType ?? ""))) continue;
+    for (const u of JSON.stringify(c?.metadata ?? {}).match(/https?:\/\/[^"\s\\]+/g) ?? []) if (/\/products?\//i.test(u)) carded.add(pageKey(u));
+  }
+  if (!carded.size) return { text: reply, dropped: 0 };
+  let dropped = 0;
+  const text = reply.replace(/\s*[:：]?\s*(https?:\/\/[^\s<>"]+)/g, (all, url: string) => {
+    if (!carded.has(pageKey(url))) return all;
+    dropped++;
+    return " ";
+  }).replace(/[ \t]{2,}/g, " ").replace(/ +([.!?,])/g, "$1").trim();
+  return text ? { text, dropped } : { text: reply, dropped: 0 };
+}
+
 export function outboundLinks(text: string, channel: unknown): string {
   return READABLE_LINK_CHANNELS.has(String(channel ?? "").toUpperCase()) ? readableLinks(String(text ?? "")) : encodedLinks(text);
 }
@@ -926,20 +1216,6 @@ export function encodedLinks(text: string): string {
     try { d = decodeURI(core); } catch { d = core; }
     try { return encodeURI(d) + tail; } catch { return u; }
   });
-}
-/**
- * The length re-ask with its target (2026-11-28, replay of 0af15c3e: on a ~5-word business the second draft was still
- * "far longer" in 5 turns; "in a few words" gave the model no number). The most words a reply of theirs runs to, and
- * one of their own short replies as the measure of it (for its length, never its words: a copied example is its own
- * re-ask). The reason keeps its start, which the length-only and style-only rules read.
- */
-export function lengthReason(medianWords: number, examples: string[] = [], howTo = false): string {
-  const limit = tooLongLimit(medianWords, VOICE_LENGTH_FLOOR);
-  // A grounded how-to over its own limit: shorter wording, every step kept (the reason keeps its start).
-  if (howTo) return `the reply is far longer than this business writes (its people usually write about ${medianWords} words): keep every step of the answer, in shorter wording, at most ${howToLimit(limit)} words`;
-  const n = (x: string) => x.split(/\s+/).filter(Boolean).length;
-  const sample = examples.map((x) => String(x ?? "").trim()).filter((x) => n(x) >= 2 && n(x) <= limit).sort((a, b) => n(a) - n(b))[0];
-  return `the reply is far longer than this business writes (its people usually write about ${medianWords} words): say the same answer in at most ${limit} words, the way they would${sample ? `; their replies run this long: "${sample.slice(0, 120)}" (its length only, never its words)` : ""}`;
 }
 /** The products a product read returned this turn ({ ok, result: [...] } from list/search/get product tools). */
 export function productsFromRecords(records: Array<{ tool: string; outcome?: string; content?: string }>): ShownProduct[] {
@@ -967,7 +1243,7 @@ export function productsFromRecords(records: Array<{ tool: string; outcome?: str
 export function bindingFailure(f: { claim?: { kind?: string } | null; reason?: string }): boolean {
   const r = String(f?.reason ?? "");
   if (f?.claim && ["price", "stock", "status", "action"].includes(String(f.claim.kind))) return true;
-  return /^the reply states an? (?:price|stock|status) it did not declare|^the material the reply states is not the one|^the reply says something was done, and no tool did it|^the reply states a commitment|^the reply states a promotion|^the reply states a link|^style: (?:source leak|foreign script)/.test(r);
+  return /^the reply states an? (?:price|stock|status) it did not declare|^the material the reply states is not the one|^the reply says the store does not have|^the reply says something was done, and no tool did it|^the reply states a commitment|^the reply states a promotion|^the reply states a link|^style: (?:source leak|foreign script)/.test(r);
 }
 /** A draft that may go out as it is: it failed, but on nothing binding. */
 export function sendableDespite(v: { ok: boolean; failed: any[] }): boolean {
@@ -1125,7 +1401,7 @@ export function namesValue(sentence: string, values: string[]): boolean {
 /** Her need or an ask to see: a preference verb, or a see/show word. */
 export const NEED_OR_SEE = /(?<![\u0590-\u05FF])[ו]?(?:אוהבת|אוהב|אוהבים|מחפשת|מחפש|מחפשים|רוצה|רוצים|מעדיפה|מעדיף|בא\s+לי|מתאים\s+לי|לראות|תראי|תראו|תראה|הראי|להראות|להציג|תציגי|תציגו|תשלחי|תשלחו)(?![\u0590-\u05FF])|\b(?:looking\s+for|i\s+(?:like|love|want|prefer)|show\s+me|can\s+i\s+see|see\s+(?:some|the))\b/iu;
 /** A question about a size or a colour ("יש במידה M?", "באיזה צבעים?"). */
-export const VARIANT_ASK = /(?<![\u0590-\u05FF])[ובה]?(?:מידה|מידות|במידה|מידת|צבע|צבעים|בצבע|גוון|גוונים|שחור|שחורה|לבן|לבנה|חום|חומה|אדום|אדומה|כחול|כחולה|ירוק|ירוקה|ורוד|ורודה|אפור|אפורה|סגול|סגולה|צהוב|צהובה|כתום|כתומה|בז׳|בז'|נוד|זית|בורדו|מוקה|תכלת|קרם)(?![\u0590-\u05FF])|\b(?:size|sizes|colou?rs?|black|white|brown|red|blue|green|pink|grey|gray|beige|navy|XXS|XS|S|M|L|XL|XXL)\b/u;
+export const VARIANT_ASK = /(?<![\u0590-\u05FF])[ובה]?(?:מידה|מידות|במידה|מידת|צבע|צבעים|בצבע|גוון|גוונים|שחור|שחורה|לבן|לבנה|חום|חומה|אדום|אדומה|כחול|כחולה|ירוק|ירוקה|ורוד|ורודה|אפור|אפורה|סגול|סגולה|צהוב|צהובה|כתום|כתומה|בז׳|בז'|נוד|זית|בורדו|מוקה|תכלת|קרם|זהב|בזהב|וזהב)(?![\u0590-\u05FF])|\b(?:size|sizes|colou?rs?|gold|silver|black|white|brown|red|blue|green|pink|grey|gray|beige|navy|XXS|XS|S|M|L|XL|XXL)\b/u;
 export const BUSINESS_FACTS_QUERY = "סניפים שעות פתיחה שעות פעילות כתובת יצירת קשר טלפון opening hours branches address contact";
 /** Her search and the business-facts search, merged: the facts' best two sources first, each source once (by title). */
 export async function withBusinessFacts(q: string, search: (q: string) => Promise<string>, factsSearch?: (q: string) => Promise<string>): Promise<string> {
@@ -1139,16 +1415,42 @@ export async function withBusinessFacts(q: string, search: (q: string) => Promis
   return out.length ? out.join("") : mine;
 }
 
+/** The customer's line beside a partial answer whose rest went to the team (B; Omer approved the copy 2026-12-15). */
+export const TEAM_ASK_LINE = { he: "על שאר השאלה נענה לכם כאן בהקדם.", en: "We'll answer the rest of your question here soon." } as const;
+/** B's switch: on unless ENGINE_V3_TEAM_ASK=off. */
+export const teamAskOn = (env: NodeJS.ProcessEnv = process.env) => String(env.ENGINE_V3_TEAM_ASK ?? "").toLowerCase() !== "off";
+
 /** The turn's note on an account with no person (mode "none"). */
 export const NO_PERSON_NOTE = "## No person on this chat (the business's setting)\nNobody from the team answers this chat. Never offer, promise or mention a person, a representative, a call or the team, and never set handoff. Answer from what you have; when you cannot, say so plainly in one sentence.";
+
+/**
+ * The order the pair check read, as a source the model cites (live test 2026-12-15: in a note only, its facts named no
+ * source and the claim check handed the turn over). Personal details are already out (orderForModel). Adds to pf.
+ */
+export const PAIR_ORDER_SOURCE = "PO1";
+export function withPairOrder(pf: { blocks: any[]; sources: Map<string, V3Source> }, g: PairGate): any[] {
+  const order = g.kind === "matched" ? (g as any).order : null;
+  if (!order || pf.sources.has(PAIR_ORDER_SOURCE)) return pf.blocks;
+  pf.blocks.push({ id: PAIR_ORDER_SOURCE, title: `The customer's order ${(g as any).ref}, checked with the phone or email used on it (personal details removed)`, text: String(order) });
+  pf.sources.set(PAIR_ORDER_SOURCE, { id: PAIR_ORDER_SOURCE, kind: "order", text: String(order) });
+  return pf.blocks;
+}
 
 export async function runV3Turn(input: V3TurnInput, depsIn: Partial<V3Deps> = {}): Promise<V3TurnResult> {
   // Its own replay lane: a side-by-side replay never lets v2 and v3 share a card.
   const lane = (input.replay ? "replay_v3" : "live") as StateLane;
   // The turn's knowledge searches with their scores go into its trace (tools.ts knowledgeTraceScope).
-  const run = () => knowledgeTraceScope.run([], () => turn(input, { ...defaultDeps(input.tenantId), ...depsIn }, lane));
-  const r = await (lane !== "live" ? platformPaidScope.run({ reason: "reply_engine_v3_replay" }, run) : run());
-  return r.handoff ? withoutHandoverWhenOff(r, input, depsIn) : r;
+  // What the bot is doing now, for the web chat widget (2026-12-15): "done" whatever the turn's end, even a throw.
+  const phase = depsIn.phase ?? phaseReporter({ tenantId: input.tenantId, conversationId: input.conversationId, turnId: input.turnId, live: lane === "live" });
+  try {
+    const run = () => knowledgeTraceScope.run([], () => turn(input, { ...defaultDeps(input.tenantId), ...depsIn, phase }, lane));
+    const r = await (lane !== "live" ? platformPaidScope.run({ reason: "reply_engine_v3_replay" }, run) : run());
+    const out = r.handoff ? await withoutHandoverWhenOff(r, input, depsIn) : r;
+    if (out.handoff) phase.report("handing_over");
+    return out;
+  } finally {
+    phase.done();
+  }
 }
 
 /**
@@ -1205,6 +1507,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // ── Load ──
   const conversation: any = await prisma.conversation.findFirst({ where: { id: input.conversationId, tenantId: input.tenantId } });
   if (!conversation) throw Object.assign(new Error("Conversation not found"), { status: 404 });
+  d.phase?.setChannel(conversation.channel);
+  d.phase?.report("thinking");
   const aiAgentId = input.aiAgentId ?? conversation.aiAgentId;
   const handoverModeP = Promise.resolve().then(() => (d.handoverMode ?? savedHandoverMode)(input.tenantId, conversation.channelAccountId ?? null)).catch(() => null);
   const config: any = aiAgentId ? await prisma.aIAgent.findUnique({ where: { id: aiAgentId } }) : null;
@@ -1236,13 +1540,18 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // a photo of her last few messages (a question a turn later is about it; a late match finished since is cached by
   // message id, so it comes back at once). Only for tenants with product cards on; a turn the model skips ignores it.
   const ownTurnRows: any[] = (picked as any[]).length ? (picked as any[]) : (history as any[]).filter((m) => m.direction === "INBOUND").slice(-1);
+  // Her last few MESSAGES, not rows (2026-12-15, P0 cf72710c: the reply and its card took two of four rows, and the
+  // story she asked about a turn later fell out of reach, so no match ran and the reply denied the item).
+  const ownPic = visualMatchOn() && messagingCardsEnabled(input.tenantId) ? pictureToMatch(ownTurnRows) : null;
   const matchPic = visualMatchOn() && messagingCardsEnabled(input.tenantId)
-    ? pictureToMatch(ownTurnRows) ?? pictureToMatch((history as any[]).slice(-PHOTO_FOLLOW_UP_ROWS).filter((m) => m?.direction === "INBOUND"))
+    ? ownPic ?? pictureToMatch((history as any[]).filter((m) => m?.direction === "INBOUND").slice(-PHOTO_FOLLOW_UP_ROWS))
     : null;
   const matchStarted = Date.now();
   const matchP = matchPic ? matchTurnPicture(input.tenantId, matchPic, ownTurnRows.map((m) => String(m?.body ?? "")).filter(Boolean).join("\n") || null, d.visual) : null;
   // The wait runs from her message, not from the match's start; a replay waits from now (its messages are old).
-  const matchFrom = input.replay ? matchStarted : matchClock(history as any[], ownTurnRows, matchStarted);
+  // A video waits longer than a photo (visualVideoWaitMs: its frames, speech and description take longer).
+  const matchWaitMs = matchPic?.kind === "video" ? visualVideoWaitMs() : visualMatchWaitMs();
+  const matchFrom = input.replay ? matchStarted : matchClock(history as any[], ownTurnRows, matchStarted, matchWaitMs);
 
   // The customer's voice notes of this turn as text (item 3, 2026-11-30): stored transcripts as they are, the rest
   // transcribed now (VOICE_TRANSCRIBE_VENDOR; off by default). A replay reads stored ones and writes none.
@@ -1296,6 +1605,17 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     : orderGate.kind === "handoff" ? { action: "handoff", why: orderGate.why, lead: ORDER_VERIFY_LINES.capped }
     : edge0;
   const verifiedOrder = orderGate.kind === "verified" ? orderGate.scope : null;
+  // Verification off on a channel that proves nothing (2026-12-15, Omer): the order number and the phone or email used
+  // on it, checked in code before the model. Never a hand-over for it; the model is told the outcome (pairNote).
+  const pairGate: PairGate = edge.action !== "model" || lane !== "live" || orderGate.kind !== "none" ? { kind: "none", why: lane !== "live" ? "replay" : "edge" }
+    : await orderPairGate({
+      tenantId: input.tenantId, conversationId: input.conversationId, channel: conversation.channel,
+      enabled: readOrderVerification(config.interactiveMessages).enabled, storePlatform, incoming,
+      // The customer's earlier messages: the stored ones, without this one when it is already stored.
+      earlierInbound: inboundAll.at(-1) === incoming ? inboundAll.slice(0, -1) : inboundAll,
+      lastOut: lastOutRow, channelSenderId: conversation.customerExternalId ?? null,
+    }, d.pairGate ?? livePairGateDeps).catch((err: any) => ({ kind: "none" as const, why: `error: ${String(err?.message ?? err).slice(0, 80)}` }));
+  const pairOrder = pairGate.kind === "matched" ? pairGate.scope : null;
   const verifiedAgain = orderGate.kind === "verified" && !!orderGate.again;
   const skipModel = edge.action !== "model";
   // Discovery first (the employee's style.discoveryFirst; 2026-11-23): held, no product is fetched or offered.
@@ -1328,6 +1648,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // Her own earlier messages, this one left out (the history may hold it last), for a question asked again (asksAgain).
   const earlierAsks = (() => { const a = inboundAll.slice(-5); return a.length && a.at(-1) === incoming ? a.slice(0, -1) : a; })();
   const askedAgain = asksAgain(incoming, earlierAsks);
+  // The order pair asked for again (item 2): on a mismatch or a part still missing it is the reply, never a repeat.
+  const pairAskAgain = pairGate.kind === "mismatch" || pairGate.kind === "ask_contact";
   const openQ = /[?？]/.test(lastOut) || !!(state.facts as any)?.["_v3.openQuestion"];
   const answersBot = smallTalk(said) && (YES_NO.test(String(said ?? "").trim()) || openQ);
   const kw0 = answersBot ? keywordCues(`${lastOut}\n${spokenOnly(incoming)}`.slice(-400), { stage: state.stage }) : keywordCues(spokenOnly(incoming), { stage: state.stage, pendingOrder: (state.pending ?? []).length > 0 && /order|הזמנ/i.test(JSON.stringify(state.pending)) });
@@ -1401,8 +1723,11 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // An invoice of her order (2026-12-02, Teva): her orders are read, and the invoice chain runs (invoice.ts).
   const invoiceTurn = !skipModel && storePlatform === "woocommerce" && invoiceAsk(incoming, inboundAll.slice(-5));
   const cues1 = invoiceTurn && !cues0.orders ? { ...cues0, orders: true, why: [...cues0.why, "orders:invoice"] } : cues0;
+  // A pair or order-code turn reads no products (2026-12-15, Supervisor; live pair runs 4 and 5: the matched turn
+  // carried the order and a product search, about 30k tokens, and two of four ran past the model's time limit).
+  const orderOnlyTurn = pairGate.kind !== "none" || orderGate.kind !== "none";
   const cues = skipModel ? { knowledge: false, products: false, orders: false, why: [`edge:${edge.action}`] }
-    : discovery.noCards ? { ...cues1, products: false } : cues1;
+    : discovery.noCards || orderOnlyTurn ? { ...cues1, products: false, ...(orderOnlyTurn ? { why: [...cues1.why, "products:order_turn"] } : {}) } : cues1;
   const type = taskType(incoming, cues);
   const budget = TASK_BUDGET[type];
   // The model's share of the turn: counted from when the context is ready.
@@ -1410,14 +1735,17 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   mark("cues");
 
   // ── Prefetch ──
-  const focus = String((state.facts as any)?.["_v3.focus"] ?? "");
+  // A picture of her own in this turn (a photo, a story or a post she shared) is what the turn is about (2026-12-15,
+  // P0 4f6fac07: the shared post's "and the link to this shirt?" was answered with the earlier shirt in play and its
+  // link): the product in play from earlier turns is not the focus.
+  const focus = ownPic ? "" : String((state.facts as any)?.["_v3.focus"] ?? "");
   // Its id from the products the card says were shown.
   // No focus set: the last product shown is the one in play (2026-11-23, replay: "איך נראה כל צבע" after the lipsticks
   // were discussed had no product to read; v2 read it from its state).
-  const lastShown: any = replyFocus ?? ((state.offeredItems ?? []) as any[]).at(-1) ?? null;
+  const lastShown: any = ownPic ? null : replyFocus ?? ((state.offeredItems ?? []) as any[]).at(-1) ?? null;
   // A focus title no longer among the shown products falls back to the last shown, never to none.
-  const focusRef = replyFocus ? String(replyFocus.ref) : (focus ? String(((state.offeredItems ?? []) as any[]).filter((o) => String(o?.title ?? "") === focus).at(-1)?.ref ?? "") : "") || String(lastShown?.ref ?? "");
-  const focusTitle = replyFocus ? String(replyFocus.title) : focus || String(lastShown?.title ?? "");
+  const focusRef = ownPic ? "" : replyFocus ? String(replyFocus.ref) : (focus ? String(((state.offeredItems ?? []) as any[]).filter((o) => String(o?.title ?? "") === focus).at(-1)?.ref ?? "") : "") || String(lastShown?.ref ?? "");
+  const focusTitle = ownPic ? "" : replyFocus ? String(replyFocus.title) : focus || String(lastShown?.title ?? "");
   // The products the last reply showed: the shown items with the latest time.
   const offeredNow = ((state.offeredItems ?? []) as any[]);
   const lastAt = offeredNow.length ? String(offeredNow.at(-1)?.at ?? "") : "";
@@ -1514,7 +1842,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // her words ranked 370 imported Q&As above it): the same knowledge search for the business's contact facts too, its
   // best two sources first.
   const factsSearch = d.knowledge === defaultKnowledgeDep ? (q: string) => businessFactsKnowledge(input.tenantId, q, config.id) : undefined;
-  const firstDeps: PrefetchDeps = BUSINESS_FACTS_ASK.test(incoming) ? { ...firstDeps0, knowledge: (q) => withBusinessFacts(q, firstDeps0.knowledge, factsSearch) } : firstDeps0;
+  const firstDeps1: PrefetchDeps = BUSINESS_FACTS_ASK.test(incoming) ? { ...firstDeps0, knowledge: (q) => withBusinessFacts(q, firstDeps0.knowledge, factsSearch) } : firstDeps0;
+  // No product the knowledge names and no product in focus either, on a pair or order-code turn (orderOnlyTurn).
+  const firstDeps: PrefetchDeps = orderOnlyTurn ? { ...firstDeps1, products: null, namedIn: null, focusProduct: null } : firstDeps1;
   // A category ask's whole shelf (2026-12-02, Amazonas: "איזה זוחלים יש כרגע במלאי?" was answered from the category's
   // newest six, a tarantula and a hermit crab among them, or from the knowledge when the slow store was late, and
   // differently every time): every product of the category the ask names, grouped by sub-category, from the store's
@@ -1528,6 +1858,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     : Promise.resolve(null);
   // A product ask waits for the store (2026-12-02, Omer: "שיחכה לתשובה"): never an answer from the knowledge alone
   // because the product read was late.
+  d.phase?.report(cues.products ? "searching_products" : cues.orders ? "checking_order" : cues.knowledge ? "reading_knowledge" : null);
   const pf = await prefetch({ cues, query, timeoutMs: prefetchTimeoutMs(), deps: firstDeps, ...(cues.products ? { productTimeoutMs: productWaitMs() } : {}) });
   const shelf = await overviewP;
   const shelfTrace: Record<string, unknown> = {};
@@ -1663,6 +1994,10 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   if (videoOffers.length) pf.blocks.push({ id: "VIDEOS", title: "Videos you may send (send_video)", text: renderVideoOffers(videoOffers) });
   // ── Prompt ──
   const ownerRules = readOwnerRules(config, (policyRow as any)?.data ?? null);
+  // The workspace's conversation tags, by name (live lane only; a slow or failed read is no tags this turn).
+  const tagNames: string[] = lane === "live" && !skipModel
+    ? await Promise.race([(d.tags ?? liveTagDeps).names(input.tenantId).catch(() => [] as string[]), new Promise<string[]>((r) => setTimeout(() => r([]), 1500))])
+    : [];
   // A voice note's word the business spells with a sound-alike letter ("טמי 4" for "תמי 4", 2026-12-09): the model is
   // told the business's spelling, so its rules and the knowledge's fits apply to it.
   const voiceSpelling = voiceHeard ? heardAsWritten(said, [JSON.stringify(ownerRules ?? ""), ...pf.blocks.map((b) => String(b.text ?? ""))].join("\n").slice(0, 60_000)) : [];
@@ -1685,19 +2020,26 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const skills = await skillsP;
   const feminine = (ownerAddressForm(ownerRules.rules) ?? styleAddress) === "feminine";
   const prefix = router === "micro"
-    ? buildV3MicroPrefix({ businessName: String((company as any)?.organizationName ?? ""), agentName: String(config.name ?? ""), locale, feminine, banned: MICRO_BANNED, persona: (config as any).persona, voice: voiceForPrompt((company as any)?.observedVoice, feminine ? "feminine" : null) })
+    ? buildV3MicroPrefix({ businessName: String((company as any)?.organizationName ?? ""), agentName: String(config.name ?? ""), locale, feminine, banned: MICRO_BANNED, persona: (config as any).persona, voice: voiceForPrompt(voiceWithoutLength((company as any)?.observedVoice), feminine ? "feminine" : null) })
     : buildV3Prefix({
     customerAddress: (ownerAddressForm(ownerRules.rules) ?? styleAddress) === "feminine" ? "feminine" : null,
     agent: { name: config.name, role: config.role, persona: config.persona, goal: config.goal, successCriteria: config.successCriteria, salesContext: config.salesContext, escalationMessage: config.escalationMessage },
     // The channel shows cards when its product turn can stage them (cards.ts): the model is told so, as v2 tells it.
-    company: company as any, locale, skills: skills as any, channel: String(conversation.channel), cardsChannel: !!(await productTurnP)?.sendShopifyProducts, storePlatform, ownerRules,
+    // No word-count target in v3 (2026-12-15): the voice goes without its length line; the reply rule asks for a
+    // reasonable, to-the-point length instead.
+    company: (company ? { ...(company as any), observedVoice: voiceWithoutLength((company as any).observedVoice) } : company) as any, locale, skills: skills as any, channel: String(conversation.channel), cardsChannel: !!(await productTurnP)?.sendShopifyProducts, storePlatform, ownerRules,
   });
   const surface = await surfaceP;
   // The order's code was checked by the gate (2026-12-14, AMITTA c814e46b): the model's own submit_verification_code
   // then failed on the used code, and the reply said both "verified" and "the code was not verified" and never read
   // the order. On a verified-order turn the order tools are the way; the code tool is not offered.
+  // The pair (item 2, live test 2026-12-15): while it is being asked for, failed, locked or unreadable the model has no
+  // order tool (it called get_order on a mismatch, was refused, and asked for "the phone", naming the wrong field);
+  // on a match it has the order in its note already.
+  const pairNoOrderTools = pairFlow(pairGate) || (pairGate.kind === "matched" && !!(pairGate as any).order);
   const lookups0 = surface.tools.filter((t: any) => !["respond", "read_skill"].includes(t?.function?.name)
-    && !(verifiedOrder && t?.function?.name === "submit_verification_code"));
+    && !(verifiedOrder && t?.function?.name === "submit_verification_code")
+    && !(pairNoOrderTools && PAIR_ORDER_TOOL.test(String(t?.function?.name ?? ""))));
   const lookups = discovery.hold || (discovery.why === "no_product_ask" && discovery.noCards) || unclearAsk ? withoutHeldTools(lookups0) : lookups0;
   // Tools sorted by name: the tools array is part of the cached prefix, so its order must not move.
   // "Offer to continue on WhatsApp" (2026-11-27, item E): a website chat, the employee's setting on, and the
@@ -1713,7 +2055,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // are read, below, so SHARED_MEDIA_NOTE ("you cannot see it") is kept out of the context until then.
   const igTurnRows: any[] = ((picked as any[]).length ? (picked as any[]) : (history as any[]).filter((m) => m.direction === "INBOUND").slice(-1)).filter((m) => m?.metadata?.igContext?.kind);
   const context0 = renderTurnContext({
-    card: renderCard(state, approvals as any[]), memory: String(memory ?? ""), blocks: pf.blocks,
+    card: renderCard(state, approvals as any[]), memory: String(memory ?? ""), blocks: withPairOrder(pf, pairGate),
     ownerFirst: !ownerFirstOn() ? null : renderOwnerFirst({ rules: contentRules(ownerRules).filter((r) => r.source === "rule").map((r) => r.text), never: ownerRules.never }),
     now: new Date(input.replay?.asOf ?? d.now()).toISOString().slice(0, 16),
     budgetNote: [couponNote, shippingNote, deliveryNote ?? undefined, voiceHeard ? VOICE_TRANSCRIPT_NOTE : voiceUnheard ? VOICE_UNHEARD_NOTE : undefined, spellingNote, ownerList ? questionListNote(ownerList) : undefined, SHARED_MEDIA.test(String(incoming ?? "")) && !igTurnRows.length ? SHARED_MEDIA_NOTE : undefined, waOffer ? continueOnWhatsappNote(waSetting) : undefined, unclearAsk ? unclearAskNote(locale) : undefined, sameChannelRuleNote(hereRules, conversation.channel), handoverOff ? NO_PERSON_NOTE : undefined, discovery.hold ? "## Discovery first (the business's setting)\nThe customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO product yet: no product name, no price, nothing \"below\"." : undefined].filter(Boolean).join("\n\n") || undefined,
@@ -1742,9 +2084,31 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // Instagram context (B1.4): its note when its picture is attached; otherwise, as before, the shared-media note.
   const igKind = igTurnRows.length ? attachedIgContext(igTurnRows, gotImages.attached) : null;
   const igNote = igKind ? IG_CONTEXT_NOTES[igKind] : igTurnRows.length && SHARED_MEDIA.test(String(incoming ?? "")) ? SHARED_MEDIA_NOTE : null;
-  const matched = matchP && !skipModel ? await waitForMatch(matchP, matchFrom) : null;
+  if (matchP && !skipModel) d.phase?.report(matchPic?.kind === "video" ? "watching_video" : "looking_at_picture");
+  const matched = matchP && !skipModel ? await waitForMatch(matchP, matchFrom, matchWaitMs) : null;
+  // A late-match follow-up sends only a match that is now there and not yet named (before any write).
+  if (input.lateFollowUp) {
+    if (skipModel || !matchP) throw new LateMatchNothing("no_picture_turn");
+    // A none, or no result at all: the follow-up closes the check the first reply promised (CHECKED_NOTHING_NOTE).
+    const said = input.lateFollowUp.sentBodies.join("\n");
+    if (matched?.products.length && matched.confidence !== "none" && matched.products.some((p) => p.title && said.includes(String(p.title)))) throw new LateMatchNothing("already_named");
+  }
+  const lateNothing = !!input.lateFollowUp && (!matched || matched.confidence === "none" || !matched.products.length);
+  // A video: the model's own budget starts once its match is known (the wait can take most of it).
+  if (matchP && !skipModel && matchPic?.kind === "video") deadline = Math.max(deadline, d.now() + budget.ms);
   // A late match: a fixed note so the reply neither claims nor denies the item (visual-note LATE_PICTURE_NOTE).
-  const pictureNote = matchP && !skipModel && !matched ? LATE_PICTURE_NOTE : visualNote(matched);
+  // Still running at the wait's end, and a follow-up will come (the switch on, a live turn, the picture's row known):
+  // the reply says it is checking now (CHECKING_PICTURE_NOTE), never asks for the name. Switch off: the late note as before.
+  const latePicId = matchP && !skipModel && !matched && !input.replay && !input.lateFollowUp && lateMatchOn(input.tenantId) && matchPic
+    ? pictureRowId([...(history as any[]), ...ownTurnRows], matchPic.cacheKey) : null;
+  const pictureNote = input.lateFollowUp ? (lateNothing ? CHECKED_NOTHING_NOTE : visualNote(matched))
+    : latePicId ? CHECKING_PICTURE_NOTE
+    : matchP && !skipModel && !matched ? LATE_PICTURE_NOTE : visualNote(matched);
+  // The checking reply's own "we're checking it now" (no team, no person): the follow-up keeps it, so neither the team
+  // check nor the last gate takes it as a push-back.
+  const keepsCheck = (x: string) => pictureNote === CHECKING_PICTURE_NOTE && !/צוות|נציג|team|person|representative|agent/i.test(x)
+    && (selfPromise(x) || /(?<![\u0590-\u05FF])(?:בודקים|בודקות|בודקת|בודק|מבררים|מחפשים|מוצאים)(?![\u0590-\u05FF])|\b(?:we'?re|we are|i'?m|i am)\s+(?:checking|finding)\b/iu.test(x));
+  const withoutOwnCheck = (t: string) => (String(t ?? "").match(/[^.!?？\n]+[.!?？]*/g) ?? []).filter((x) => !keepsCheck(x)).join(" ");
   // The product in her picture, read by its id (2026-12-14, test org ec0e14cc: "יש לכם את זה?" with a high match on a
   // blazer in stock, nothing read it, and the reply handed over for "no stock data"). The note says its price and stock
   // come from the store's live data: this is that data, a source like any product block. Any connected store that reads
@@ -1770,7 +2134,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       matchRead = String(p.id);
     } else matchRead = "unread";
   }
-  const context = [context0, matchedBlock, igNote, pictureNote].filter(Boolean).join("\n\n");
+  const context = [context0, matchedBlock, igNote, pictureNote, input.lateFollowUp && !lateNothing ? LATE_FOLLOW_UP_NOTE : null].filter(Boolean).join("\n\n");
   // Never silent: which photo did not reach the model and why (ids and reasons only).
   for (const f of gotImages.failed) console.warn(`[reply-engine:v3] image not attached tenant=${input.tenantId} message=${f.id} reason=${f.reason}${f.detail ? ` detail=${f.detail}` : ""}`);
   const attachedIds = new Set(gotImages.attached);
@@ -1813,14 +2177,14 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   if (voiceRows.length) (trace as any).voice = { notes: voiceRows.length, heard: [...voice.texts.values()].filter(Boolean).length, empty: [...voice.texts.values()].filter((t) => !t).length, failed: voice.failed.map((f) => f.reason) };
   if (gotImages.attached.some((id) => earlierRows.some((m) => m.id === id))) (trace as any).imagesEarlier = gotImages.attached.filter((id) => earlierRows.some((m) => m.id === id)).length;
   if (gotImages.failed.length) (trace as any).imagesFailed = gotImages.failed.map((f) => f.reason);
-  const call = async (choice: any) => {
+  const call = async (choice: any, ceilingMs?: number) => {
     live();
     const s0 = d.now();
     const model = router === "micro" && trace.calls.length === 0 ? models.micro : models.main;
     // The call's own ceiling. The task budget decides whether ANOTHER call starts; a call that runs past its ceiling is
     // a hand-over, never an abort (2026-11-23, dev: the budget timer's abort read as "a newer turn took over" and the
     // turn's reply was dropped).
-    const ceiling = callCeilingMs();
+    const ceiling = ceilingMs ?? callCeilingMs();
     const ac = new AbortController();
     let timedOut = false;
     const onAbort = () => { if (!sideEffect) ac.abort(); };
@@ -1885,7 +2249,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const earlierOut = (history as any[]).filter((m) => m.direction === "OUTBOUND").slice(-3).map((m) => String(m.body ?? "")).join("\n");
   if (earlierOut) sources.set("previous_reply", { id: "previous_reply", kind: "knowledge", text: earlierOut });
   // Without the voice's real example replies: an example is style, never a source of a fact (2026-11-24).
-  if (company) sources.set("business", { id: "business", kind: "knowledge", text: JSON.stringify({ ...(company as any), observedVoice: voiceWithoutExamples((company as any).observedVoice) }) });
+  if (company) sources.set("business", { id: "business", kind: "knowledge", text: JSON.stringify({ ...(company as any), observedVoice: voiceWithoutLength(voiceWithoutExamples((company as any).observedVoice)) }) });
   // The business's own rules (2026-11-23, replay 6: the measurement guide's link is in a rule, and the claim failed).
   const rulesText = [renderOwnerRules(ownerRules), config.customInstructions, config.instructions].filter((x) => typeof x === "string" && x.trim()).join("\n");
   if (rulesText) sources.set("business_rules", { id: "business_rules", kind: "knowledge", text: rulesText });
@@ -1946,9 +2310,29 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // guessed (renderBusinessCoreBlock states it).
   // The code was right: the order it opens is the customer's now (the guard reads the grant); answer about it.
   if (verifiedOrder) messages.splice(messages.length - 1, 0, { role: "system", content: `## The customer just verified order ${verifiedOrder.split(":").slice(2).join(":")} with a code sent to the phone or email stored on it\nRead that order with the ${verifiedOrder.split(":")[1]} order tools and answer what they asked about it in their earlier messages. Do not say anything about the code or the verification: a fixed line already thanks them.` });
-  const coreBlock = !skipModel && (cues.orders || invoiceTurn || !!deliveryNote || !!verifiedOrder) ? renderBusinessCoreBlock(coreMap) : "";
+  const coreBlock = !skipModel && (cues.orders || invoiceTurn || !!deliveryNote || !!verifiedOrder || !!pairOrder) ? renderBusinessCoreBlock(coreMap) : "";
   if (coreBlock) messages.splice(messages.length - 1, 0, { role: "system", content: `${coreBlock}\nA fact of a part comes from its system above first, then from another connected system that serves that part; only then a person.` });
-  let out: { reply: string; claims: V3Claim[]; handoff: string | null; card?: CardUpdate; quickReplies?: unknown; sendVideo?: unknown; skill?: unknown; answered?: unknown; products?: unknown } | null = null;
+  // An order question on a chat that proves no identity (2026-12-15, support audit item 2, live dev web chat): the
+  // model asked for "the order number, or the phone or email used" before any tool ran, so the guard's refusal never
+  // reached it. The same words as the guard, told before the model writes.
+  const tagText = tagNote(tagNames);
+  if (tagText) messages.splice(messages.length - 1, 0, { role: "system", content: tagText });
+  const pairText = !skipModel ? pairNote(pairGate) : null;
+  if (pairText) messages.splice(messages.length - 1, 0, { role: "system", content: pairText });
+  if (pairGate.kind !== "none" || (pairGate.why && !["verification_on", "channel_proves_identity", "no_store", "no_order_talk", "no_pair_part", "edge", "replay"].includes(pairGate.why))) (trace as any).orderPair = { kind: pairGate.kind, why: (pairGate as any).why ?? null };
+  // An order this chat opened earlier (a code or a pair), asked about again: read it, no new ask.
+  const proofless = !IDENTITY_PROVING_CHANNELS.has(String(conversation.channel ?? "").toUpperCase());
+  const openOrders = !skipModel && cues.orders && !!storePlatform && proofless && !verifiedOrder && pairGate.kind === "none" && lane === "live" && !readOrderVerification(config.interactiveMessages).enabled
+    ? await (d.pairGate ?? livePairGateDeps).open(input.tenantId, input.conversationId).catch(() => [] as string[]) : [];
+  const openNote = openOrderNote(openOrders);
+  if (openNote) { messages.splice(messages.length - 1, 0, { role: "system", content: openNote }); (trace as any).openOrders = openOrders.length; }
+  const noIdentityNote = !skipModel && cues.orders && !!storePlatform && !verifiedOrder && pairGate.kind === "none" && !openOrders.length && proofless
+    ? noIdentityReason(readOrderVerification(config.interactiveMessages).enabled) : null;
+  if (noIdentityNote) {
+    messages.splice(messages.length - 1, 0, { role: "system", content: `## This chat cannot prove who the customer is\n${noIdentityNote.replace(/^no_customer_identity: /, "")}` });
+    (trace as any).noIdentity = readOrderVerification(config.interactiveMessages).enabled ? "order_number_only" : "order_and_contact";
+  }
+  let out: { reply: string; claims: V3Claim[]; handoff: string | null; card?: CardUpdate; quickReplies?: unknown; sendVideo?: unknown; skill?: unknown; answered?: unknown; tag?: unknown; products?: unknown } | null = null;
   // The model's drafts as written, before any sentence was cut (newest-ask.ts: a cut never leaves a leftover as the answer).
   const modelDrafts: string[] = [];
   let handoffWhy: string | null = null;
@@ -1962,7 +2346,16 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const lastCall = trace.calls.length + 1 >= budget.calls || d.now() > deadline - 1500;
     let r: any;
     try { r = await call(lastCall ? { type: "function", function: { name: "respond" } } : "required"); }
-    catch (err: any) { if (err?.name === "CallTimeout") { trace.overBudget = true; handoffWhy = err.message; break; } throw err; }
+    catch (err: any) {
+      if (err?.name !== "CallTimeout") throw err;
+      // The model call timed out (2026-12-15, Support's audit: 3 of 16 gate hand-overs were "ran past 12000 ms" on the
+      // first call, "אפשר להגיע לאיסוף עצמי?"): a provider stall, not a hard question. Tried ONCE more, shorter and
+      // forced to answer, while nothing was written; a second stall is the hand-over, as before.
+      if ((trace as any).callRetried || sideEffect) { trace.overBudget = true; handoffWhy = err.message; break; }
+      (trace as any).callRetried = true;
+      try { r = await call({ type: "function", function: { name: "respond" } }, retryCeilingMs()); }
+      catch (err2: any) { if (err2?.name === "CallTimeout") { trace.overBudget = true; handoffWhy = err2.message; break; } throw err2; }
+    }
     const allCalls = (r.toolCalls ?? []) as ModelToolCall[];
     const resp = allCalls.find((c) => c.function?.name === "respond");
     // respond beside a real tool call is not the answer (2026-11-30, replay of Teva's turn: [respond, get_order] in one
@@ -1975,7 +2368,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const calls = final ? allCalls : others;
     if (final && resp) {
       const a = parseArgs(resp.function?.arguments);
-      if (a && typeof a.reply === "string") { out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card, quickReplies: a.quick_replies, sendVideo: a.send_video, skill: a.skill !== undefined ? a.skill : (out as any)?.skill, answered: a.answered, products: a.products }; respondId = resp.id; }
+      if (a && typeof a.reply === "string") { out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card, quickReplies: a.quick_replies, sendVideo: a.send_video, skill: a.skill !== undefined ? a.skill : (out as any)?.skill, answered: a.answered, tag: a.tag !== undefined ? a.tag : (out as any)?.tag, products: a.products }; respondId = resp.id; }
       else { handoffWhy = "the model's answer could not be read"; break; }
       break;
     }
@@ -1989,6 +2382,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       sideEffect = true;
     }
     const s0 = d.now();
+    d.phase?.report(calls.map((c: any) => toolPhase(String(c.function?.name ?? ""))).find(Boolean) ?? null);
     // A store call is never started with too little time to finish (2026-11-23, prod: searches timed out at 1.8 and
     // 3.3 s): at least 3 s; an order read of her own gets the runner's 10 s rule on top (SINGLE_ORDER_READ).
     // continue_on_whatsapp is the engine's own (the widget's send), never the shared runner's.
@@ -2009,11 +2403,12 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       }))),
     ];
     stageMs[`tools_${round + 1}`] = d.now() - s0;
+    d.phase?.report("writing");
     messages.push({ role: "assistant", content: r.content ?? "", tool_calls: calls });
     for (const rec of recs) {
       records.push(rec);
       messages.push({ role: "tool", tool_call_id: rec.callId, content: rec.content });
-      trace.tools.push({ tool: rec.tool, outcome: rec.outcome, ms: rec.ms, boundMs: (rec as any).boundMs ?? null } as any);
+      trace.tools.push({ tool: rec.tool, outcome: rec.outcome, ms: rec.ms, boundMs: (rec as any).boundMs ?? null, ...((rec as any).searchState ? { searchState: (rec as any).searchState } : {}), ...((rec as any).translatedQuery ? { translatedQuery: (rec as any).translatedQuery } : {}) } as any);
       const id = `T${trace.tools.length}`;
       const action = WRITE_TOOL(rec.tool);
       if (action && (rec.outcome === "ok" || rec.outcome === "approval")) sideEffect = true;
@@ -2096,7 +2491,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: `${wider ? "Not sent: you handed over after looking only for the customer's last words. Here is what a wider search on the conversation found" : "Not sent: you handed over without looking. Here is what the business has for the customer's words"}:\n\n${renum.map((b) => `## [${b.id}] ${b.title}\n${b.text}`).join("\n\n")}\n\nAnswer from it (claims cite these ids). Hand over only if it truly does not answer.` });
         const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
         const a = parseArgs(r2?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
-        if (a && typeof a.reply === "string") { out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video, skill: a.skill !== undefined ? a.skill : (out as any)?.skill, answered: a.answered, products: a.products }; respondId = r2?.toolCalls?.[0]?.id ?? respondId; }
+        if (a && typeof a.reply === "string") { out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video, skill: a.skill !== undefined ? a.skill : (out as any)?.skill, answered: a.answered, tag: a.tag !== undefined ? a.tag : (out as any)?.tag, products: a.products }; respondId = r2?.toolCalls?.[0]?.id ?? respondId; }
         pf.shown.push(...more.shown);
       }
     }
@@ -2112,7 +2507,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
     const a = parseArgs(r2?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
     if (a && typeof a.reply === "string") {
-      out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video, skill: a.skill !== undefined ? a.skill : (out as any)?.skill, answered: a.answered, products: a.products ?? (out as any)?.products };
+      out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video, skill: a.skill !== undefined ? a.skill : (out as any)?.skill, answered: a.answered, tag: a.tag !== undefined ? a.tag : (out as any)?.tag, products: a.products ?? (out as any)?.products };
       respondId = r2?.toolCalls?.[0]?.id ?? respondId;
     }
     // Still the same rule, still not met: the question the rule waits for is better than a wrong hand-over, but the
@@ -2129,7 +2524,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
     const a = parseArgs(r2?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
     if (a && typeof a.reply === "string" && replySendsLink(a.reply, invoice.url)) {
-      out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video, skill: a.skill !== undefined ? a.skill : (out as any)?.skill, answered: a.answered, products: a.products ?? (out as any)?.products };
+      out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video, skill: a.skill !== undefined ? a.skill : (out as any)?.skill, answered: a.answered, tag: a.tag !== undefined ? a.tag : (out as any)?.tag, products: a.products ?? (out as any)?.products };
       respondId = r2?.toolCalls?.[0]?.id ?? respondId;
     }
   }
@@ -2143,7 +2538,6 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const firstReply = !(history as any[]).some((m) => m.direction === "OUTBOUND");
     const styleOf = (text: string) => styleReasons(text, { locale, incoming, firstReply, addressForm: feminine ? "feminine" : null, smallTalk: router === "micro" });
     const voiceExamples = examplesFromVoice((company as any)?.observedVoice);
-    const voiceMedian = voiceMedianWords((company as any)?.observedVoice);
     const greetShare = voiceGreetingShare((company as any)?.observedVoice);
     // What the knowledge gave this turn (the prefetched sources), for "no exact range" against a stated one.
     const knowledgeText = () => [...sources.values()].filter((x: any) => x.kind === "knowledge").map((x: any) => String(x.text ?? "")).join("\n");
@@ -2167,27 +2561,32 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
           (trace as any).addressFixed = ((trace as any).addressFixed ?? 0) + 1;
         }
       }
+      // A composed link with a product of this turn behind it: that product's own link, in code (verify.ts withRealLinks).
+      const composed = linksNotInSources(o.reply, sources, heldLinks);
+      if (composed.length) {
+        const fixedLinks = withRealLinks(o.reply, composed, [...pf.shown, ...productsFromRecords(records)]);
+        if (fixedLinks.replaced) { o.reply = fixedLinks.text; (trace as any).linkReplaced = ((trace as any).linkReplaced ?? 0) + fixedLinks.replaced; }
+      }
       const r = verifyTurn({ reply: o.reply, claims, sources, handoff: !!o.handoff, customerSaid: [...inboundAll.slice(-6), incoming].join("\n"), customerImage, knownLinks: heldLinks });
-      const st = [...styleOf(o.reply), ...asksCollectedAgain(o.reply, (state.facts ?? {}) as any)];
+      // Not on a pair ask (live test 2026-12-15): "the card already holds order_number" made the model drop the number
+      // and ask only for "the phone", naming the field that did not match.
+      const st = [...styleOf(o.reply), ...(pairAskAgain ? [] : asksCollectedAgain(o.reply, (state.facts ?? {}) as any))];
       // A real example reply is the business's style, never this customer's answer (voice-examples.ts, 2026-11-24).
       const copied = copiedExample(o.reply, voiceExamples);
-      // Far longer than the business's people write, with nothing she asked for in it (Alea proof, 2026-11-24).
-      // A how-to answered from the knowledge, its claims all holding (2026-12-09, prod Teva): its steps stay.
-      const groundedHowTo = HOW_TO_ASK.test(String(incoming ?? "")) && claims.some((c: any) => sources.get(String(c?.sourceId ?? ""))?.kind === "knowledge") && !(r.failed as any[]).some((f) => f?.claim);
-      if (!o.handoff && tooLongForVoice(o.reply, voiceMedian, { candidateCount: (o as any).card ? 1 : 0, incoming, floor: VOICE_LENGTH_FLOOR, listAsk: !!shelf?.text, groundedHowTo })) {
-        st.push(lengthReason(Number(voiceMedian), voiceExamples, groundedHowTo));
-        (trace as any).tooLong ??= { fired: true, firstWords: o.reply.split(/\s+/).filter(Boolean).length };
-      }
+      // No length re-ask (2026-12-15, Support's all-tenant audit: "far longer than this business writes" fired on about half
+      // the turns of Teva, Alea, NE'A and Amazonas and gave telegraphic replies). The prompt asks for a reasonable length.
       // A choice with nothing to choose from ("איזו אפשרות מתאימה לך?" after "אין דגם בדיוק 40×40", replay of c458051e
       // with Smoovee's owner rule): name the closest options from the context, or ask what she needs.
       // A search, a check or a reply promised for later (2026-11-25, replay: "היי! אחפש משטח במידה הזו."): there is no
       // later. Search now with a tool, answer, or set handoff.
-      if (again) st.push(`the reply asks again for what the customer cannot give ("${again.question.slice(0, 80)}"): never ask it again. Answer with the best match from the context: name the closest product and what its listed fits say${photoOffered() ? ", and do not ask for a photo again" : "; you may offer a photo once"}`);
-      if (!o.handoff && rest && repeatsPrevious(rest, lastBotLine)) st.push("the reply repeats your previous message word for word: answer what the customer just wrote, in other words, or set handoff");
+      // The pair asked again on a mismatch is the point (live test 2026-12-15: the repeat checks turned it into a hand-over).
+      if (again && !pairAskAgain) st.push(`the reply asks again for what the customer cannot give ("${again.question.slice(0, 80)}"): never ask it again. Answer with the best match from the context: name the closest product and what its listed fits say${photoOffered() ? ", and do not ask for a photo again" : "; you may offer a photo once"}`);
+      if (!o.handoff && !pairAskAgain && rest && repeatsPrevious(rest, lastBotLine)) st.push("the reply repeats your previous message word for word: answer what the customer just wrote, in other words, or set handoff");
       // Not style only (styleOnlyFailure does not list it): said again after the re-ask, the turn hands over, once,
       // instead of sending the same point a third time. A short line ("אפשר לכתוב את השאלה כאן?") is not judged here.
       // Not when she asked the same again: the earlier answer is the answer (asksAgain).
-      if (!o.handoff && !askedAgain && rest && repeatsRecent(rest, recentBotLines)) st.push("the reply says again what you already told the customer: do not repeat it. Answer what the customer just wrote with something new from the context; when what is needed is still missing, or a rule says a person handles it, set handoff (once) instead of saying it again");
+      // A late follow-up names the found product: that IS its point, even when an earlier turn named it (P0 16:14 b1b5ebbb).
+      if (!o.handoff && !askedAgain && !pairAskAgain && !input.lateFollowUp && rest && repeatsRecent(rest, recentBotLines)) st.push("the reply says again what you already told the customer: do not repeat it. Answer what the customer just wrote with something new from the context; when what is needed is still missing, or a rule says a person handles it, set handoff (once) instead of saying it again");
       // What the courier shows, said with no courier read this turn: an invented fact (2026-11-30, replay of Teva's
       // turn on 0e47bfcb: "לא קיבלתי אותה במעקב המשלוחים" after get_order only).
       if (courier && COURIER_CLAIM.test(o.reply) && !records.some((r) => r.tool.startsWith(`${courier}.`) && r.outcome === "ok")) st.push(`the reply says what the courier shows, and the courier was not read this turn: say nothing about the delivery's state; answer from what was read, or set handoff`);
@@ -2223,13 +2622,32 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         const seen = [...pf.shown, ...productsFromRecords(records)];
         if (seen.length && namedInReply(o.reply, seen).length === 0) st.push(`style: the customer asks to see products and this turn has them (${[...new Set(seen.map((x) => x.title).filter(Boolean))].slice(0, 4).join(" | ")}): name the one or two that fit her best by their names from the context (their cards are shown with the reply); never point at products without naming them`);
       }
+      // A colour or size of a named product said "not stated" while its options are in this turn's reads (2026-12-15,
+      // demo2 18:50, the ME bracelet's gold): binding, asked again with the list.
+      const optAsk = o.handoff || !(variantUnread(o.reply) || saysNotKnown(o.reply) || V3_NOT_KNOWN.test(o.reply)) ? null
+        : askedOptionsOf(incoming, productOptionLists([...sources.values()].filter((x) => x.kind === "product" || x.kind === "tool").map((x) => x.text)), pf.shown.map((x) => x.title));
+      if (optAsk) st.push(`the material the reply states is not the one its options give: the reply says it is not stated, and the options of "${optAsk.p.title}" read in this turn are ${optAsk.p.options.map((x) => `${x.name}: ${x.values.join(", ")}`).join("; ")}. Answer whether it comes in ${optAsk.asked.join(" and ")} from them`);
+      if (!o.handoff && saysNotCarried(o.reply) && !notCarriedBacked(records.map((r: any) => String(r.searchState ?? "")).filter(Boolean), { late: (pf.late ?? []).includes("products"), shown: pf.shown.length })) {
+        st.push("the reply says the store does not have something, and the store search for it did not run, timed out, was throttled or found nothing: that rules nothing out. Never say the store does not have it: name the closest items the searches found, or leave that part out");
+      }
+      const denied = o.handoff ? [] : deniedOptions(o.reply, [...sources.values()].filter((x) => x.kind === "product" || x.kind === "tool").map((x) => x.text));
+      if (denied.length) st.push(`the material the reply states is not the one its options give: the reply says a product is not available in "${denied.join(", ")}", and the options read in this turn include it. A variant option from the product's options beats a material word in its title: answer from its options`);
       if (!o.handoff && variantUnread(o.reply) && !records.some((r) => /list_product_variations$/.test(r.tool) && r.outcome === "ok")) st.push("the reply says a colour or size is not in the information, and no product's variations were read: read them with the product variations tool for the products you name, then answer");
       // A size or colour ask after a reply that showed several products, answered naming none of them (2026-12-05, live
       // rerun of 4a1bcae81, Strongful c3409338 turn 3: "כן, יש את הטייץ המתרחב בצבע חום" after Lisse and Astra flared):
       // which one, by its name, so its card can follow.
       if (!o.handoff && VARIANT_ASK.test(incoming) && lastReplyItems.length >= 2 && namedInReply(o.reply, lastReplyItems).length === 0) st.push(`the customer asks about a size or colour after you showed several products (${lastReplyItems.map((x) => x.title).slice(0, 3).join(" | ")}): say which of them by its name in the answer`);
+      // Look-alikes from her picture, one singled out (2026-12-15, Omer's dev retest 37ad7734: "הנה הקישור לג׳קט בומבר
+      // דאלי" over the cards of both look-alikes): every option by its name, or a question which one. Soft: one re-ask.
+      const lookAlikes = matched?.confidence === "medium" && matched.products.length >= 2 && !matched.look?.length
+        ? matched.products.map((p) => ({ ref: String(p.productId), title: String(p.title) })) as ShownProduct[] : [];
+      if (!o.handoff && lookAlikes.length) {
+        const named = namedInReply(o.reply, lookAlikes);
+        if (named.length > 0 && named.length < lookAlikes.length) st.push(`style: the customer's picture is one of several look-alike products (${lookAlikes.map((x) => x.title).join(" | ")}), and the reply names only ${named.map((x) => x.title).join(" | ")} as if it were the item: name every option and let the customer say which one it is`);
+      }
       if (!o.handoff && offersSearch(o.reply)) st.push("the reply asks whether to search or check: do not ask, search now with the product search tool and answer with what it finds");
-      if (!o.handoff && selfPromise(o.reply)) st.push("the reply promises to search, check or come back later; there is no later: search now with the tools, answer from the context, or set handoff");
+      // The checking reply's own promise is kept by the late-match follow-up (pictureNote CHECKING_PICTURE_NOTE).
+      if (!o.handoff && pictureNote !== CHECKING_PICTURE_NOTE && selfPromise(o.reply)) st.push("the reply promises to search, check or come back later; there is no later: search now with the tools, answer from the context, or set handoff");
       if (!o.handoff && DEAD_CHOICE.test(o.reply) && !namesAnOption(o.reply)) st.push("the reply asks which option fits but names none: name the closest options from the context (their names), or ask what the customer needs");
       // A first reply from a business that greets first (the voice's Opening line), opening without a greeting.
       if (opensUnlikeVoice(o.reply, greetShare, { isFirstReply: firstReply, handedOff: !!o.handoff })) st.push(`this business opens a conversation with a greeting (${greetShare}% of first replies: "היי", "בוקר טוב", often with the name): start with one, then the answer`);
@@ -2240,7 +2658,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       // v2's no-team-pass detectors (2026-11-23, prod replay: 20 pass lines): "בירור מול הצוות", "הועבר לצוות",
       // "כדי שנציג יחזור", a push to customer service or the contact page. Never said: answer, or set handoff.
       // Beside a hand-over these sentences are stripped (the line goes alone with the answer); on an answer, re-asked.
-      if (!o.handoff && (claimsTeam(o.reply) || PUSH_BACK.test(o.reply))) st.push("the reply says the team or a person will check, has it, or will get back: never say that; answer from the context, or set handoff and say nothing about it");
+      if (!o.handoff && (claimsTeam(withoutOwnCheck(o.reply)) || PUSH_BACK.test(withoutOwnCheck(o.reply)))) st.push("the reply says the team or a person will check, has it, or will get back: never say that; answer from the context, or set handoff and say nothing about it");
       // Omer: search before "don't know", and missing means a real hand-over. A "not known" with no hand-over: re-ask.
       // A partial answer stands (Supervisor's item 4): what is left once every not-known or pass clause is set aside
       // ("המידות לא מצוינות; הוא מתואר כקומפקטי") is still an answer.
@@ -2303,6 +2721,38 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       }
       return null;
     };
+    // A composed link is never a hand-over by itself (2026-12-15, P0): its sentence goes, and a draft whose only binding
+    // failures were such links is sent with what is left; a reply that was only the link still hands over.
+    const linkOnlyDraft = (cands: Array<{ o: any; v: { ok: boolean; failed: any[] } } | null>) => {
+      for (const x of cands) {
+        if (!x?.o || !x.v) continue;
+        const binding = x.v.failed.filter((f: any) => bindingFailure(f));
+        if (!binding.length || !binding.every((f: any) => /^the reply states a link no source of this turn gives/.test(String(f.reason ?? "")))) continue;
+        const left = dropComposedLinks(String(x.o.reply ?? ""), linksNotInSources(String(x.o.reply ?? ""), sources, heldLinks));
+        if (!left) continue;
+        const rest = check({ ...x.o, reply: left });
+        if (!rest.ok && !sendableDespite(rest)) continue;
+        (trace as any).linkDropped = true;
+        return { ...x.o, reply: left, claims: (x.o.claims ?? []).filter((c: any) => left.includes(String(c?.value ?? "").slice(0, 25))) };
+      }
+      return null;
+    };
+    // A draft whose only binding failure is an unbacked "we don't have" (AMITTA 12-14): that sentence goes, and the
+    // rest is sent when it still says something.
+    const notCarriedOnlyDraft = (cands: Array<{ o: any; v: { ok: boolean; failed: any[] } } | null>) => {
+      for (const x of cands) {
+        if (!x?.o || !x.v) continue;
+        const binding = x.v.failed.filter((f: any) => bindingFailure(f));
+        if (!binding.length || !binding.every((f: any) => /^the reply says the store does not have/.test(String(f.reason ?? "")))) continue;
+        const left = withoutNotCarried(String(x.o.reply ?? ""));
+        if (left.split(/\s+/).filter(Boolean).length < 4) continue;
+        const rest = check({ ...x.o, reply: left });
+        if (!rest.ok && !sendableDespite(rest)) continue;
+        (trace as any).notCarriedCut = true;
+        return { ...x.o, reply: left, claims: (x.o.claims ?? []).filter((c: any) => left.includes(String(c?.value ?? "").slice(0, 25))) };
+      }
+      return null;
+    };
     // The voice-length reason alone: soft (style), the reply goes out after the one re-ask whatever its length.
     // Also soft: a question for a detail the card holds (asksForGiven; 2026-12-04). One re-ask names it; a draft that
     // still asks goes out as it is, never a hand-over for it.
@@ -2324,7 +2774,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     if (styleOnly) (trace as any).styleOnlyReask = true;
     if (!v.ok && !styleOnly && d.now() >= deadline + 3000) {
       // No time to ask again: never the failing draft (2026-11-23, prod replay: two invented facts SENT this way).
-      out = salvage(out, v) ?? bestNonBindingDraft([{ o: firstOut, v: firstV }]);
+      out = salvage(out, v) ?? bestNonBindingDraft([{ o: firstOut, v: firstV }]) ?? linkOnlyDraft([{ o: firstOut, v: firstV }]) ?? notCarriedOnlyDraft([{ o: firstOut, v: firstV }]);
       if (!out) handoffWhy = `the claims did not check out: ${trace.claims.reasons.join("; ").slice(0, 200)}`;
     } else if (!v.ok) {
       trace.reasked = true;
@@ -2336,7 +2786,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
       const a = parseArgs(r2?.toolCalls?.find((c) => c.function?.name === "respond")?.function?.arguments);
       if (a && typeof a.reply === "string") {
-        const second = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video, skill: a.skill !== undefined ? a.skill : (out as any)?.skill, answered: a.answered, products: a.products ?? (out as any)?.products };
+        const second = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video, skill: a.skill !== undefined ? a.skill : (out as any)?.skill, answered: a.answered, tag: a.tag !== undefined ? a.tag : (out as any)?.tag, products: a.products ?? (out as any)?.products };
         modelDrafts.push(second.reply);
         v = check(second);
         lastV = v; lastSecond = second;
@@ -2358,7 +2808,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       }
       // Small talk that failed twice gets the fixed short line, not a hand-over (the doc's safe template).
       if (!out && router === "micro") {
-        out = { reply: smallTalkLine(incoming, locale), claims: [], handoff: null };
+        out = { reply: smallTalkLine(incoming, locale), claims: [], handoff: null, tag: (out as any)?.tag };
         (trace as any).template = true;
         // The sent text is the template's (2026-11-24, replay 8: "בשמחה!" counted as invented sent); the drafts apart.
         (trace as any).claimsDrafts = [...((trace as any).claimsDrafts ?? []), trace.claims];
@@ -2394,7 +2844,13 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
           && !(heldAsked && asksCollectedAgain(x, facts).length > 0)).join(" ").trim();
         // What is left once the failing sentences go; on small talk the fixed short line; otherwise the hand-over stands.
         // A short message that is not small talk ("56 סמ", 2026-12-03 replay) gets its own draft, never the greeting line.
-        const cutText = kept && kept !== lastDraft.reply && kept.split(/\s+/).filter(Boolean).length >= 2 ? kept : smallTalk(incoming) ? smallTalkLine(incoming, locale) : null;
+        const keptText = kept && kept !== lastDraft.reply && kept.split(/\s+/).filter(Boolean).length >= 2 ? kept : null;
+        const unsendable0 = (lastV.failed as any[]).some((f) => /^style: (?:source leak|foreign script)/.test(String(f.reason ?? "")));
+        // A detail the card holds asked again, and nothing else wrong in the draft (2026-12-15, Support's audit: "כן"
+        // after "התכוונת להזמנה שכבר נשלחה?" was handed over): asking again is a style fault, never a hand-over; the
+        // draft goes as it is, before the small-talk line (a "כן" is an answer, not small talk).
+        const heldOnly = !keptText && heldAsked && !teamSaid && !repeatSaid && !unsendable0 ? lastDraft.reply.trim() : "";
+        const cutText = keptText ?? (heldOnly || null) ?? (smallTalk(incoming) ? smallTalkLine(incoming, locale) : null);
         // Too little left on a real question (2026-11-29, prod Teva: "תרצה" twice, then the hand-over line, "it answers
         // once, then hands over"): the second draft goes with the code's own neutral address. A leak of a source id or
         // a reply in another script is never sent this way.
@@ -2404,13 +2860,15 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         const text = cutText ?? (fixedDraft && fixedDraft.split(/\s+/).filter(Boolean).length >= 2 ? fixedDraft : null)
           ?? (String(incoming ?? "").trim().split(/\s+/).length <= 6 && !cutOnly ? smallTalkLine(incoming, locale) : null);
         if (text) {
-          out = { reply: text, claims: [], handoff: null, card: lastDraft.card };
-          (trace as any).styleOnlySent = text === kept ? "cut" : text === fixedDraft ? "fixed" : "template";
+          out = { reply: text, claims: [], handoff: null, card: lastDraft.card, tag: (lastDraft as any)?.tag ?? (out as any)?.tag };
+          (trace as any).styleOnlySent = text === kept ? "cut" : text === heldOnly ? "held_asked" : text === fixedDraft ? "fixed" : "template";
           (trace as any).claimsDrafts = [...((trace as any).claimsDrafts ?? []), trace.claims];
           trace.claims = { declared: 0, verified: 0, failed: 0, reasons: [] };
         }
       }
       if (!out) out = bestNonBindingDraft([lastSecond && lastV ? { o: lastSecond, v: lastV } : null, { o: firstOut, v: firstV }]);
+      if (!out) out = linkOnlyDraft([lastSecond && lastV ? { o: lastSecond, v: lastV } : null, { o: firstOut, v: firstV }]);
+      if (!out) out = notCarriedOnlyDraft([lastSecond && lastV ? { o: lastSecond, v: lastV } : null, { o: firstOut, v: firstV }]);
       if (!out) handoffWhy = `the claims did not check out: ${trace.claims.reasons.join("; ").slice(0, 200)}`;
     }
   }
@@ -2443,6 +2901,25 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // The model's hand-over in an owner hand-over rule's name (2026-12-03, b8ad replay, Smoovee: "owner rule 1: a device
   // with no measurements" for an order of a product by name): one check that the rule's situation is happening; when
   // it is not, ONE re-ask says so, and the answer goes when it checks out. Otherwise the hand-over stands.
+  // The order-and-contact flow never hands over unless the customer asks for a person (2026-12-15, Omer). A hand-over
+  // there: ONE re-ask that says so; the second answer goes when it does not hand over, else the hand-over stands.
+  // Matched too (live test 2026-12-15): the model answered the status from the order, then handed over for a tracking
+  // link the order does not have. What the order holds is the answer; a person only when the customer asks.
+  const pairTurn = pairFlow(pairGate) || pairGate.kind === "matched" || openOrders.length > 0 || (!!noIdentityNote && !readOrderVerification(config.interactiveMessages).enabled);
+  if (out?.handoff && !skipModel && pairTurn && !asksForPerson(incoming) && !CALL_ME.test(incoming) && d.now() < deadline + 3000) {
+    const prec: any = { from: String(out.handoff).slice(0, 80) };
+    messages.push({ role: "assistant", content: "", tool_calls: [{ id: respondId ?? "respond_1", type: "function", function: { name: "respond", arguments: JSON.stringify(out) } }] });
+    messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: "Not sent: do not hand this over. The customer did not ask for a person. Follow the order note above: ask for what it says to ask for, or say what it says to say; with the order in front of you, answer from it and say plainly what it does not show (no tracking link, for example). Set no handoff." });
+    const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
+    const a2 = parseArgs(r2?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
+    const second = a2 && typeof a2.reply === "string" && a2.reply.trim() && !a2.handoff ? { reply: a2.reply, claims: Array.isArray(a2.claims) ? a2.claims : [], handoff: null, card: a2.card ?? out.card, quickReplies: a2.quick_replies, sendVideo: a2.send_video, answered: a2.answered, tag: a2.tag !== undefined ? a2.tag : (out as any)?.tag } : null;
+    if (second && (!checkDraft || checkDraft(second).ok)) {
+      out = second;
+      handoffWhy = null;
+      prec.outcome = "reask_answered";
+    } else prec.outcome = second ? "reask_failed_check" : "no_reask";
+    (trace as any).pairHandover = prec;
+  }
   const citedRule = out?.handoff && !skipModel && router === "main" && ownerRuleCheckOn() ? citedHandoverRule(out.handoff, numberedRules(ownerRules)) : null;
   if (out && citedRule && !(d.now() < deadline + 3000)) (trace as any).ownerHandoverCheck = { rule: citedRule.id, applies: null, outcome: "skipped: time gate" };
   if (out && citedRule && d.now() < deadline + 3000) {
@@ -2458,7 +2935,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: handoverNotMetNote(citedRule) });
         const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
         const a2 = parseArgs(r2?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
-        const second = a2 && typeof a2.reply === "string" && a2.reply.trim() ? { reply: a2.reply, claims: Array.isArray(a2.claims) ? a2.claims : [], handoff: a2.handoff ? String(a2.handoff) : null, card: a2.card ?? out.card, quickReplies: a2.quick_replies, sendVideo: a2.send_video, answered: a2.answered } : null;
+        const second = a2 && typeof a2.reply === "string" && a2.reply.trim() ? { reply: a2.reply, claims: Array.isArray(a2.claims) ? a2.claims : [], handoff: a2.handoff ? String(a2.handoff) : null, card: a2.card ?? out.card, quickReplies: a2.quick_replies, sendVideo: a2.send_video, answered: a2.answered, tag: a2.tag !== undefined ? a2.tag : (out as any)?.tag } : null;
         const sameRule = second?.handoff ? citedHandoverRule(second.handoff, numberedRules(ownerRules))?.n === citedRule.n : false;
         if (second && !sameRule && (!checkDraft || checkDraft(second).ok)) {
           out = second;
@@ -2492,9 +2969,18 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         const kept = verdict.broken.filter((b) => !(b.rule.source === "handover" && notFoundRule(b.rule.text)));
         if (kept.length !== verdict.broken.length) { rec.foundOverrides = verdict.broken.filter((b) => !kept.includes(b)).map((b) => b.rule.id); verdict = { ...verdict, broken: kept }; }
       }
+      // The pair ask is never cut on a turn that must ask for it (order-pair-gate.ts sparePairAsk).
+      const mustAskPair = pairAskAgain || (trace as any).noIdentity === "order_and_contact";
+      if (verdict && mustAskPair) {
+        const sp = sparePairAsk(verdict.broken);
+        if (sp.spared) { rec.pairAskSpared = sp.spared; verdict = { ...verdict, broken: sp.broken }; }
+      }
       if (verdict) {
         rec.broken = verdict.broken.map((b) => ({ rule: b.rule.id, person: b.needsPerson, sentences: b.sentences.map((x) => x.slice(0, 160)) }));
-        const applied = applyBrokenRules(out.reply, verdict.broken);
+        const applied0 = applyBrokenRules(out.reply, verdict.broken);
+        // A cut that would still leave the ask out (a quote that spans it): the reply as written.
+        const applied = applied0 && mustAskPair && !applied0.handoff && hasPairAsk(String(out.reply)) && !hasPairAsk(String(applied0.reply ?? "")) ? null : applied0;
+        if (applied0 && !applied) rec.pairAskKept = true;
         rec.outcome = !applied ? "sent" : applied.handoff ? (applied.reply ? "cut_handover" : "handover") : applied.reask ? "reask" : "cut_sent";
         if (applied && !applied.reask) {
           const reply = applied.reply;
@@ -2505,13 +2991,13 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
           // Nothing usable left and no person decides (2026-12-02, prod replay: "too little left" was 11 hand-overs):
           // ONE re-ask with the rule stated; the second draft is judged and claim-checked again. A hand-over only when
           // it still breaks the rule with nothing left, or there is no time to ask (lastResort, in the trace).
-          let second: { reply: string; claims: V3Claim[]; handoff: string | null; card?: any; quickReplies?: unknown; sendVideo?: unknown; answered?: unknown } | null = null;
+          let second: { reply: string; claims: V3Claim[]; handoff: string | null; card?: any; quickReplies?: unknown; sendVideo?: unknown; answered?: unknown; tag?: unknown } | null = null;
           if (d.now() < deadline + 3000) {
             messages.push({ role: "assistant", content: "", tool_calls: [{ id: respondId ?? "respond_1", type: "function", function: { name: "respond", arguments: JSON.stringify(out) } }] });
             messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: reaskNote(verdict.broken) });
             const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
             const a2 = parseArgs(r2?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
-            if (a2 && typeof a2.reply === "string" && a2.reply.trim()) second = { reply: a2.reply, claims: Array.isArray(a2.claims) ? a2.claims : [], handoff: a2.handoff ? String(a2.handoff) : null, card: a2.card ?? out.card, quickReplies: a2.quick_replies, sendVideo: a2.send_video, answered: a2.answered };
+            if (a2 && typeof a2.reply === "string" && a2.reply.trim()) second = { reply: a2.reply, claims: Array.isArray(a2.claims) ? a2.claims : [], handoff: a2.handoff ? String(a2.handoff) : null, card: a2.card ?? out.card, quickReplies: a2.quick_replies, sendVideo: a2.send_video, answered: a2.answered, tag: a2.tag !== undefined ? a2.tag : (out as any)?.tag };
           }
           const claimsOk = (o: { reply: string; claims: V3Claim[]; handoff: string | null }) => !checkDraft || checkDraft(o).ok;
           let sent = false;
@@ -2606,10 +3092,20 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     (trace as any).toolHandoff = toolHo.slice(0, 200);
   }
   // A damaged or broken item, or harm: the answer stands, the stop-use line goes with it, and a person takes over.
-  if (out && !skipModel && damagedCase(incoming, inboundAll)) {
+  // The stop-use line only where using it is a risk (2026-12-15, Support's audit: "בינתיים מומלץ להפסיק להשתמש בזה" on a rug
+  // that arrived cut, a cracked tray, a missing piece): harm, or a problem with the item in use. A damaged delivery is
+  // still a person's, with no advice about using it.
+  // The business's own rules for a damaged item come first (Supervisor 2026-12-15, Pandora demo: "הסוגר של הצמיד שלי
+  // נשבר אחרי חודשיים, מה עושים?" was handed over before the warranty its rules explain): when its rules speak of
+  // warranty, repair or damage, the model's answer under them stands, and it hands over only if it does. Harm is a
+  // person's whatever the rules say.
+  const rulesOwnDamage = rulesCoverDamage(rulesText) && !harmBeyondBreak([...inboundAll.slice(-3), incoming]);
+  if (out && !skipModel && damagedCase(incoming, inboundAll, recentBotLines.slice(-2))) {
     const stop = STOP_USE_LINE[locale];
-    out = { ...out, reply: hasStopUse(out.reply) ? out.reply : `${out.reply.trim()} ${stop}`.trim(), handoff: out.handoff ?? "a damaged or broken item" };
-    (trace as any).damaged = true;
+    const risk = useRisk([...inboundAll.slice(-3), incoming]);
+    out = { ...out, reply: hasStopUse(out.reply) || !risk ? out.reply : `${out.reply.trim()} ${stop}`.trim(), handoff: out.handoff ?? (rulesOwnDamage ? null : "a damaged or broken item") };
+    if (rulesOwnDamage && !out.handoff) (trace as any).damagedByRules = true;
+    else (trace as any).damaged = true;
   }
   // The backstop: a held reply that still shows becomes the discovery question.
   if (out && discovery.hold && heldReplyLeaks(out.reply, records.some((r) => HELD_TOOL.test(r.tool)))) { out = { ...out, reply: productQuestionLine(locale), claims: [] }; (trace as any).discoveryLeakReplaced = true; }
@@ -2621,6 +3117,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const sideBefore = sideEffect;
   let resolvedRound = false;
   // Every gate that turns a reply into a hand-over, in one place, so a resolve round can run them again.
+  let teamAsk: { question: string } | null = null;
+  let langKeepDraft = false;
   const decide = () => {
   handoff = out?.handoff ?? handoffWhy;
   // A dead end (same-channel.ts deadEnd; dev 3x of f51556d75): neither an answer nor a hand-over, only "you can keep
@@ -2689,6 +3187,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         reply = smallTalkLine(incoming, lang);
         out = { reply, claims: [], handoff: null };
         (trace as any).template = true;
+      } else if (!handoff && langKeepDraft) {
+        // Sent as it is after a failed rewrite (lang_rewrite_failed in the trace).
       } else if (!handoff) {
         handoff = "the reply was not in the customer's language";
         sideEffect = true;
@@ -2830,6 +3330,40 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     (trace as any).emptyReplyHandoff = true;
   }
   };
+  // One rewrite of a reply in the wrong script, in the customer's language, while time and no write allow it.
+  const rewriteInLanguage = async (lang: "he" | "en"): Promise<boolean> => {
+    if (!out || sideEffect || d.now() >= deadline + 3000) return false;
+    try {
+      messages.push({ role: "assistant", content: "", tool_calls: [{ id: "respond_lang", type: "function", function: { name: "respond", arguments: JSON.stringify({ reply: out.reply, claims: out.claims ?? [] }) } }] });
+      messages.push({ role: "tool", tool_call_id: "respond_lang", content: `Not sent: the reply is not in the customer's language (${lang === "he" ? "Hebrew" : lang === "en" ? "English" : lang}). Write the same reply, with the same facts and claims, in that language only.` });
+      const r3 = await call({ type: "function", function: { name: "respond" } }, retryCeilingMs());
+      const a = parseArgs(r3?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
+      const text = a && typeof a.reply === "string" ? a.reply.trim() : "";
+      if (!text || a.handoff || wrongScript(text, lang)) return false;
+      const next = { ...out, reply: text, claims: Array.isArray(a.claims) ? a.claims : [] };
+      const v3 = checkDraft ? checkDraft(next) : null;
+      if (!v3 || (!v3.ok && !sendableDespite(v3))) return false;
+      out = next;
+      return true;
+    } catch { return false; }
+  };
+  // Before the gates (decide() is synchronous): the same test as its language gate, so a rewrite that lands is what
+  // decide() then reads (2026-12-15, Support's audit: an English question answered in Hebrew was the bare hand-over line).
+  if (out && !skipModel && router !== "micro" && !out.handoff && !handoffWhy && out.reply?.trim()) {
+    const draft = withoutStrayLetter(out.reply.trim(), locale);
+    const wrote = [...inboundAll, incoming].some((m) => !/^\s*\[[^\]]*\]\s*$/.test(String(m ?? "")) && /\p{L}{2,}/u.test(String(m ?? "")));
+    const guessed = !wrote && locale === "en" && /[\u0590-\u05FF]/.test(draft);
+    if (!guessed && wrongScript(draft, locale)) {
+      if (await rewriteInLanguage(locale)) (trace as any).languageRewritten = true;
+      else {
+        // The rewrite failed or had no time: the draft goes as it is (Supervisor 2026-12-15, Omer's rule: a style
+        // failure is never a hand-over; sending beats handing over). Counted in the trace.
+        (trace as any).languageRewritten = false;
+        (trace as any).lang_rewrite_failed = true;
+        langKeepDraft = true;
+      }
+    }
+  }
   decide();
   // A picture the turn could not name (late or not found): its note asks for the item's name or a link. A reply that
   // only describes the picture leaves her with nothing to answer (2026-12-14, test org st-not-1917: "בתמונה נראה סט שחור
@@ -2922,6 +3456,32 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       ({ handoff, reply, out, handoffWhy } = was);
     }
   }
+  // A late follow-up keeps the "we're checking" promise: never silent, never a hand-over (Supervisor 2026-12-15, P0
+  // 16:14 b1b5ebbb: the found shirt was "said again", the turn handed over, and nothing was sent). A match: its
+  // products by name (their cards come with them); none: the fixed ask for the name or a link.
+  // A question about a named product's options never ends in a hand-over while the turn's reads list them (Supervisor
+  // 2026-12-15, demo2 18:50: "יש את צמיד ME קישורים גם בזהב? במידה 17" handed over as "not stated"): its options, said
+  // from the read. Not when she asked for a person, an owner's rule hands over, or a tool did.
+  if (handoff && !skipModel && !input.lateFollowUp && !isOwnerRuleHandoff(handoff) && !asksForPerson(incoming) && !(trace as any).toolHandoff && !(trace as any).damaged
+    && /^(?:nothing known to answer with|the claims did not check out|missing_fact)/i.test(String(handoffWhy ?? handoff))) {
+    const lists = productOptionLists([...sources.values()].filter((x) => x.kind === "product" || x.kind === "tool").map((x) => x.text));
+    const hit = askedOptionsOf(incoming, lists, pf.shown.map((x) => x.title));
+    if (hit) {
+      reply = optionsLine(hit.p, locale);
+      out = out ? { ...out, reply, handoff: null, claims: [] } : out;
+      (trace as any).optionsFromRead = { title: hit.p.title.slice(0, 80), asked: hit.asked, was: String(handoffWhy ?? handoff).slice(0, 120) };
+      handoff = null;
+      handoffWhy = null;
+    }
+  }
+  if (handoff && input.lateFollowUp && !skipModel) {
+    const found = matched && matched.confidence !== "none" ? matched.products.filter((p) => p?.title).slice(0, MEDIUM_CARDS_MAX) : [];
+    reply = found.length ? found.map((p) => `• ${p.title}`).join("\n") : LATE_ASK_LINE[locale === "he" ? "he" : "en"];
+    out = out ? { ...out, reply, handoff: null } : out;
+    (trace as any).lateKeptFromHandoff = { why: String(handoffWhy ?? handoff).slice(0, 120), with: found.length ? "names" : "ask" };
+    handoff = null;
+    handoffWhy = null;
+  }
   if (handoff) {
     // Never sent elsewhere beside the line (2026-11-24, replay 11: "אפשר לבדוק מול העסק בטלפון 050-..." before it).
     // Never a "...לא מצוינים" sentence beside the line (2026-11-25, prod Alea: "פרטי תיאום הקמפיין וזמן ההגעה לא מצוינים.
@@ -2932,6 +3492,19 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     // A hand-over the code forced for "nothing answers" (dead end, only not known, answered no): the line alone.
     const forced = !!((trace as any).deadEndHandoff || (trace as any).onlyNotKnownHandoff || (trace as any).answeredNoHandoff);
     reply = out?.handoff && kept && besideLine(kept) && !forced ? `${kept} ${line}` : line;
+    // A real part of the answer, and only a fact missing for the rest (B, 2026-12-15, Support's audit: 7 of the gate
+    // hand-overs answered part, then "מעבירים אותך..." for the rest): the part goes, the approved line says the rest is
+    // answered here, and the rest goes to the team as a question (the worker's team_question line). No hand-over: the
+    // AI keeps the conversation. Only with a claim of this turn that checked out, so "בודקת את המשלוח" is no part.
+    const verifiedClaims = realClaims(out?.claims).filter((c: any) => !checkClaim(c, sources)).length;
+    const question = String(handoff).replace(/^missing_fact:\s*/i, "").trim();
+    if (teamAskOn() && !skipModel && !forced && /^missing_fact\b/i.test(String(handoff)) && kept && reply !== line && verifiedClaims > 0
+      && kept.split(/\s+/).filter(Boolean).length >= 4 && !selfPromise(kept) && question.length >= 3) {
+      reply = `${kept} ${TEAM_ASK_LINE[locale]}`;
+      teamAsk = { question: question.slice(0, 300) };
+      (trace as any).teamAsk = { question: teamAsk.question, instead: String(handoff).slice(0, 120) };
+      handoff = null;
+    }
   }
   // No availability sentence here (2026-12-02, prod Amazonas 96013: "נציג יהיה זמין היום בשעה 10:00." and then the
   // owner's "נציג אנושי יחזור אליך בשעות פעילות"): the hand-over path (escalateToHuman) adds the one line, the owner's
@@ -2944,7 +3517,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const body = reply.split(line).join(" ").trim();
     const pieces = (body.match(/(?:https?:\/\/\S+|[^.!?\n]|(?<=\d)\.(?=\d))+[.!?]*/g) ?? []).map((x) => x.trim()).filter(Boolean);
     const actionDone = (out?.claims ?? []).some((c) => c.kind === "action" && !checkClaim(c, sources));
-    const bad = (x: string) => claimsTeam(x) || PUSH_BACK.test(x) || (!actionDone && !handoff && DONE_ACTION.test(x));
+    const bad = (x: string) => !keepsCheck(x) && (claimsTeam(x) || PUSH_BACK.test(x) || (!actionDone && !handoff && DONE_ACTION.test(x)));
     if (pieces.some(bad)) {
       const kept = pieces.filter((x) => !bad(x)).join(" ").trim();
       (trace as any).lastGateCut = pieces.filter(bad).length;
@@ -3074,8 +3647,14 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // gates after verify; the rest are the card pick, its parts, and the state write beside the cards.
   stageMs.post_gates_ms = d.now() - t0 - (stageMs.verify ?? 0);
   const tCards = d.now();
+  // Named in the reply but past the channel's card limit (WhatsApp: MAX_WHATSAPP_CARDS): their own link goes in the text.
+  let uncardedNamed: ShownProduct[] = [];
   const cardChoice = await (async (): Promise<{ pt: any; refs: CardRef[]; inPlay: ShownProduct[] } | { why: string }> => {
     if (handoff || !reply || skipModel || router !== "main" || discovery.hold || discovery.noCards || (trace as any).damaged) return { why: "not_an_answer" };
+    // A new picture in this turn whose match is not in (2026-12-15, P0 0b9623da: the striped shirt's "we're checking"
+    // went out with the bomber jacket of an earlier turn, carded from state): the picture is the focus now, and no
+    // earlier product is carded with it. Its products come with the follow-up.
+    if (ownPic && !matched && !input.lateFollowUp) return { why: "picture_pending" };
     const tPt = d.now();
     const pt = await productTurnP;
     stageMs.post_product_turn_ms = d.now() - tPt;
@@ -3103,9 +3682,42 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const pick = pickCards({ reply, shown: pf.shown, claims: out?.claims ?? [], sources, hosts, catalogue, focus: pf.focus ?? null, incoming, earlier: inboundAll.slice(-5).filter((m) => String(m ?? "").trim() !== String(incoming ?? "").trim()), anchor: complementTurn ? anchor : null });
     stageMs.post_pick_ms = d.now() - tPick;
     // The medium picture's products are carded first, whatever the reply's words matched (at most MEDIUM_CARDS_MAX).
-    if (mediumPicks.length) {
+    if (mediumPicks.length && !lookPicks.length) {
+      // Look-alikes: the cards are exactly the options the text names (Supervisor 2026-12-15, dev …9b8: the text named
+      // two Valerie shirts and the carousel showed four, the reply's family words having matched the rest). None
+      // named (the names line was not added): all of them.
+      const pool = mediumPicks.map((p) => ({ ref: String(p.productId), title: p.title }));
+      // A full title in the text names it (one family's titles share most words, so a loose match names them all);
+      // no full title at all: the loose match (cards.ts namedInReply).
+      const exact = pool.filter((p) => fullTitleIn(String(reply ?? ""), p.title));
+      const named = new Set((exact.length ? exact : namedInReply(reply, pool)).map((p) => String(p.ref)));
+      const shown = named.size ? mediumPicks.filter((p) => named.has(String(p.productId))) : mediumPicks;
+      if (pick.refs.some((r) => !r.productId || !shown.some((p) => String(p.productId) === r.productId))) (trace as any).mediumCardsKept = shown.map((p) => String(p.productId));
+      pick.refs = shown.map((p) => ({ productId: String(p.productId) }));
+    } else if (matchedTop && !lookPicks.length && namedInReply(String(reply ?? ""), [{ ref: String(matchedTop.productId), title: String(matchedTop.title) }]).length) {
+      // A sure match the reply names (2026-12-15, Omer's retest db62c082: one shirt named, the carousel showed its
+      // whole family of four): its card, and only another product the text names by its full title.
+      const byRef = new Map<string, string>([...pf.shown, ...(catalogue ?? [])].map((p) => [String(p.ref), String(p.title)] as [string, string]));
+      const top = String(matchedTop.productId);
+      const others = pick.refs.filter((r) => r.productId && r.productId !== top && fullTitleIn(String(reply ?? ""), byRef.get(r.productId) ?? ""));
+      if (pick.refs.some((r) => r.productId !== top && !others.includes(r))) (trace as any).highCardsKept = [top, ...others.map((r) => String(r.productId))];
+      pick.refs = [{ productId: top }, ...others];
+    } else if (mediumPicks.length) {
       const ids = new Set(mediumPicks.map((p) => String(p.productId)));
       pick.refs = [...mediumPicks.map((p) => ({ productId: String(p.productId) })), ...pick.refs.filter((r) => !r.productId || !ids.has(r.productId))].slice(0, Math.max(picturePicksMax, pick.refs.length));
+    }
+    // A text turn (no picture products): the cards are exactly the products the text names by their own words.
+    if (!mediumPicks.length && !matchedTop && !lookPicks.length && pick.refs.length) {
+      const byRef = new Map<string, string>([...pf.shown, ...(catalogue ?? [])].map((p) => [String(p.ref), String(p.title)] as [string, string]));
+      const titles = [...new Set(byRef.values())];
+      // Kept unnamed: the product in play when she asks about it (its price, where, a link: pickCards focusKept), unless
+      // the turn is about an order (the privacy ask "איפה ההזמנה" is not about the product in play); and the turn's only
+      // product, which the answer is about (Teva 2026-11-28).
+      const onlyOne = pf.shown.length === 1 ? String(pf.shown[0].ref) : null;
+      const focusOk = !!pick.focusKept && !(trace as any).cues?.orders;
+      const kept = pick.refs.filter((r) => !r.productId || !byRef.has(r.productId) || r.productId === onlyOne || (focusOk && r.productId === String(pf.focus?.ref ?? ""))
+        || namesByOwnWords(String(reply ?? ""), byRef.get(r.productId)!, titles));
+      if (kept.length < pick.refs.length) { (trace as any).cardsNotNamed = pick.refs.filter((r) => !kept.includes(r)).map((r) => r.productId); pick.refs = kept; }
     }
     if (complementTurn && anchor) {
       const c = complementRefs(pick.refs, anchor, [...pf.shown, ...(catalogue ?? [])]);
@@ -3124,6 +3736,24 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const modelIds = Array.isArray(out?.products) ? (out!.products as unknown[]).map((x) => resolveProductRef(turnTools.envelope, x && typeof x === "object" ? (x as any).id : x)) : out?.products;
     const sh = idShadow(modelIds, [...pool.values(), ...earlierShown, ...(anchor ? [anchor] : [])], pick.refs.map((r) => r.productId ?? "").filter(Boolean), reply);
     if (sh) (trace as any).cardIds = sh;
+    // The channel's card limit (2026-12-15, Omer: WhatsApp sends at most 2): the turn builds only that many, so the
+    // rest are not carded here either, and a product the text names beyond it gets its link in the text (never "the
+    // link is on the card" for a card that never went out).
+    const cap = Number((pt as any)?.carouselSize ?? (pt as any)?.channel?.config?.commerce?.carouselSize);
+    if (Number.isFinite(cap) && cap > 0 && pick.refs.length > cap) {
+      const over = pick.refs.slice(cap);
+      pick.refs = pick.refs.slice(0, cap);
+      uncardedNamed = over.map((r) => (r.productId ? pool.get(r.productId) : undefined))
+        .filter((p): p is ShownProduct => !!p?.title && !!p.url && namedInReply(String(reply ?? ""), [p]).length > 0);
+      (trace as any).cardsOverLimit = { cap, over: over.map((r) => r.productId ?? `slug:${r.handle}`) };
+    }
+    // The options the shopper named, from the model's products, onto the cards they belong to (card-options.ts).
+    const named = namedOptionsById(out?.products, (id) => resolveProductRef(turnTools.envelope, id));
+    if (named.size) {
+      pick.refs = pick.refs.map((r) => (r.productId && named.has(r.productId) ? { ...r, options: named.get(r.productId) } : r));
+      const used = pick.refs.filter((r) => r.options).length;
+      if (used) (trace as any).cardOptions = used;
+    }
     return { pt, refs: pick.refs, inPlay };
   })().catch(() => ({ why: "error" }));
   stageMs.post_cards_ms = d.now() - tCards;
@@ -3166,6 +3796,29 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   if (!structuredMessages.length && reply && !handoff && CARD_TALK.test(reply)) {
     const cut = withoutCardTalk(reply);
     if (cut && cut !== reply) { reply = cut; (trace as any).cardTalkCut = true; }
+  }
+  // A product's link pasted in the text beside its card (2026-12-15, Omer's dev retest 37ad7734: the raw link with its
+  // tracking, then the carousel with the same link): the card carries it, the text does not.
+  if (structuredMessages.length && reply && !handoff) {
+    const cut = withoutCardLinks(reply, structuredMessages);
+    if (cut.dropped) { reply = cut.text; (trace as any).cardLinkCut = cut.dropped; }
+  }
+  if (uncardedNamed.length && reply && !handoff) {
+    const missing = uncardedNamed.filter((p) => !reply!.includes(String(p.url)));
+    if (missing.length) { reply = `${reply.trim()}\n${missing.map((p) => `${p.title}: ${p.url}`).join("\n")}`; (trace as any).uncardedLinks = missing.map((p) => p.ref); }
+  }
+  if (pictureNote === CHECKING_PICTURE_NOTE && reply && !handoff) {
+    const line = checkingLine(reply, locale);
+    if (line !== reply) { (trace as any).checkingLineFixed = true; reply = line; }
+  }
+  // The voice fixes (withoutYesOpening, pluralPastYou, ourVoicePlural), Hebrew only and never on a hand-over line.
+  if (reply && !handoff && locale === "he") {
+    const before = reply;
+    if (matched?.confidence === "medium" && matched.products.length > 1) reply = withoutYesOpening(reply);
+    // The engine's own fixed lines are approved wording and stay as written (productQuestionLine).
+    if (!feminine && !reply.includes(productQuestionLine("he"))) reply = pluralYouInQuestion(pluralPastYou(reply));
+    if (input.lateFollowUp && !speaksAsI(input.lateFollowUp.sentBodies)) reply = ourVoicePlural(reply);
+    if (reply !== before) (trace as any).voiceFixed = true;
   }
   if (!(trace as any).cardIds && Array.isArray(out?.products) && (out!.products as unknown[]).length) (trace as any).cardIds = { given: (out!.products as unknown[]).length, why: "why" in cardChoice ? cardChoice.why : "no_pick" };
   // Not "cards": v2's trace.cards is its list of PRODUCT_n keys, and the replay report reads both.
@@ -3229,12 +3882,26 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   };
   // The customer's own names (the conversation's, each word of it), never kept in a hand-over reason.
   const personNames = [conversation?.customerName, ...String(conversation?.customerName ?? "").split(/\s+/)].map((x) => String(x ?? "").trim()).filter((x) => x.length >= 2);
+  // The AI's tag (conversation-tag.ts): only a name the workspace has, written by the conversation service. A hand-over
+  // in the same turn keeps it. Unknown names write nothing; the trace says what was asked.
+  const askedTag = (out as any)?.tag;
+  if (askedTag != null && askedTag !== "") {
+    const name = pickedTag(askedTag, tagNames);
+    const tr: any = { asked: String(askedTag).slice(0, 80) };
+    if (!name) tr.outcome = "unknown";
+    else if (lane !== "live") tr.outcome = "not_live";
+    else tr.outcome = (await (d.tags ?? liveTagDeps).add(input.tenantId, input.conversationId, name).catch((e: any) => ({ outcome: `error: ${String(e?.message ?? e).slice(0, 60)}` }))).outcome;
+    (trace as any).tag = tr;
+  }
   const row = lane !== "live" ? null : await d.audit({
     tenantId: input.tenantId, actorType: "ai", action: "ai.reply_engine_v3", targetType: "conversation", targetId: input.conversationId,
     // No customer's phone number in the audit (2026-11-27): masked in the hand-over reasons the model writes.
     metadata: { turnId: input.turnId ?? null, inboundIds: input.inboundIds ?? [], ms: d.now() - t0, reply, escalation: result.escalation ? { ...result.escalation, reason: maskPersonal(result.escalation.reason, personNames) } : null, trace: maskTracePhones(trace, personNames) },
   });
-  return { reply, claims: out?.claims ?? [], handoff: handoff ? { reason: handoff } : null, actions, card, sideEffect, trace, result, structuredMessages, ...(quickReplies.length ? { quickReplies } : {}), auditId: row?.id ?? null };
+  // The match was late and is still running, the reply went and handed nothing over: one follow-up may send it.
+  const lateMatch = latePicId && reply && !handoff ? { pictureMessageId: latePicId, cacheKey: matchPic!.cacheKey } : null;
+  if (lateMatch) (trace as any).lateMatchAsked = lateMatch.pictureMessageId;
+  return { reply, claims: out?.claims ?? [], handoff: handoff ? { reason: handoff } : null, actions, card, sideEffect, trace, result, structuredMessages, ...(quickReplies.length ? { quickReplies } : {}), ...(teamAsk && !handoff ? { teamAsk } : {}), ...(lateMatch ? { lateMatch } : {}), auditId: row?.id ?? null };
 }
 
 /** The audit row of a v3 turn (the shape replay and the dashboards read: engine, stageMs, calls, tokens, claims). */

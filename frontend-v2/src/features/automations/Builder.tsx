@@ -1,6 +1,6 @@
 'use client';
 
-import { ChevronRight, Maximize, Minus, MoreHorizontal, Plus, Search } from 'lucide-react';
+import { ChevronRight, Maximize, Minus, MoreHorizontal, Plus, Search, X } from 'lucide-react';
 import { useLocale, useTranslations } from 'next-intl';
 import {
   useEffect,
@@ -11,6 +11,7 @@ import {
   useTransition,
   type DragEvent,
   type MouseEvent,
+  useSyncExternalStore,
 } from 'react';
 
 import {
@@ -29,9 +30,18 @@ import {
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuSeparator,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from '@/design-system/primitives/overlay/ContextMenu';
-import { Dialog, DialogContent } from '@/design-system/primitives/overlay/Dialog';
+import {
+  Dialog,
+  DialogContent,
+  Sheet,
+  SheetClose,
+  SheetContent,
+} from '@/design-system/primitives/overlay/Dialog';
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/design-system/primitives/overlay/Menu';
 import {
   UnavailableAction,
@@ -47,9 +57,12 @@ import {
   appendTarget,
   freeHandles,
   UNREACHABLE_HANDLE,
+  changeRefusal,
+  changeType,
   insertAfter,
   insertBetween,
   insertRefusal,
+  nodesForSave,
   removeSteps,
   isLabelled,
   layout,
@@ -92,6 +105,24 @@ const CARD_H = ROW_CARD_H;
  * ★ Test is Phase 3: drawn, off, saying so. Edits are this page's until
  *   Publish - the bar says so, and closing the tab with changes asks first.
  */
+/**
+ * A narrow screen (a phone): no room beside the menu for a submenu, so
+ * "Replace" lists its types in the menu itself (measured 15.12 at 390: the
+ * submenu opened at x = -47, cut by the screen's edge).
+ */
+const NARROW = '(width <= 640px)';
+function useNarrow(): boolean {
+  return useSyncExternalStore(
+    (on) => {
+      const query = window.matchMedia(NARROW);
+      query.addEventListener('change', on);
+      return () => query.removeEventListener('change', on);
+    },
+    () => window.matchMedia(NARROW).matches,
+    () => false,
+  );
+}
+
 export function Builder({
   automation: initial,
   catalog,
@@ -109,6 +140,7 @@ export function Builder({
   readonly canJudge?: boolean;
 }) {
   const t = useTranslations('automations');
+  const tc = useTranslations('common');
   const locale = useLocale();
   const router = useRouter();
   const [deleting, setDeleting] = useState(false);
@@ -233,7 +265,7 @@ export function Builder({
     const timer = setTimeout(() => {
       void checkGraph(automation.id, {
         trigger: { type: trigger.type ?? '', config: trigger.config },
-        nodes: graph.nodes,
+        nodes: nodesForSave(graph.nodes),
         edges: graph.edges,
       }).then((result) => {
         if (!current) return;
@@ -315,6 +347,62 @@ export function Builder({
     commit(next);
     setPicked(new Set());
     if (selected && !next.nodes.some((n) => n.id === selected)) setSelected(null);
+  };
+
+  /**
+   * ★ The step types the catalogue offers here (available, never a trigger):
+   * what a step may become, by the menu's "Replace" (Omer, 15.12; it was the
+   * inspector's type select, AU8).
+   */
+  const narrow = useNarrow();
+  /*
+   * ★ A phone (Supervisor, 15.12): the step's panel is a sheet over the
+   * bottom 70% of the screen, so the step itself shows above it - scrolled
+   * to the top of the canvas when it is chosen. Once a text field in the
+   * sheet has focus, the sheet is the whole screen until it closes, so the
+   * keyboard never hides the field being typed in.
+   */
+  const [typing, setTyping] = useState(false);
+  const [editingName, setEditingName] = useState(false);
+  // The trigger is chosen when the editor opens; on a phone that would open on a sheet, not the canvas.
+  const phoneStart = useRef(false);
+  useEffect(() => {
+    if (!narrow || phoneStart.current) return;
+    phoneStart.current = true;
+    const first = selected;
+    setSelected(null);
+    // The canvas is wider than a phone: its first column (the trigger's) in the middle, at 100%.
+    const frame = requestAnimationFrame(() => {
+      if (!first) return;
+      document
+        .querySelector(`[data-testid="node-${CSS.escape(first)}"]`)
+        ?.scrollIntoView?.({ block: 'nearest', inline: 'center' });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [narrow]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!narrow || !chosen) return;
+    const frame = requestAnimationFrame(() => {
+      document
+        .querySelector(`[data-testid="node-${CSS.escape(chosen.id)}"]`)
+        ?.scrollIntoView?.({ block: 'start', inline: 'center' });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [narrow, chosen?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const stepTypes =
+    catalog?.groups
+      .filter((group) => group.key !== 'trigger')
+      .flatMap((group) => group.items)
+      .filter((item) => item.available)
+      .map((item) => item.type) ?? [];
+
+  /** Replace: the same step as another type - its id and its lines kept (graph.ts changeType). */
+  const replace = (id: string, type: string) => {
+    const next = changeType(graph, id, type);
+    if (!next) return;
+    commit(next);
+    setSelected(id);
+    setPanel('inspector');
   };
 
   const duplicate = (id: string) => {
@@ -400,7 +488,7 @@ export function Builder({
       const result = await publishAutomation(automation.id, {
         name: savedName(name, automation, routeNames(t)),
         trigger: { type: trigger.type ?? '', config: trigger.config },
-        nodes: graph.nodes,
+        nodes: nodesForSave(graph.nodes),
         edges: graph.edges,
         expectedUpdatedAt: automation.updatedAt,
       });
@@ -506,6 +594,49 @@ export function Builder({
   const libraryGroups = (catalog?.groups ?? []).filter((g) => g.key !== 'trigger');
   const runs = automation.stats.runsThisWeek;
 
+  const sidePanel = (
+    <>
+      {panel === 'runs' ? (
+        <RunLog automationId={automation.id} canJudge={canJudge} />
+      ) : chosen ? (
+        <Inspector
+          key={chosen.id}
+          node={chosen}
+          graph={graph}
+          trigger={trigger}
+          automationId={automation.id}
+          webhook={webhook}
+          stats={stats?.[chosen.id] ?? null}
+          statsRead={stats !== null}
+          variables={catalog?.variables ?? []}
+          choices={choices}
+          reach={catalog?.context.reach ?? null}
+          /*
+                The system's own routes keep the channel-type checkboxes: the
+                website chat's and Shopify chat's are known by their one type
+                (`defaultRouteOf`), and accounts would unmake them.
+              */
+          channelAccounts={
+            catalog?.context.channelAccounts === true &&
+            automation.origin !== 'setup' &&
+            defaultRouteOf(automation) === null
+          }
+          automationName={name}
+          onNode={(next: AutomationNode) =>
+            setGraph({ ...graph, nodes: graph.nodes.map((n) => (n.id === next.id ? next : n)) })
+          }
+          onGraph={(next: Graph) => {
+            commit(next);
+            if (!next.nodes.some((n) => n.id === chosen.id)) setSelected(null);
+          }}
+          onTrigger={setTrigger}
+        />
+      ) : (
+        <p className={styles.quiet}>{t('builder.pick')}</p>
+      )}
+    </>
+  );
+
   return (
     <div className={styles.builder}>
       <header className={styles.bar}>
@@ -514,15 +645,39 @@ export function Builder({
             {t('title')}
           </Link>
           <ChevronRight size={14} aria-hidden="true" className={styles.crumbArrow} />
-          <input
-            className={styles.name}
-            value={name}
-            maxLength={100}
-            onChange={(e) => setName(e.target.value)}
-            aria-label={t('builder.name')}
-            dir="auto"
-            data-testid="builder-name"
-          />
+          {/*
+            ★ Supervisor, 16.12: the name is text that wraps (two lines at
+            most on a wide screen, its box sized so 100 characters fit), never
+            cut - an input clips by what is drawn, so "16.12" lost its "1" and
+            an ellipsis would have shown "12…". A click makes it the field.
+          */}
+          {!editingName ? (
+            <button
+              type="button"
+              className={styles.nameShown}
+              onClick={() => setEditingName(true)}
+              aria-label={t('builder.name')}
+              data-testid="builder-name-shown"
+            >
+              <bdi dir="auto">{name}</bdi>
+            </button>
+          ) : (
+            <input
+              className={styles.name}
+              value={name}
+              maxLength={100}
+              onChange={(e) => setName(e.target.value)}
+              onBlur={() => setEditingName(false)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') e.currentTarget.blur();
+              }}
+              // Only after a click on the name: the field is what was pressed.
+              autoFocus
+              aria-label={t('builder.name')}
+              dir="auto"
+              data-testid="builder-name"
+            />
+          )}
           <span
             className={styles.status}
             data-status={automation.status}
@@ -985,6 +1140,59 @@ export function Builder({
                       {t('builder.keys.duplicate')}
                     </ContextMenuItem>
                   ) : null}
+                  {(() => {
+                    // Replace: each type the step may become; one it may not is shown off, and why, once.
+                    const options = stepTypes
+                      .map((type) => ({ type, why: changeRefusal(graph, menuFor, type) }))
+                      .filter((o) => o.why !== 'same' && o.why !== 'trigger');
+                    if (options.length === 0) return null;
+                    const reasons = [
+                      ...new Set(options.flatMap((o) => (o.why === null ? [] : [o.why]))),
+                    ];
+                    const list = (
+                      <>
+                        {options.map((o) => (
+                          <ContextMenuItem
+                            key={o.type}
+                            disabled={o.why !== null}
+                            onSelect={() => replace(menuFor, o.type)}
+                            data-testid={`menu-replace-${o.type}`}
+                          >
+                            {t(`nodes.${o.type}` as 'nodes.wait')}
+                          </ContextMenuItem>
+                        ))}
+                        {reasons.map((why) => (
+                          <p
+                            key={why}
+                            className={styles.menuWhy}
+                            data-testid={`menu-replace-why-${why}`}
+                          >
+                            {t(`inspector.typeRefused.${why}`)}
+                          </p>
+                        ))}
+                      </>
+                    );
+                    return narrow ? (
+                      <>
+                        <ContextMenuSeparator />
+                        <p className={styles.menuLabel} data-testid="menu-replace">
+                          {t('builder.keys.replace')}
+                        </p>
+                        <div className={styles.menuInline} data-testid="menu-replace-list">
+                          {list}
+                        </div>
+                      </>
+                    ) : (
+                      <ContextMenuSub>
+                        <ContextMenuSubTrigger data-testid="menu-replace">
+                          {t('builder.keys.replace')}
+                        </ContextMenuSubTrigger>
+                        <ContextMenuSubContent data-testid="menu-replace-list">
+                          {list}
+                        </ContextMenuSubContent>
+                      </ContextMenuSub>
+                    );
+                  })()}
                   {graph.nodes.find((n) => n.id === menuFor)?.type === TRIGGER_NODE ? null : (
                     <>
                       <ContextMenuSeparator />
@@ -995,7 +1203,7 @@ export function Builder({
                       >
                         {picked.size > 1
                           ? t('builder.keys.removeMany', { count: picked.size })
-                          : t('inspector.remove')}
+                          : t('builder.keys.delete')}
                       </ContextMenuItem>
                     </>
                   )}
@@ -1003,14 +1211,31 @@ export function Builder({
               ) : null}
             </ContextMenuContent>
           </ContextMenu>
-          <button
-            type="button"
-            className={styles.keysHint}
-            onClick={() => setShowKeys(true)}
-            data-testid="builder-keys"
-          >
-            {t('builder.keys.hint')}
-          </button>
+          {narrow ? (
+            // ★ A phone: no library beside the canvas - "+" adds after the step a click would.
+            target ? (
+              <button
+                type="button"
+                className={styles.fab}
+                onClick={() => openSheet(target.id, target.handle)}
+                aria-label={t('builder.addAfter', {
+                  step: targetNode ? stepName(targetNode) : '',
+                })}
+                data-testid="builder-add-fab"
+              >
+                <Plus size={20} aria-hidden="true" />
+              </button>
+            ) : null
+          ) : (
+            <button
+              type="button"
+              className={styles.keysHint}
+              onClick={() => setShowKeys(true)}
+              data-testid="builder-keys"
+            >
+              {t('builder.keys.hint')}
+            </button>
+          )}
           <span className={styles.zoom}>
             <button
               type="button"
@@ -1040,53 +1265,7 @@ export function Builder({
           </span>
         </main>
 
-        <aside className={styles.side}>
-          {panel === 'runs' ? (
-            <RunLog automationId={automation.id} canJudge={canJudge} />
-          ) : chosen ? (
-            <Inspector
-              key={chosen.id}
-              node={chosen}
-              graph={graph}
-              trigger={trigger}
-              automationId={automation.id}
-              webhook={webhook}
-              stats={stats?.[chosen.id] ?? null}
-              statsRead={stats !== null}
-              variables={catalog?.variables ?? []}
-              choices={choices}
-              reach={catalog?.context.reach ?? null}
-              /*
-                The system's own routes keep the channel-type checkboxes: the
-                website chat's and Shopify chat's are known by their one type
-                (`defaultRouteOf`), and accounts would unmake them.
-              */
-              channelAccounts={
-                catalog?.context.channelAccounts === true &&
-                automation.origin !== 'setup' &&
-                defaultRouteOf(automation) === null
-              }
-              automationName={name}
-              types={
-                catalog?.groups
-                  .filter((group) => group.key !== 'trigger')
-                  .flatMap((group) => group.items)
-                  .filter((item) => item.available)
-                  .map((item) => item.type) ?? []
-              }
-              onNode={(next: AutomationNode) =>
-                setGraph({ ...graph, nodes: graph.nodes.map((n) => (n.id === next.id ? next : n)) })
-              }
-              onGraph={(next: Graph) => {
-                commit(next);
-                if (!next.nodes.some((n) => n.id === chosen.id)) setSelected(null);
-              }}
-              onTrigger={setTrigger}
-            />
-          ) : (
-            <p className={styles.quiet}>{t('builder.pick')}</p>
-          )}
-        </aside>
+        {narrow ? null : <aside className={styles.side}>{sidePanel}</aside>}
       </div>
 
       {deleting ? (
@@ -1186,6 +1365,53 @@ export function Builder({
         </Dialog>
       ) : null}
 
+      {narrow ? (
+        <Sheet
+          open={panel === 'runs' || chosen !== null}
+          onOpenChange={(open) => {
+            if (open) return;
+            setTyping(false);
+            if (panel === 'runs') setPanel('inspector');
+            else setSelected(null);
+          }}
+        >
+          <SheetContent
+            // Each panel names itself (the step's title, the run log's heading): the sheet's is for readers.
+            title={panel === 'runs' ? t('builder.runLog') : chosen ? stepName(chosen) : ''}
+            hideTitle
+            style={{ blockSize: typing ? '100dvh' : '70dvh', maxBlockSize: '100dvh' }}
+            // The sheet itself takes focus, not its first field: that would raise the keyboard.
+            onOpenAutoFocus={(e) => {
+              e.preventDefault();
+              (e.currentTarget as HTMLElement).focus();
+            }}
+            /*
+              Full height from the first field typed in until the sheet closes.
+              Shrinking on blur moved × and the variable chips out from under a
+              press (measured: × lost its click), and Safari gives a pressed
+              button no focus, so where focus went cannot tell them apart.
+            */
+            onFocusCapture={(e) => {
+              if (isTextField(e.target)) setTyping(true);
+            }}
+            data-testid="phone-sheet"
+            data-full={typing ? '' : undefined}
+          >
+            <SheetClose asChild>
+              <button
+                type="button"
+                className={styles.sheetClose}
+                aria-label={tc('actions.close')}
+                data-testid="phone-sheet-close"
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </SheetClose>
+            {sidePanel}
+          </SheetContent>
+        </Sheet>
+      ) : null}
+
       {sheet ? (
         sheet.catalog === 'reading' ? null : (
           <StepSheet
@@ -1281,4 +1507,11 @@ function sheetContext(after: string, graph: Graph, trigger: Trigger, t: T): stri
   return channels.length === 1 && typeof channels[0] === 'string'
     ? t('sheet.afterOn', { step, channel: t(`channels.${channels[0]}` as 'channels.WHATSAPP') })
     : t('sheet.after', { step });
+}
+
+/** A field a person types in: focus there makes the phone's sheet the whole screen. */
+function isTextField(el: EventTarget): boolean {
+  if (el instanceof HTMLTextAreaElement) return true;
+  if (!(el instanceof HTMLInputElement)) return false;
+  return !['checkbox', 'radio', 'button', 'submit', 'range', 'color', 'file'].includes(el.type);
 }

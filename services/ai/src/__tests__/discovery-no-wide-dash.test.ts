@@ -9,6 +9,7 @@ import { describe, it, expect, vi } from "vitest";
 const H = vi.hoisted(() => ({ calls: [] as any[], content: "" }));
 vi.mock("../services/ai.service", () => ({
   getDefaultModel: () => "test-model",
+  getOnboardingScanModel: () => "scan-model",
   generateResponse: async (a: any) => { H.calls.push(a); return { content: H.content }; },
 }));
 

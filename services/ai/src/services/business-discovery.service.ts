@@ -16,7 +16,7 @@
  * Only new LLM call in onboarding, hence services/ai (per CLAUDE.md).
  */
 
-import { generateResponse, getDefaultModel } from "./ai.service";
+import { generateResponse, getOnboardingScanModel } from "./ai.service";
 import { withoutWideDashes } from "../lib/wide-dash";
 
 // ─── Contract ───────────────────────────────────────────────
@@ -259,17 +259,23 @@ function businessTypeDirective(businessType?: string): string {
   return `\n\nBUSINESS TYPE (deterministically classified from the site): this is ${desc}. ${policyRule}${focusRule}`;
 }
 
+/** The discovery corpus: the home page, each other page, and the whole (characters). */
+export const DISCOVERY_HOME_CHARS = 12_000;
+export const DISCOVERY_PAGE_CHARS = 6_000;
+export const DISCOVERY_TOTAL_CHARS = 60_000;
+
 export async function discoverBusiness(input: DiscoveryInput): Promise<DiscoveryReport | null> {
   const lang = LOCALE_NAMES[input.locale || "en"] || "English";
+  // The scan's tier reads more (2026-12-15): 18k characters was a cheap model's budget.
   const corpus = input.pages
-    .map((p, i) => `# PAGE: ${p.url}\n${(p.text || "").slice(0, i === 0 ? 6000 : 2400)}`)
+    .map((p, i) => `# PAGE: ${p.url}\n${(p.text || "").slice(0, i === 0 ? DISCOVERY_HOME_CHARS : DISCOVERY_PAGE_CHARS)}`)
     .join("\n\n")
-    .slice(0, 18000);
+    .slice(0, DISCOVERY_TOTAL_CHARS);
 
   try {
     const resp = await generateResponse({
       tenantId: input.tenantId,
-      model: getDefaultModel(),
+      model: getOnboardingScanModel(),
       temperature: 0.2,
       maxTokens: 4096,
       responseFormat: { type: "json_object" },

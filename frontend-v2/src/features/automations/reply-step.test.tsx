@@ -153,3 +153,60 @@ describe('★★ "Reply to the comment": public, DM or both (Instagram-Team 14.1
     expect(inspector.queryByTestId('inspector-reply-text')).toBeNull();
   });
 });
+
+describe('★★ the public reply in several wordings (Omer, 15.12)', () => {
+  it('★★ one wording: the field as before, and "+ Add a variant"; no hint yet', () => {
+    const inspector = open({ mode: 'text', text: 'Thanks' });
+    expect(inspector.getByTestId('inspector-reply-text')).toHaveValue('Thanks');
+    expect(inspector.getByTestId('inspector-variant-add')).toHaveTextContent('+ Add a variant');
+    expect(inspector.queryByTestId('inspector-variants-hint')).toBeNull();
+    expect(inspector.getByTestId('inspector-reply-text')).toHaveAttribute('maxlength', '2200');
+  });
+
+  it('★★ added and written: saved as textVariants beside text; the hint says it is picked at random', async () => {
+    const inspector = open({ mode: 'text', text: 'Thanks' });
+    fireEvent.click(inspector.getByTestId('inspector-variant-add'));
+    fireEvent.change(inspector.getByTestId('inspector-variant-text-2'), {
+      target: { value: 'Thank you!' },
+    });
+    fireEvent.click(inspector.getByTestId('inspector-variant-add'));
+    fireEvent.change(inspector.getByTestId('inspector-variant-text-3'), {
+      target: { value: 'Sent you a DM' },
+    });
+    expect(inspector.getByTestId('inspector-variants-hint')).toHaveTextContent(
+      'Each comment gets one of them, picked at random.',
+    );
+    expect(inspector.getByText('Variant 1')).toBeInTheDocument();
+    expect(inspector.getByTestId('inspector-variant-text-3')).toHaveAttribute('maxlength', '2200');
+    expect(await published()).toMatchObject({
+      text: 'Thanks',
+      textVariants: ['Thank you!', 'Sent you a DM'],
+    });
+  });
+
+  it('★★ an empty wording is dropped on save, and with none left there is no textVariants', async () => {
+    const inspector = open({ mode: 'text', text: 'Thanks', textVariants: ['Hi'] });
+    expect(inspector.getByTestId('inspector-variant-text-2')).toHaveValue('Hi');
+    fireEvent.click(inspector.getByTestId('inspector-variant-add'));
+    expect((await published()).textVariants).toEqual(['Hi']);
+    fireEvent.click(inspector.getByTestId('inspector-variant-remove-2'));
+    const data = await published();
+    expect(data).not.toHaveProperty('textVariants');
+    expect(data.text).toBe('Thanks');
+  });
+
+  it('★ at most ten others: the eleventh cannot be added', () => {
+    const inspector = open({
+      mode: 'text',
+      text: 'a',
+      textVariants: Array.from({ length: 10 }, (_, i) => `v${i}`),
+    });
+    expect(inspector.getByTestId('inspector-variant-add')).toBeDisabled();
+  });
+
+  it('★ the DM stays one text: no variants when only the DM is sent', () => {
+    const inspector = open({ mode: 'text', replyIn: 'dm', dmText: 'Hi', textVariants: ['x'] });
+    expect(inspector.queryByTestId('inspector-reply-variants')).toBeNull();
+    expect(inspector.queryByTestId('inspector-variant-add')).toBeNull();
+  });
+});

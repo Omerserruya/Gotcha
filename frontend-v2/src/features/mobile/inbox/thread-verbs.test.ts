@@ -6,7 +6,10 @@ const base = { resolved: false, handedOver: false, hasAiEmployee: true };
 
 describe('threadAiControl', () => {
   it('★ handed to a person with an AI employee: one "back to AI" button, no pause', () => {
-    expect(threadAiControl({ ...base, handedOver: true })).toEqual({ returnToAi: true, pauseInMenu: false });
+    expect(threadAiControl({ ...base, handedOver: true })).toEqual({
+      returnToAi: true,
+      pauseInMenu: false,
+    });
   });
 
   it('★ the AI is on it: nothing in the bar, pause in the menu', () => {

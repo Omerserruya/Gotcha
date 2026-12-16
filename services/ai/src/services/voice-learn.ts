@@ -10,7 +10,7 @@
 import { prisma as defaultPrisma, withHistoricalRecords } from "@chatcenter/shared";
 import { analyzeBrandVoice, pairAgentReplies, renderSituationEvidence, renderVoiceStats, type BrandVoiceStats, type VoicePair } from "./historical-intelligence/brand-voice";
 import { humanBusinessReplies, toRawVoiceMessage, VOICE_MESSAGE_SELECT, type VoiceExcludeReason } from "./historical-intelligence/brand-voice-input";
-import { VoiceSchema, VOICE_SYSTEM_PROMPT, MIN_VOICE_MESSAGES, renderObservedVoice } from "./historical-intelligence/brand-voice.stage";
+import { VoiceSchema, VOICE_SYSTEM_PROMPT, MIN_VOICE_MESSAGES, renderObservedVoice, criticisedVoice } from "./historical-intelligence/brand-voice.stage";
 import { structuredCall } from "./historical-intelligence/llm";
 import { pickVoiceExamples, voiceAddressLine, voiceEmojiLine, voiceGreetingWordsLine, voiceOpeningLine, type VoiceExample } from "./historical-intelligence/voice-examples";
 import { tenantPromptLanguage, languageDirective } from "./historical-intelligence/stage-utils";
@@ -58,7 +58,7 @@ export type LearnedVoice =
 export async function learnVoice(tenantId: string, human: HumanVoice, feature: string, minMessages = MIN_VOICE_MESSAGES): Promise<LearnedVoice> {
   if (human.stats.messagesAnalyzed < minMessages) return { status: "too_little_writing", analysed: human.stats.messagesAnalyzed, required: minMessages };
   const language = await tenantPromptLanguage(tenantId);
-  const voice = await structuredCall({
+  const raw = await structuredCall({
     tenantId,
     schema: VoiceSchema,
     system: VOICE_SYSTEM_PROMPT + languageDirective(language),
@@ -66,6 +66,9 @@ export async function learnVoice(tenantId: string, human: HumanVoice, feature: s
     feature,
     maxTokens: 2000,
   });
+  // Critique, don't copy (2026-12-15): word limits and commitments never become the voice.
+  const criticised = raw ? criticisedVoice(raw) : null;
+  const voice = criticised && criticised.guidance.trim() ? criticised : null;
   if (!voice) return { status: "model_unavailable" };
   const examples = pickVoiceExamples(human.pairs, human.stats.emojiMessageShare);
   return { status: "learned", text: renderObservedVoice(voice, examples, { medianWords: human.stats.medianWords, openingLine: voiceOpeningLine(human.pairs), addressLine: voiceAddressLine(human.pairs.map((p: any) => p.agent)), emojiLine: voiceEmojiLine(human.replies.map((r) => r.body)), greetingWordsLine: voiceGreetingWordsLine(human.pairs) }), summary: voice.summary, voice, examples };

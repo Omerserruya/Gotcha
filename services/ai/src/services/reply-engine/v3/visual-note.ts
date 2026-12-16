@@ -18,12 +18,31 @@ import { prisma } from "@chatcenter/shared";
 import { matchProductFromImage, type MatchResult } from "../../visual-match.service";
 import { analyzeVideo, type VideoAnalysis } from "../../video-analysis.service";
 
+/**
+ * A wait from the env: a number of ms, or the default when the var is absent OR blank (2026-12-15, P0 on dev: the var
+ * was "unset" as VISUAL_MATCH_WAIT_MS= in .env, Number("") is 0, and every photo turn waited 0 ms for its match).
+ */
+function envMs(raw: unknown): number | null {
+  const t = String(raw ?? "").trim();
+  if (!t) return null;
+  const n = Number(t);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
 export function visualMatchWaitMs(env: NodeJS.ProcessEnv = process.env): number {
-  const n = Number(env.VISUAL_MATCH_WAIT_MS);
+  const n = envMs(env.VISUAL_MATCH_WAIT_MS);
   // 15 s (2026-12-14, test org live set: with 10 s the match was late on 11 of 22 photos, and the reply then said 7 times
   // that the store does not carry an item it does). The reply itself takes 12 to 22 s, so the wait adds time only when
   // the match is slower than the reply. Only a turn with a picture waits for it.
-  return Number.isFinite(n) && n >= 0 ? n : 15000;
+  return n ?? 15000;
+}
+/**
+ * A video's wait (2026-12-15, P0, Omer's story reply on dev: frames, speech and a description took 17 s, the 15 s photo
+ * wait passed, and the reply had no product): 22 s from her message. Only a turn whose picture is a video waits this
+ * long. The worker's wall clock for the whole turn (ENGINE_V3_TURN_TIMEOUT_MS, 25 s by default) must leave the reply
+ * its time after it: set it to 40 s where videos are matched.
+ */
+export function visualVideoWaitMs(env: NodeJS.ProcessEnv = process.env): number {
+  return envMs(env.VISUAL_MATCH_VIDEO_WAIT_MS) ?? Math.max(22000, visualMatchWaitMs(env));
 }
 /** A look's items carded with the reply, at most (Backend-Team 12-14: medium stays at 3). */
 export const LOOK_CARDS_MAX = 4;
@@ -148,6 +167,25 @@ const clean = (s: string) => String(s).replace(/[\r\n#]+/g, " ").replace(/\s+/g,
 export const LATE_PICTURE_NOTE = [
   "## The customer's picture (the store's photo check did not finish in time)",
   "Do not say whether this item is or is not sold here, and do not offer other products as if it were missing. Say what you see in the picture in a few words and ask the customer for the product's name or a link to it.",
+  "Never write a link for it: no product of the store was found for this picture yet, and a link is only ever copied from a product's own data.",
+].join("\n");
+
+/**
+ * The match is still running and a follow-up will come (ENGINE_V3_LATE_MATCH on; Supervisor 2026-12-15: asking for the
+ * name and then answering it ourselves 26 s later "reads like we made them work for nothing").
+ */
+export const CHECKING_PICTURE_NOTE = [
+  "## The customer's picture (the store's photo check is still running)",
+  "Write ONE short line and nothing else, in this exact form in Hebrew: \"שנייה, כבר מוצאים לכם את {item}\", where {item} is a short noun phrase for what is in the picture with הזה or הזאת (\"החולצה הזאת\", \"הג׳קט הזה\"), or \"זה\" when it cannot be told. In English: \"One moment, we're already finding {item} for you\". A follow-up message comes in a moment with what was found.",
+  "Do not describe the picture, do not ask for the item's name or a link, do not name any store product, never write a link, and do not say whether it is or is not sold here.",
+].join("\n");
+
+/** The follow-up when the check found nothing sure (a none, or no result at all): the promise of a check is closed. */
+export const CHECKED_NOTHING_NOTE = [
+  "## The store's photo check has finished without a sure match",
+  "You told the customer you were checking the item in her picture. Write ONE short follow-up: you could not identify it for sure from the picture, and ask for the item's name or a link to it.",
+  "Do not say whether it is or is not sold here, name no store product, write no link, do not greet again, and never set handoff.",
+  "Speak as \"we\", the same voice as the first reply (\"לא הצלחנו לזהות\"), and to the customer in the plural unless the context says her address.",
 ].join("\n");
 
 export function visualNote(o: VisualOutcome | null): string | null {
@@ -196,6 +234,7 @@ function productNote(o: VisualOutcome | null): string | null {
       "## The customer's picture (matched to the store's catalogue)",
       `The picture shows this store product: "${clean(p.title)}" (product id ${clean(p.productId)}). Treat it as the product the customer asks about.`,
       "Its price and stock come only from the store's live data, never from this note. Never say it is not sold here.",
+      CARD_LINK_LINE,
     ].join("\n");
   }
   if (o.look && o.look.length > 1) return lookNote(o.look);
@@ -203,11 +242,17 @@ function productNote(o: VisualOutcome | null): string | null {
   return [
     "## The customer's picture (look-alike matches in the store's catalogue)",
     `The picture shows one of these store products, which look alike: ${o.products.map((p) => `"${clean(p.title)}" (product id ${clean(p.productId)})`).join("; ")}.`,
-    "Offer all of them to the customer as options, each by its name (their cards are shown with the reply), and let the customer say which one it is. Do not single one out as the item in the picture. Never say an option is in stock until the customer has chosen it, and never say the item is not sold here.",
+    "Offer all of them to the customer as options, each by its name (their cards are shown with the reply), and let the customer say which one it is: say naturally that it looks like one of these, and name every one. Do not single one out as the item in the picture, not even when the customer asks for \"the link\" or \"the price\" of it: answer for each option, or ask which one. Never say an option is in stock until the customer has chosen it, and never say the item is not sold here.",
+    CARD_LINK_LINE,
+    "Do not open with a yes (\"כן\"): it is not yet known which one is hers.",
     // c5 live 12-14: "יש כמה אפשרויות דומות בקטלוג".
     "Say nothing about the catalogue, a search or a match result: just name the options.",
   ].join("\n");
 }
+
+/** Every matched picture's products go out as cards, each with its own link (Omer 2026-12-15: a raw link with its
+ * tracking pasted beside the cards). */
+export const CARD_LINK_LINE = "Each product's link is on its card: never write a product link in the text. When the customer asks for the link, say it is on the card.";
 
 /**
  * An outfit or a set the customer named no one item of (Omer 12-14): every store item found in it, each by its name and

@@ -404,6 +404,8 @@ export const PLATFORM_PAID_AI_TYPES: ReadonlySet<string> = new Set([
   "onboarding_extract_faq",
   "onboarding_extract_profile",
   "onboarding_extract_brand",
+  // The size, care and buying guides the scan reads for their facts (2026-12-15).
+  "onboarding_extract_guides",
   // The widget designed from the site during the scan (Omer, 2026-11-11: "on us").
   "onboarding_widget_prefill",
   // The owner's free text on a fact card read as a rule for the employee (onboarding-rule.service).
@@ -822,6 +824,16 @@ export function getDefaultModel(): string {
  */
 export function getMicroModel(): string {
   return liveModelOr(process.env.OPENAI_MICRO_MODEL, PLATFORM_MICRO_MODEL);
+}
+
+/**
+ * The onboarding scan's tier (2026-12-15, Supervisor): the site discovery, every onboarding extraction and the
+ * widget prefill. ONBOARDING_SCAN_MODEL, else gpt-6.2-sol, the way HISTORICAL_IMPORT_MODEL sets the import's tier.
+ * It is the first thing a new business sees, and a scan costs cents. A retired id falls back to the default.
+ */
+export const ONBOARDING_SCAN_DEFAULT_MODEL = "gpt-6.2-sol";
+export function getOnboardingScanModel(env: NodeJS.ProcessEnv = process.env): string {
+  return liveModelOr(String(env.ONBOARDING_SCAN_MODEL ?? "").trim() || ONBOARDING_SCAN_DEFAULT_MODEL, ONBOARDING_SCAN_DEFAULT_MODEL);
 }
 
 export function getDefaultEmbeddingModel(): string {

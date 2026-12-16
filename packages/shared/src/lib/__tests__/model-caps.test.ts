@@ -152,6 +152,16 @@ describe("gpt-6-luna's reasoning-effort rules", () => {
     expect(classifyRefusal(lunaTools(), { tools: TOOLS, reasoning_effort: "low" })).toEqual({ kind: "tools_effort", effort: "none" });
     expect(classifyRefusal(lunaTools(), { reasoning_effort: "low" })).toBeNull();
   });
+
+  it("the /v1/responses wording (param reasoning.effort, or none named) is the same effort refusal (2026-12-15, dev)", () => {
+    const viaResp = (param: string | null) => Object.assign(new Error("400 Unsupported value: 'minimal' is not supported with the 'gpt-6-luna' model. Supported values are: 'none', 'low', 'medium', 'high', 'xhigh', and 'max'."), { status: 400, code: "unsupported_value", param });
+    const want = { kind: "effort_value", refused: "minimal", supported: ["none", "low", "medium", "high", "xhigh", "max"] };
+    expect(classifyRefusal(viaResp("reasoning.effort"), { reasoning_effort: "minimal", tools: TOOLS })).toEqual(want);
+    expect(classifyRefusal(viaResp(null), { reasoning_effort: "minimal", tools: TOOLS })).toEqual(want);
+    expect(unsupportedParam(viaResp("reasoning.effort"))).toBe("reasoning_effort");
+    // Another value quoted, not the request's effort: not read as an effort refusal.
+    expect(classifyRefusal(viaResp(null), { reasoning_effort: "low" })).toBeNull();
+  });
 });
 
 describe("the /v1/responses route for tool calls with reasoning (Omer, 2026-11-11)", () => {
@@ -185,6 +195,20 @@ describe("the /v1/responses route for tool calls with reasoning (Omer, 2026-11-1
     luna.mockClear();
     const out: any = await withModelAdaptation("gpt-6-luna", toolCall("low"), luna);
     expect(out.sent.reasoning_effort).toBe("none");
+  });
+
+  it("an effort value /responses refuses is learned and /responses is asked once more (2026-12-15, dev)", async () => {
+    const refusal = () => Object.assign(new Error("400 Unsupported value: 'minimal' is not supported with the 'gpt-6-luna' model. Supported values are: 'none', 'low', 'medium', 'high', 'xhigh', and 'max'."), { status: 400, code: "unsupported_value", param: "reasoning.effort" });
+    await withModelAdaptation("gpt-6-luna", toolCall("low"), luna, { responses: viaResponses });
+    const picky = vi.fn(async (req: any): Promise<any> => { if (req.reasoning_effort === "minimal") throw refusal(); return { via: "responses", effort: req.reasoning_effort }; });
+    luna.mockClear();
+    expect(await withModelAdaptation("gpt-6-luna", toolCall("minimal"), luna, { responses: picky })).toEqual({ via: "responses", effort: "low" });
+    expect(picky).toHaveBeenCalledTimes(2);
+    expect(luna).not.toHaveBeenCalled();
+    // Learned: the next 'minimal' goes as 'low' at once.
+    picky.mockClear();
+    expect(await withModelAdaptation("gpt-6-luna", toolCall("minimal"), luna, { responses: picky })).toEqual({ via: "responses", effort: "low" });
+    expect(picky).toHaveBeenCalledTimes(1);
   });
 
   it("a 400 from /responses surfaces as it is: no retry, no fallback to chat", async () => {

@@ -47,10 +47,27 @@ function hash(buf) {
   return crypto.createHash("sha256").update(buf).digest("hex").slice(0, 12);
 }
 
+// The launcher core (widget parity, 16.12): one source, inlined into every
+// scope of the two loaders that draws a launcher or pop-up, between its own
+// markers. Before the hashes, so a change to it is a new site script name.
+const CORE = path.join(ROOT, "scripts/widget/launcher-core.js");
+const coreSource = fs.readFileSync(CORE, "utf8").trim();
+const CORE_BLOCK = /\/\* @launcher-core: inlined[\s\S]*?\/\* @launcher-core:end \*\//g;
+function inlineCore(file, text, expected) {
+  const found = (text.match(CORE_BLOCK) || []).length;
+  if (found !== expected) {
+    console.error(`✗ ${path.basename(file)} has ${found} launcher-core blocks, expected ${expected}.`);
+    process.exit(1);
+  }
+  return text.replace(CORE_BLOCK, () => coreSource);
+}
+const siteRaw = fs.readFileSync(SITE_SRC, "utf8");
+const siteInlined = inlineCore(SITE_SRC, siteRaw, 2);
+
 const chatSource = fs.readFileSync(CHAT_SRC);
 const chatHash = hash(chatSource);
 const chatName = `gotcha-shopify-chat.${chatHash}.js`;
-const siteSource = fs.readFileSync(SITE_SRC);
+const siteSource = Buffer.from(siteInlined);
 const siteHash = hash(siteSource);
 const siteName = `gotcha-site.${siteHash}.js`;
 
@@ -58,6 +75,8 @@ const siteName = `gotcha-site.${siteHash}.js`;
 // constant is what ties the two halves together.
 const MARKER = /var CHAT_BUNDLE = "[^"]*";/;
 let bootstrapSource = fs.readFileSync(BOOTSTRAP, "utf8");
+const bootstrapRaw = bootstrapSource;
+bootstrapSource = inlineCore(BOOTSTRAP, bootstrapSource, 1);
 if (!MARKER.test(bootstrapSource)) {
   console.error(
     "✗ gotcha-shopify-bootstrap.js has no `var CHAT_BUNDLE = \"...\";` line.\n" +
@@ -111,7 +130,9 @@ const prior = fs.existsSync(MANIFEST) ? JSON.parse(fs.readFileSync(MANIFEST, "ut
 const PINNED = {
   // cached bootstrap 3695cc8212d0 still loads it (2026-11-08)
   chat: ["gotcha-shopify-chat.fd5d86cae08b.js"],
-  site: [],
+  // Every site script stays served (Supervisor 16.12, the widget parity
+  // build): the rotation would drop the oldest each build.
+  site: ["gotcha-site.462a873622ee.js", "gotcha-site.0e775ace0e03.js"],
 };
 const keepList = (kind, current) => {
   const before = [prior[kind], ...((prior.previous && prior.previous[kind]) || [])].filter((n) => typeof n === "string" && n && n !== current);
@@ -133,7 +154,8 @@ const manifest = {
 
 if (checkOnly) {
   const problems = [];
-  if (nextBootstrap !== bootstrapSource) problems.push("bootstrap does not reference the current chat bundle and site script hashes");
+  if (nextBootstrap !== bootstrapRaw) problems.push("bootstrap does not reference the current chat bundle and site script hashes, or its launcher core is stale");
+  if (siteInlined !== siteRaw) problems.push("gotcha-site.js carries a stale launcher core");
   if (!fs.existsSync(path.join(DIR, chatName))) problems.push(`missing hashed bundle ${chatName}`);
   const onDisk = fs.existsSync(MANIFEST) ? JSON.parse(fs.readFileSync(MANIFEST, "utf8")) : null;
   if (!fs.existsSync(path.join(DIR, siteName))) problems.push(`missing hashed site script ${siteName}`);
@@ -163,6 +185,7 @@ for (const f of fs.readdirSync(DIR)) {
 
 fs.writeFileSync(path.join(DIR, chatName), chatSource);
 fs.writeFileSync(path.join(DIR, siteName), siteSource);
+fs.writeFileSync(SITE_SRC, siteInlined);
 fs.writeFileSync(BOOTSTRAP, nextBootstrap);
 fs.writeFileSync(MANIFEST, JSON.stringify(manifest, null, 2) + "\n");
 fs.writeFileSync(LIQUID, nextLiquid);

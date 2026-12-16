@@ -9,7 +9,8 @@ vi.mock('server-only', () => ({}));
 vi.mock('@/api/client/server-api', () => ({ serverApi: () => ({ get }) }));
 vi.mock('@/observability/logger', () => ({ logger: { warn, info: vi.fn(), error: vi.fn() } }));
 
-const denied = () => new ApiError({ kind: 'authorization', status: 403, code: 'PERMISSION_DENIED' });
+const denied = () =>
+  new ApiError({ kind: 'authorization', status: 403, code: 'PERMISSION_DENIED' });
 const broken = () => new ApiError({ kind: 'server', status: 500 });
 
 beforeEach(() => {

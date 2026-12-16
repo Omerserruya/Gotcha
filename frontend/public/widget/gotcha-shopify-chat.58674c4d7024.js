@@ -51,9 +51,19 @@ window.__gotchaBidi = (function () {
   var ATOMS = [
     /\b(?:https?:\/\/|www\.)[^\s<>"']+/gi,
     /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g,
+    /\+\d[\d\s\-().]{6,}\d/g,
+    /*
+     * ★ A NUMBER WITH ITS OWN PUNCTUATION (Omer, demo2 15.12): "09:30-22:00"
+     *   inside Hebrew drew as "00:22-30:09". Times, ranges of them, dates
+     *   ("16.12-20.12"), prices with their sign and their ranges
+     *   ("₪199-₪299", "199₪"), phone and order numbers ("050-1234567",
+     *   "#10482"). It starts and ends on a digit or a currency sign, so the
+     *   sentence keeps its own comma and full stop; a bare "17" is left as
+     *   text (segmentBidiText).
+     */
+    /#?[$₪€£¥₹]?\d(?:[\d.,:\/]*\d)?(?:\s?[-\u2013\u2014]\s?[$₪€£¥₹]?\d(?:[\d.,:\/]*\d)?)*(?:\s?[$₪€£¥₹]|\s?(?:USD|ILS|EUR|GBP|JPY|AED|SAR|INR|NIS)\b)?/g,
     /(?:[$₪€£¥₹]\s?\d[\d.,]*|\b\d[\d.,]*\s?(?:USD|ILS|EUR|GBP|JPY|AED|SAR|INR|NIS)\b|\b(?:USD|ILS|EUR|GBP|JPY|AED|SAR|INR|NIS)\s?\d[\d.,]*)/gi,
     /\b[A-Z0-9]{2,}(?:[-_/][A-Z0-9]+)+\b/g,
-    /\+\d[\d\s\-().]{6,}\d/g,
   ];
 
   function stripNeutralAtoms(text) {
@@ -134,6 +144,8 @@ window.__gotchaBidi = (function () {
     var cursor = 0;
     var m;
     while ((m = combined.exec(src)) !== null) {
+      // A bare number has nothing to reorder: it stays in the words around it.
+      if (/^\d+$/.test(m[0])) { if (m[0].length === 0) combined.lastIndex++; continue; }
       if (m.index > cursor) out.push({ text: src.slice(cursor, m.index), kind: "text" });
       out.push({ text: m[0], kind: "isolate" });
       cursor = m.index + m[0].length;
@@ -159,6 +171,211 @@ window.__gotchaBidi = (function () {
     resolveMessageDirection: resolveMessageDirection,
     segmentBidiText: segmentBidiText,
     needsBidiIsolation: needsBidiIsolation,
+  };
+})();
+
+/**
+ * Links in a reply, said in a few words (Omer, 2026-11-24).
+ *
+ * A product URL with a Hebrew slug, percent-encoded, plus the commerce tags
+ * (utm_*, gc) runs to about 200 characters of noise. In the text a visitor
+ * reads it as a short label instead: a page of this store's products by
+ * the product's own name, from its slug ("ביצים אורגניות 12 יחידות"), or
+ * "View product" when the slug is no name; any other link as its host and
+ * path, decoded and cut short ("smoovee-ltd.com/mattress/king", Omer
+ * 29.11: readable, never a raw URL run). The href is
+ * the URL exactly as the reply sent it, so the tags still arrive. The query
+ * string is never drawn. A model's markdown [label](url) reads as its label.
+ *
+ * Its own module, like the bidi one, so tests reach it without a widget,
+ * and so the code snippet's pop-up (gotcha-site.js) says a link the same way.
+ * Nothing here writes HTML: it returns parts, the caller builds elements.
+ */
+window.__gotchaLinks = (function () {
+  "use strict";
+
+  var WORDS = { en: "View product", he: "לצפייה במוצר" };
+
+  // A markdown link (a label, then a target that may hold bracket pairs;
+  // one that is not http(s) reads as its label alone), or a bare URL.
+  var LINK = /\[([^\[\]\n]{1,2000})\]\(\s*([^\s()<>]*(?:\([^\s()<>]*\)[^\s()<>]*)*)\s*\)|(?:https?:\/\/|www\.)[^\s<>"'\[\]]+/gi;
+  // Punctuation that ends the sentence, not the URL.
+  var TRAIL = /[.,;:!?…"'»׳״\]}>]/;
+  var PRODUCT_PATH = /(?:^|\/)(?:products?|product-page)\/[^\/]/i;
+  // A label longer than this is cut, with an ellipsis (the bubble also clips).
+  var MAX_LABEL = 40;
+  // A letter in the scripts our stores write in: a slug that has none is an id.
+  var LETTER = /[A-Za-z\u00C0-\u024F\u0590-\u05FF\u0600-\u06FF]/;
+
+  function trimUrl(raw) {
+    var url = raw;
+    var tail = "";
+    for (;;) {
+      var c = url.charAt(url.length - 1);
+      var unbalanced = c === ")" && url.split("(").length < url.split(")").length;
+      if (!c || !(TRAIL.test(c) || unbalanced)) break;
+      tail = c + tail;
+      url = url.slice(0, -1);
+    }
+    return { url: url, tail: tail };
+  }
+
+  /** The URL a click opens, as sent (a bare www. gets https); null when not http(s). */
+  function hrefOf(raw) {
+    var full = /^www\./i.test(raw) ? "https://" + raw : raw;
+    try {
+      var u = new URL(full);
+      return u.protocol === "https:" || u.protocol === "http:" ? full : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /**
+   * Which store a URL names: the host lowercased, one leading www. off (kept
+   * when what is left has no dot), the scheme's default port dropped by URL.
+   * The rule frontend-v2's Woo connect page and the server compare with.
+   */
+  function storeHostKey(raw) {
+    var s = String(raw == null ? "" : raw).trim();
+    var full = /^[a-z][a-z0-9+.-]*:\/\//i.test(s) ? s : "https://" + s;
+    try {
+      var u = new URL(full);
+      if (u.protocol !== "https:" && u.protocol !== "http:") return "";
+      var h = u.host.toLowerCase();
+      var rest = h.slice(4);
+      return h.indexOf("www.") === 0 && rest.indexOf(".") !== -1 ? rest : h;
+    } catch (e) {
+      return "";
+    }
+  }
+
+  /** A page of products on the store the visitor is on. */
+  function isProductPage(href, pageUrl) {
+    var key = storeHostKey(href);
+    if (!key || key !== storeHostKey(pageUrl)) return false;
+    try {
+      return PRODUCT_PATH.test(new URL(href).pathname);
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /** The site's host, as people write it: no www., no port, no path. */
+  function hostLabel(href) {
+    try {
+      var h = new URL(href).hostname.toLowerCase();
+      var rest = h.slice(4);
+      return h.indexOf("www.") === 0 && rest.indexOf(".") !== -1 ? rest : h;
+    } catch (e) {
+      return "";
+    }
+  }
+
+  function decoded(s) {
+    try {
+      return decodeURIComponent(s);
+    } catch (e) {
+      return s;
+    }
+  }
+
+  function shorten(s) {
+    return s.length > MAX_LABEL ? s.slice(0, MAX_LABEL - 1).replace(/\s+$/, "") + "\u2026" : s;
+  }
+
+  /** A product page's own name, from the last part of its path; null when that is no name. */
+  function productName(href) {
+    try {
+      var parts = new URL(href).pathname.split("/").filter(Boolean);
+      var name = decoded(parts[parts.length - 1] || "")
+        .replace(/[-_+]+/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      return LETTER.test(name) ? shorten(name) : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /** Any other link: its host and path, decoded, no query, cut short. */
+  function readableUrl(href) {
+    var host = hostLabel(href);
+    try {
+      var path = decoded(new URL(href).pathname).replace(/\/+$/, "");
+      return shorten(host + path);
+    } catch (e) {
+      return host;
+    }
+  }
+
+  /**
+   * Text and links, in order. A link part: { kind: "link", href, label,
+   * product, given }. `label` is null for a product page (the caller says it
+   * in its language); `given` when the label is the model's own words.
+   * A markdown link whose URL cannot be opened stays as its label alone.
+   */
+  function split(text, pageUrl) {
+    var src = String(text == null ? "" : text);
+    var out = [];
+    var cursor = 0;
+    var re = new RegExp(LINK.source, LINK.flags);
+    var m;
+    function pushText(t) {
+      if (!t) return;
+      var last = out[out.length - 1];
+      if (last && last.kind === "text") last.text += t;
+      else out.push({ kind: "text", text: t });
+    }
+    while ((m = re.exec(src)) !== null) {
+      pushText(src.slice(cursor, m.index));
+      var given = m[1] != null ? m[1].trim() : "";
+      var raw = m[1] != null ? m[2] : m[0];
+      var tail = "";
+      if (m[1] == null) {
+        var t = trimUrl(raw);
+        raw = t.url;
+        tail = t.tail;
+      }
+      var href = raw ? hrefOf(raw) : null;
+      if (!href) {
+        pushText(given || m[0]);
+      } else {
+        if (/^(?:https?:\/\/|www\.)/i.test(given)) given = "";
+        var product = !given && isProductPage(href, pageUrl);
+        out.push({
+          kind: "link",
+          href: href,
+          label: given || (product ? productName(href) : readableUrl(href)),
+          product: product,
+          given: !!given,
+        });
+      }
+      pushText(tail);
+      cursor = m.index + m[0].length;
+    }
+    pushText(src.slice(cursor));
+    return out;
+  }
+
+  function productLabel(lang) {
+    return WORDS[lang === "he" ? "he" : "en"];
+  }
+
+  /** The text as a visitor reads it, links said by their labels (the pop-up's one line). */
+  function plain(text, pageUrl, lang) {
+    return split(text, pageUrl)
+      .map(function (p) {
+        return p.kind === "text" ? p.text : p.label || productLabel(lang);
+      })
+      .join("");
+  }
+
+  return {
+    split: split,
+    plain: plain,
+    productLabel: productLabel,
+    storeHostKey: storeHostKey,
   };
 })();
 
@@ -190,15 +407,45 @@ window.__gotchaShopifyChatApp = function (boot) {
       waPlaceholder: "Type a message",
       waOpening: "Continuing on WhatsApp",
       waOpenLink: "Open WhatsApp",
+      waPhoneAsk: "Leave your number and we'll get back to you on WhatsApp",
+      waPhoneLabel: "WhatsApp number",
+      waPhoneConsent: "By sending, you agree to receive a WhatsApp message from {business} about this conversation.",
+      waPhoneSend: "Send",
+      waPhoneSending: "Sending…",
+      waPhoneCancel: "Cancel",
+      waPhoneSent: "We've sent you a WhatsApp message. You can continue there.",
+      waPhoneInvalid: "That number doesn't look right. Check it and try again.",
+      waPhoneRateLimited: "Several requests were sent in a row. Try again in a few minutes.",
+      waPhoneFailed: "We couldn't send the message. Try again in a moment.",
+      waHandoverLine: "You can continue this conversation with a human agent on WhatsApp.",
+      waHandoverBtn: "Continue with an agent on WhatsApp",
+      waNudgeLine: "Prefer WhatsApp? You can continue the conversation there.",
+      waNudgeGo: "Continue on WhatsApp",
+      waNudgeNo: "No thanks",
+      imgAttach: "Attach an image",
+      imgCaption: "Add a caption (optional)",
+      imgRemove: "Remove the image",
+      imgAlt: "Image",
+      vidAlt: "Video",
+      imgSending: "Sending the image…",
+      imgTooBig: "The image is too large. You can send up to {max} MB.",
+      imgType: "Hmm… we only take images here (JPG, PNG, WEBP or GIF)",
+      imgRetry: "Send again",
       mute: "Mute chat sounds",
       unmute: "Unmute chat sounds",
-      placeholder: "Ask us anything",
+      placeholder: "Write a message…",
       send: "Send",
       startConversation: "Start the conversation",
       showMore: "Show {n} more",
       connecting: "Connecting…",
       reconnecting: "Reconnecting…",
       waitingAi: "Typing…",
+      // What the bot is doing right now (visitor:phase; Omer, 15.12). "working": a phase this widget does not know, or none.
+      phase: {
+        thinking: "Thinking it over…", searching_products: "Looking for products…", checking_order: "Checking your order…",
+        looking_at_picture: "Looking at your picture…", watching_video: "Watching your video…", reading_knowledge: "Checking the store's info…",
+        writing: "Writing a reply…", handing_over: "Passing you to the team…", working: "On it…",
+      },
       waitingAgent: "Connecting you with someone from the team…",
       agentJoined: "A team member has joined.",
       talkToHuman: "Talk to a person",
@@ -220,12 +467,17 @@ window.__gotchaShopifyChatApp = function (boot) {
       outOfStock: "This one is sold out.",
       chooseVariantFirst: "Choose an option first.",
       variantGone: "That option isn't available anymore.",
+      // Before a price that is the lowest of several (priceFrom); wording approved by Omer 12-09.
+      priceFrom: "From",
       chooseOnPage: "Opening the product page to choose the options.",
       viewProduct: "View product",
       viewCart: "View cart",
       keepShopping: "Keep shopping",
       soldOut: "Sold out",
       priceOnSite: "Current price on the site",
+      discount: "{n}% off",
+      similarItems: "Similar items",
+      similarFailed: "Couldn’t load similar items. Try again.",
       unavailable: "Unavailable",
       notPublished: "Not published",
       chooseOption: "Choose an option",
@@ -234,6 +486,7 @@ window.__gotchaShopifyChatApp = function (boot) {
       pickSizeColour: "Pick a size and colour", pickSize: "Pick a size", pickColour: "Pick a colour", pickOption: "Pick an option",
       quantity: "Quantity",
       poweredBy: "Powered by GOTCHA",
+      poweredByLead: "Powered by",
       name: "Name",
       email: "Email",
       message: "Message",
@@ -259,15 +512,44 @@ window.__gotchaShopifyChatApp = function (boot) {
       waPlaceholder: "הקלידו הודעה",
       waOpening: "ממשיכים בוואטסאפ",
       waOpenLink: "פתיחת וואטסאפ",
+      waPhoneAsk: "השאירו מספר ונחזור אליכם בוואטסאפ",
+      waPhoneLabel: "מספר וואטסאפ",
+      waPhoneConsent: "בשליחה אתם מסכימים לקבל מ‑{business} הודעה בוואטסאפ על השיחה הזו.",
+      waPhoneSend: "שליחה",
+      waPhoneSending: "שולחים…",
+      waPhoneCancel: "ביטול",
+      waPhoneSent: "שלחנו לכם הודעה בוואטסאפ. אפשר להמשיך משם.",
+      waPhoneInvalid: "המספר לא נראה תקין. בדקו ונסו שוב.",
+      waPhoneRateLimited: "נשלחו כמה בקשות ברצף. נסו שוב בעוד כמה דקות.",
+      waPhoneFailed: "לא הצלחנו לשלוח את ההודעה. נסו שוב בעוד רגע.",
+      waHandoverLine: "אפשר להמשיך את השיחה עם נציג אנושי בוואטסאפ.",
+      waHandoverBtn: "להמשך עם נציג בוואטסאפ",
+      waNudgeLine: "נוח לכם יותר בוואטסאפ? אפשר להמשיך שם את השיחה.",
+      waNudgeGo: "המשך בוואטסאפ",
+      waNudgeNo: "לא תודה",
+      imgAttach: "צירוף תמונה",
+      imgCaption: "הוסיפו כיתוב (לא חובה)",
+      imgRemove: "הסרת התמונה",
+      imgAlt: "תמונה",
+      vidAlt: "וידאו",
+      imgSending: "שולחים את התמונה…",
+      imgTooBig: "התמונה גדולה מדי. אפשר לשלוח עד {max} MB.",
+      imgType: "אממ… אנחנו מקבלים כאן רק תמונות (JPG, PNG, WEBP או GIF)",
+      imgRetry: "שליחה מחדש",
       mute: "השתקת צלילי הצ׳אט",
       unmute: "ביטול השתקה",
-      placeholder: "אפשר לשאול אותנו הכל",
+      placeholder: "כתבו הודעה…",
       send: "שליחה",
       startConversation: "אפשר להתחיל",
       showMore: "עוד {n}",
       connecting: "מתחברים…",
       reconnecting: "מתחברים מחדש…",
       waitingAi: "מקליד/ה…",
+      phase: {
+        thinking: "חושבים על זה…", searching_products: "מחפשים מוצרים…", checking_order: "בודקים את ההזמנה…",
+        looking_at_picture: "מסתכלים על התמונה…", watching_video: "צופים בסרטון…", reading_knowledge: "בודקים במידע של החנות…",
+        writing: "כותבים תשובה…", handing_over: "מעבירים לצוות…", working: "עובדים על זה…",
+      },
       waitingAgent: "מחברים אתכם לנציג…",
       agentJoined: "נציג הצטרף לשיחה.",
       talkToHuman: "לדבר עם נציג",
@@ -285,12 +567,17 @@ window.__gotchaShopifyChatApp = function (boot) {
       outOfStock: "המוצר הזה אזל מהמלאי.",
       chooseVariantFirst: "צריך לבחור אפשרות קודם.",
       variantGone: "האפשרות הזו כבר לא זמינה.",
+      // Before a price that is the lowest of several (priceFrom); wording approved by Omer 12-09.
+      priceFrom: "החל מ־",
       chooseOnPage: "פותחים את דף המוצר כדי לבחור אפשרויות.",
       viewProduct: "למוצר",
       viewCart: "לסל הקניות",
       keepShopping: "להמשיך לגלוש",
       soldOut: "אזל מהמלאי",
       priceOnSite: "למחיר העדכני באתר",
+      discount: "{n}% הנחה",
+      similarItems: "פריטים דומים",
+      similarFailed: "לא הצלחנו לטעון פריטים דומים. נסו שוב.",
       unavailable: "לא זמין",
       notPublished: "לא מפורסם",
       chooseOption: "בחרו אפשרות",
@@ -298,6 +585,7 @@ window.__gotchaShopifyChatApp = function (boot) {
       pickSizeColour: "בחרו מידה וצבע", pickSize: "בחרו מידה", pickColour: "בחרו צבע", pickOption: "בחרו אפשרות",
       quantity: "כמות",
       poweredBy: "מופעל על ידי GOTCHA",
+      poweredByLead: "מופעל על ידי",
       name: "שם",
       email: "אימייל",
       message: "הודעה",
@@ -326,8 +614,50 @@ window.__gotchaShopifyChatApp = function (boot) {
   // ask for the link (the code snippet does; a host without it never shows
   // the button rather than showing one that cannot work).
   var LOOK = widget.ux && widget.ux.look === "whatsapp" ? "whatsapp" : "gotcha";
-  var WA_ON = !!(widget.features && widget.features.whatsappHandoff) && typeof boot.whatsappHandoff === "function";
+  //
+  // ★★ ONE MODE, THE SERVER'S (Omer, 2026-11-22): `features.waHandoffMode`
+  // "phone" - the business is ready (an approved template and a payment
+  // method at Meta): the visitor leaves a number and the BUSINESS's own
+  // number writes to them, in its name. "code" - today's wa.me link with the
+  // one-time code. "off" - nothing. No mode at all is an older server:
+  // today's behaviour from `features.whatsappHandoff`, unchanged.
+  // Phone needs the business's name for its consent line, and a host that
+  // can send the number; without either it never draws the form.
+  var WA_MODE = (function () {
+    var m = widget.features && widget.features.waHandoffMode;
+    // "both" (Omer, 02.12): the number form AND the code link beside it.
+    if (m === "phone" || m === "both" || m === "code" || m === "off") return m;
+    return widget.features && widget.features.whatsappHandoff ? "code" : "off";
+  })();
+  var BUSINESS = String((widget.brand && widget.brand.name) || "").trim();
+  var WA_PHONE = (WA_MODE === "phone" || WA_MODE === "both") && !!BUSINESS && typeof boot.whatsappPhoneHandoff === "function";
+  // A "phone" host that cannot send a number (an older host page, the settings
+  // preview) keeps today's link rather than losing WhatsApp altogether.
+  var WA_ON =
+    WA_PHONE ||
+    ((WA_MODE === "code" || WA_MODE === "phone" || WA_MODE === "both") && typeof boot.whatsappHandoff === "function");
+  // "both": the form carries the code link too, so the visitor chooses.
+  var WA_BOTH = WA_PHONE && WA_MODE === "both" && typeof boot.whatsappHandoff === "function";
+  // ★★ Visitor images (Omer, 02.12; Backend): only when the server says it
+  // takes them (`features.visitorImages`, its own size and types) AND the host
+  // page can upload. An older server or host shows no button that cannot work.
+  // The WhatsApp look sends everything to WhatsApp, so it has none.
+  var IMG = (function () {
+    var v = widget.features && widget.features.visitorImages;
+    if (!v || typeof boot.upload !== "function" || (LOOK === "whatsapp" && WA_ON)) return null;
+    var max = Number(v.maxBytes);
+    var types = Array.isArray(v.types) ? v.types.filter(function (t) { return /^image\/[a-z0-9.+-]+$/i.test(String(t)); }) : [];
+    if (!(max > 0) || !types.length) return null;
+    return { maxBytes: max, types: types };
+  })();
+  // The nudge to WhatsApp after a few turns: the server's switch, off when absent.
+  var WA_NUDGE = (function () {
+    var n = widget.features && widget.features.waNudge;
+    var turns = n && Number(n.afterTurns);
+    return WA_ON && LOOK === "gotcha" && turns >= 1 && turns <= 20 ? turns : 0;
+  })();
   var BIDI = window.__gotchaBidi;
+  var LINKS = window.__gotchaLinks;
 
   // The merchant's explicit choice, or "auto". Passed to every per-message
   // resolution so one setting still governs the whole widget when a
@@ -368,6 +698,14 @@ window.__gotchaShopifyChatApp = function (boot) {
     pending: [], // optimistic sends awaiting their server echo
     conversationId: store.get("conversation"),
     awaitingReply: false,
+    // The running turn's latest step { turnId, phase, seq } (visitor:phase), or null.
+    // (Not `phase`: that is the panel's own welcome | active | offline_form.)
+    botPhase: null,
+    // This turn looked for products: card skeletons wait where the cards will land.
+    botSearched: false,
+    // Whether a bot answers this conversation (Backend 02.12, ai 72b121289):
+    // false while a person or team holds it, or nobody was routed. Absent = true.
+    aiReplies: true,
     handedOver: false,
     ended: false,
     rateLimited: false,
@@ -376,6 +714,10 @@ window.__gotchaShopifyChatApp = function (boot) {
     lastCursor: null,
     unread: 0,
     waLink: null, // the WhatsApp link after a handoff, kept in the chat
+    waForm: null, // leave-your-number: { text, phone, busy, error, sent }
+    draft: null, // the image about to be sent: { file, preview } (visitor images)
+    imgError: null, // why the chosen image cannot go, said under the composer
+    nudgeOff: false, // the WhatsApp nudge was answered (either way)
     docked: false,
   };
 
@@ -428,12 +770,18 @@ window.__gotchaShopifyChatApp = function (boot) {
       node.textContent = value;
       return node;
     }
+    return appendIsolated(node, segments);
+  }
+
+  function appendIsolated(node, segments) {
     segments.forEach(function (seg) {
       if (seg.kind === "isolate") {
         var bdi = document.createElement("bdi");
         // A URL, a price or a part code is always read left to right,
         // whatever it is embedded in.
         bdi.setAttribute("dir", "ltr");
+        // A short number run is one word: "16.12-20.12" broke at its dash across two lines.
+        if (seg.text.length <= 24 && /^[#+$₪€£¥₹\d]/.test(seg.text)) bdi.className = "nw";
         bdi.textContent = seg.text;
         node.appendChild(bdi);
       } else {
@@ -461,6 +809,46 @@ window.__gotchaShopifyChatApp = function (boot) {
   function directedEl(tag, className, text, contentLocale) {
     var node = el(tag, className);
     setDirectedText(node, text, contentLocale);
+    return node;
+  }
+
+  /**
+   * A reply's text with its links said in a few words (window.__gotchaLinks).
+   * The direction comes from the words the reply wrote, its own link labels
+   * included, never from a host we put there. Each link sits in its own
+   * <bdi>, so "smoovee-ltd.com" inside a Hebrew line keeps its order and
+   * the sentence around it keeps its own.
+   */
+  function linkedEl(tag, className, text, contentLocale) {
+    var parts = LINKS.split(text, window.location.href);
+    var linked = parts.some(function (p) { return p.kind === "link"; });
+    // No link left (a markdown link to a javascript: target is its label
+    // alone): the text as it reads, never the raw markdown.
+    if (!linked) {
+      return directedEl(tag, className, parts.map(function (p) { return p.text; }).join(""), contentLocale);
+    }
+    var node = el(tag, className);
+    var words = parts
+      .map(function (p) { return p.kind === "text" ? p.text : p.given ? p.label : " "; })
+      .join("");
+    attr(node, { dir: dirOf(words, contentLocale) });
+    parts.forEach(function (p) {
+      if (p.kind === "text") {
+        appendIsolated(node, BIDI.segmentBidiText(p.text));
+        return;
+      }
+      var label = p.label || LINKS.productLabel(lang);
+      var a = el("a", "ulk", label);
+      // This store's page opens in place, like a card's "View product";
+      // another site opens beside the chat.
+      attr(a, p.product
+        ? { href: p.href, target: "_top", rel: "noopener" }
+        : { href: p.href, target: "_blank", rel: "noopener noreferrer" });
+      attr(a, { dir: p.product || p.given ? dirOf(label) : "ltr" });
+      var iso = document.createElement("bdi");
+      iso.appendChild(a);
+      node.appendChild(iso);
+    });
     return node;
   }
 
@@ -501,6 +889,22 @@ window.__gotchaShopifyChatApp = function (boot) {
    * used for it: Settings never writes it, so it stays #ffffff on a pale
    * colour.
    */
+  /**
+   * The main colour as TEXT on the light panel, when it reads there (WCAG
+   * 4.5:1 against the panel); else design 7's ink. A pale brand (Urban
+   * Supply's beige, dev 03.12) drew "פריטים דומים" nearly invisible.
+   */
+  function brandAsText(hex) {
+    var m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(hex || ""));
+    if (!m) return "#2B2622";
+    var lum = function (r, g, b) {
+      var c = [r, g, b].map(function (v) { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); });
+      return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    };
+    var l = lum(parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16));
+    return (lum(253, 252, 250) + 0.05) / (l + 0.05) >= 4.5 ? "#" + m[1] + m[2] + m[3] : "#2B2622";
+  }
+
   function inkOn(hex) {
     var m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(hex || ""));
     if (!m) return "#FBF8F3";
@@ -514,17 +918,32 @@ window.__gotchaShopifyChatApp = function (boot) {
     return cream >= ink ? "#FBF8F3" : "#2B2622";
   }
 
+  /*
+   * ★ THE AI'S NAME (Supervisor, 15.12): the AI employee's name when one is set, otherwise the
+   *   store's name; never the English default a channel is created with ("Store Assistant"),
+   *   which read as English in a Hebrew widget. The server sends that default as every AI
+   *   reply's author and as welcome.assistantName until the merchant names it.
+   */
+  var DEFAULT_AI_NAME = "Store Assistant";
+  function aiName(raw) {
+    var named = String(raw || "").trim();
+    if (named && named !== DEFAULT_AI_NAME) return named;
+    var set = String(welcome.assistantName || "").trim();
+    if (set && set !== DEFAULT_AI_NAME) return set;
+    return String((widget.brand && widget.brand.name) || "").trim();
+  }
+
   /** The brand's initial: the server's (widget.brand), else the assistant name's first letter or digit. */
   function brandInitial() {
     if (widget.brand && widget.brand.initial) return String(widget.brand.initial);
-    var name = String((widget.brand && widget.brand.name) || welcome.assistantName || "");
+    var name = String((widget.brand && widget.brand.name) || aiName("") || "");
     var letter = Array.from(name).filter(function (ch) { return /[\p{L}\p{N}]/u.test(ch); })[0] || "";
     return letter.toUpperCase();
   }
 
   /** The disc's wordmark: the brand up to 16 letters of whole words (frontend-v2 brandMark().logo). */
   function brandWordmark() {
-    var raw = String((widget.brand && widget.brand.name) || welcome.assistantName || "");
+    var raw = String((widget.brand && widget.brand.name) || aiName("") || "");
     var head = (raw.split(/\s[-|·:\u2013\u2014]\s|\s*[|·]\s*/)[0] || raw).trim().toUpperCase();
     var logo = "";
     head.split(/\s+/).some(function (word) {
@@ -550,7 +969,19 @@ window.__gotchaShopifyChatApp = function (boot) {
 
   var radius = Math.max(0, Math.min(28, Number(appearance.cornerRadius) || 20));
   var brand = appearance.primaryColor;
-  var onBrand = appearance.contrastColor;
+  // Text ON the main colour: the ink that reads there (inkOn), never the
+  // stored contrastColor. Settings never writes that, so it stayed #ffffff
+  // and a pale brand drew white on beige in the WhatsApp look (03.12).
+  var onBrand = inkOn(brand);
+  // The main colour at an opacity, for the scrollbar's thumb: "#abc" and "#aabbcc" take a hex alpha;
+  // anything else (a name, rgb()) a neutral slate, never an invalid colour that drops the rule.
+  function brandAt(alpha) {
+    var c = String(brand || "").trim();
+    var a = ("0" + Math.round(alpha * 255).toString(16)).slice(-2);
+    if (/^#[0-9a-f]{6}$/i.test(c)) return c + a;
+    if (/^#[0-9a-f]{3}$/i.test(c)) return "#" + c[1] + c[1] + c[2] + c[2] + c[3] + c[3] + a;
+    return "rgba(100,116,139," + alpha + ")";
+  }
   var side = appearance.launcherPosition === "left" ? "left" : "right";
 
   // A function, not a constant: the direction it lays out in changes when
@@ -642,7 +1073,9 @@ window.__gotchaShopifyChatApp = function (boot) {
     "  --pad:16px;",
     "}",
     ".panel{",
-    "  position:fixed;bottom:80px;" + side + ":16px;width:392px;",
+    // Above the launcher, wherever the host put it (--gotcha-*, from
+    // ux.launcher; unset is 80px up and 16px in, as before).
+    "  position:fixed;bottom:calc(var(--gotcha-bottom, 22px) + var(--gotcha-size, 56px) + 2px);" + side + ":max(0px, calc(var(--gotcha-side, 22px) - 6px));width:392px;",
     // Never wider than the viewport, whatever the theme is doing. A
     // storefront with its own horizontal overflow must not be able to
     // drag the widget wider and make its own bug worse.
@@ -739,6 +1172,20 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".bd{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;",
     "  padding:var(--pad) var(--pad) var(--s4);scroll-behavior:smooth;overscroll-behavior:contain;}",
     "@media (prefers-reduced-motion: reduce){.bd{scroll-behavior:auto}}",
+    /*
+     * ★ The message list's scrollbar (Omer, 15.12): the thumb only, thin and rounded, in the main
+     *   colour at half strength; no track, no gutter look. Chrome and Safari draw the 6px
+     *   ::-webkit-scrollbar. Firefox has no such pseudo-element: scrollbar-width/-color there, and
+     *   only there, because Chrome lets the standard pair override the 6px bar with its own.
+     *   Phones and overlay-scrollbar systems lay it over the text; a classic desktop scrollbar
+     *   keeps its 6px (CSS cannot make it overlay).
+     */
+    ".bd::-webkit-scrollbar{width:6px;height:6px;background:transparent;}",
+    ".bd::-webkit-scrollbar-track{background:transparent;}",
+    ".bd::-webkit-scrollbar-thumb{background:" + brandAt(0.5) + ";border-radius:99px;}",
+    ".bd::-webkit-scrollbar-thumb:hover{background:" + brandAt(0.6) + ";}",
+    ".bd::-webkit-scrollbar-button{display:none;}",
+    "@supports not selector(::-webkit-scrollbar){.bd{scrollbar-width:thin;scrollbar-color:" + brandAt(0.5) + " transparent;}}",
 
     // Welcome
     // One gap between blocks, and a tighter one inside the title/subtitle
@@ -767,6 +1214,10 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".sug-b:active{background:" + brand + "16;}",
     ".sug-b:focus-visible{outline:2px solid " + brand + ";outline-offset:2px;}",
     "@media (prefers-reduced-motion: reduce){.sug-b{transition:none}}",
+    // Quick replies under the latest bot message: the same chips, in a row
+    // that wraps from the bot's own side.
+    ".qr{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-start;}",
+    ".qr-b{min-height:34px;padding:7px 12px;max-width:100%;overflow-wrap:anywhere;}",
     // §5 More than three questions collapses behind a quiet toggle rather
     // than turning the welcome screen into a list.
     // Follows the copy's alignment rather than picking its own, and stays
@@ -779,7 +1230,7 @@ window.__gotchaShopifyChatApp = function (boot) {
     "  padding:var(--s1) var(--s2);margin:0;font:inherit;font-size:12.5px;font-weight:500;color:#64748b;",
     "  cursor:pointer;border-radius:8px;}",
     ".wel[data-align='center'] .sug-more{align-self:center;}",
-    ".sug-more:hover{color:" + brand + ";}",
+    ".sug-more:hover{color:" + brandAsText(brand) + ";}",
     ".sug-more:focus-visible{outline:2px solid " + brand + ";outline-offset:2px;border-radius:6px;}",
 
     // Messages
@@ -797,43 +1248,134 @@ window.__gotchaShopifyChatApp = function (boot) {
     // A URL, price or part code inside prose of the other direction. The
     // isolation is <bdi>'s own; this only stops a long link from forcing
     // the bubble wider than the panel.
-    ".bub bdi,.why bdi,.card-ti bdi{unicode-bidi:isolate;overflow-wrap:anywhere;}",
+    ".bub bdi,.card-ti bdi{unicode-bidi:isolate;overflow-wrap:anywhere;}",
+    ".bub bdi.nw{white-space:nowrap;overflow-wrap:normal;}",
+    // A link's label is a few words: never split across lines (a host
+    // broken at its hyphen read "-smoovee" / "ltd.com"), cut short if wider than the bubble.
+    ".bub a.ulk{color:inherit;text-decoration:underline;text-underline-offset:2px;white-space:nowrap;",
+    "  display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom;}",
     ".row[data-me='1'] .bub{background:" + brand + ";color:" + onBrand + ";border-bottom-" + (dir === "rtl" ? "left" : "right") + "-radius:6px;}",
     ".row[data-me='0'] .bub{background:#f1f5f9;color:#0f172a;border-bottom-" + (dir === "rtl" ? "right" : "left") + "-radius:6px;}",
     ".who{font-size:11.5px;color:#94a3b8;margin:0 4px 3px;text-align:start;}",
     ".mst{font-size:11px;color:#94a3b8;margin:3px 4px 0;text-align:start;}",
-    ".typ{display:inline-flex;gap:4px;align-items:center;padding:12px 14px;background:#f1f5f9;border-radius:16px;}",
-    ".typ i{width:6px;height:6px;border-radius:3px;background:#94a3b8;animation:blink 1.2s infinite;}",
-    ".typ i:nth-child(2){animation-delay:.2s}.typ i:nth-child(3){animation-delay:.4s}",
-    "@keyframes blink{0%,60%,100%{opacity:.3}30%{opacity:1}}",
-    "@media (prefers-reduced-motion: reduce){.typ i{animation:none;opacity:.6}}",
+    /*
+     * ★ WAITING AND ARRIVING (Omer, 15.12): while a reply is on its way, a
+     *   two-line skeleton where it will land; the reply fades in over it. A
+     *   soft band sweeps the grey lines; with reduced motion they stand still.
+     */
+    ".skb{display:flex;flex-direction:column;gap:7px;width:min(78%,260px);padding:12px 14px;background:#f1f5f9;border-radius:16px;}",
+    ".skl{display:block;height:9px;border-radius:5px;background:linear-gradient(90deg,#e2e8f0 0%,#e2e8f0 35%,#f8fafc 50%,#e2e8f0 65%,#e2e8f0 100%);background-size:300% 100%;animation:skw 1.6s linear infinite;}",
+    ".skl:nth-child(1){width:92%}.skl:nth-child(2){width:58%}",
+    "@keyframes skw{from{background-position:100% 0}to{background-position:0 0}}",
+    ".row[data-in='1']{animation:fin .18s ease-out both;}",
+    // The card shapes: the card's own size, a 4:5 picture, a title line and the button.
+    // The carousel the cards land as (demo2 15.12: these stacked, each taller than a card): a row of
+    // 200px shapes, a square picture, the title line and the button where the real ones sit.
+    ".row.skc-row{flex-direction:row;align-items:flex-start;gap:10px;overflow:hidden;padding:2px 2px 8px;}",
+    ".skc{flex:0 0 200px;width:200px;box-sizing:border-box;display:flex;flex-direction:column;border:1px solid #e6eaf0;border-radius:12px;overflow:hidden;}",
+    ".skc .skl{margin:0;width:auto;}",
+    ".skc .skc-im{aspect-ratio:1/1;height:auto;border-radius:0;}",
+    ".skc .skc-ti{height:14px;margin:10px 10px 0;width:60%;border-radius:4px;}",
+    ".skc .skc-bt{height:36px;margin:12px 10px 10px;border-radius:6px;}",
+    // A soft dark band runs across grey words, like a wave.
+    ".onit{padding:2px 4px;}",
+    ".onit-t{font-size:13.5px;font-weight:500;color:#64748b;background:linear-gradient(90deg,#94a3b8 0%,#94a3b8 35%,#0f172a 50%,#94a3b8 65%,#94a3b8 100%);background-size:300% 100%;" +
+      "-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;animation:skw 1.6s linear infinite;}",
+    // The wave runs the way the words read.
+    ".onit[dir='rtl'] .onit-t{animation-direction:reverse;}",
+    "@media (prefers-reduced-motion: reduce){.onit-t{animation:none;background:none;-webkit-text-fill-color:currentColor;}}",
+    "@keyframes fin{from{opacity:0}to{opacity:1}}",
+    "@media (prefers-reduced-motion: reduce){.skl{animation:none}.row[data-in='1']{animation:none}}",
     ".note{font-size:12.5px;color:#64748b;text-align:center;padding:8px 12px;}",
 
     // Product cards
-    ".card{border:1px solid #e6eaf0;border-radius:16px;overflow:hidden;background:#fff;max-width:86%;}",
-    ".card-top{display:flex;gap:12px;padding:12px;}",
-    ".card-im{width:78px;height:78px;border-radius:11px;object-fit:cover;background:#f1f5f9;flex:0 0 auto;}",
-    ".card-in{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:3px;}",
-    ".card-ti{font-weight:620;font-size:14.5px;line-height:1.3;text-align:start;}",
-    ".card-pr{display:flex;align-items:baseline;gap:7px;flex-wrap:wrap;}",
+    // ★ The card (Omer, 15.12): 230 wide alone, 200 in a carousel; a square picture; one row; one 36px button.
+    // A single card a bit bigger than a carousel card's 200 (Omer, demo2 15.12: 230 with a tall picture
+    // was too big; the 55% rule came out 200 on every column). 220, never wider than the column.
+    ".card{box-sizing:border-box;border:1px solid #e6eaf0;border-radius:12px;overflow:hidden;background:#fff;width:220px;max-width:100%;}",
+    ".card-top{display:flex;flex-direction:column;}",
+    ".card-mw{position:relative;display:block;width:100%;line-height:0;}",
+    ".card-lk{display:block;color:inherit;text-decoration:none;}",
+    "a.card-lk:focus-visible{outline:2px solid " + brand + ";outline-offset:-2px;}",
+    "a.card-ti{color:inherit;text-decoration:none;}",
+    "a.card-ti:hover{text-decoration:underline;text-underline-offset:2px;}",
+    "a.card-ti:focus-visible{outline:2px solid " + brand + ";outline-offset:2px;border-radius:3px;}",
+    // Badges on the top corners (the discount at the start, sold out at the end); "similar" owns the bottom-left.
+    // On a photograph: its own ground, whatever the picture is.
+    ".card-mw .card-tag{position:absolute;top:4px;inset-inline-end:4px;line-height:1.35;background:rgba(255,255,255,.94);color:#334155;box-shadow:0 1px 3px rgba(15,23,42,.16);}",
+    /*
+     * Frosted glass over the picture (Omer, 15.12): a translucent white chip that blurs and lifts
+     * what is behind it, a 1px light inner edge and a soft shadow so it reads on light and dark
+     * photos, the icon dark at 80%. Without backdrop-filter, a plainer 80% white.
+     */
+    ".card-sim{position:absolute;left:6px;bottom:6px;width:30px;height:30px;border-radius:50%;border:0;padding:0;cursor:pointer;" +
+      "display:flex;align-items:center;justify-content:center;background:rgba(255,255,255,.8);color:rgba(15,23,42,.8);" +
+      "box-shadow:inset 0 0 0 1px rgba(255,255,255,.6),0 1px 4px rgba(15,23,42,.14);}",
+    "@supports ((-webkit-backdrop-filter:blur(1px)) or (backdrop-filter:blur(1px))){" +
+      ".card-sim{background:rgba(255,255,255,.45);-webkit-backdrop-filter:blur(10px) saturate(160%);backdrop-filter:blur(10px) saturate(160%);}" +
+      ".card-sim:hover{background:rgba(255,255,255,.62);}}",
+    ".card-sim svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;}",
+    ".card-sim .spk{fill:currentColor;stroke:none;}",
+    ".card-sim:hover{background:rgba(255,255,255,.92);}",
+    ".card-sim:disabled{cursor:default;opacity:.6;}",
+    ".card-sim:focus-visible{outline:2px solid " + brand + ";outline-offset:2px;}",
+    // On the picture's leading corner, the way the card reads; its words in
+    // the widget's direction ("20% הנחה" reads number first in both).
+    ".card-off{position:absolute;top:4px;inset-inline-start:4px;max-width:calc(100% - 8px);box-sizing:border-box;" +
+      "font-size:11px;font-weight:650;line-height:1.35;padding:2px 6px;border-radius:999px;" +
+      "background:#b91c1c;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;}",
+    ".card-im{display:block;width:100%;height:auto;aspect-ratio:1/1;object-fit:cover;background:#f1f5f9;}",
+    ".card-in{display:flex;align-items:baseline;gap:8px;padding:8px 10px 0;}",
+    ".card-ti{flex:1 1 auto;min-width:0;font-weight:500;font-size:14px;line-height:1.35;text-align:start;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}",
+    ".card-pr{flex:0 0 auto;display:flex;align-items:baseline;gap:5px;flex-wrap:nowrap;font-size:14px;}",
+    ".card .pr{font-size:14px;}",
+    ".card .pr-was{font-size:11.5px;}",
+    ".card .opts{padding:8px 10px 0;gap:8px;}",
+    ".card .acts{padding:8px 10px 10px;}",
+    ".card .btn-p{height:36px;padding:0 10px;border-radius:6px;display:flex;align-items:center;justify-content:center;text-decoration:none;}",
     ".pr{font-weight:650;font-size:15px;}",
     ".pr-was{font-size:12.5px;color:#94a3b8;text-decoration:line-through;}",
     ".pr-site{font-size:13px;font-weight:600;color:" + (brand || "#0f172a") + ";text-decoration:underline;text-underline-offset:2px;}",
     ".tag{display:inline-block;font-size:11px;font-weight:600;padding:2px 7px;border-radius:999px;}",
-    ".tag-sale{background:#fee2e2;color:#b91c1c;}",
     ".tag-out{background:#f1f5f9;color:#64748b;}",
     ".tag-dr{background:#fef3c7;color:#92400e;}",
-    ".why{font-size:12.5px;color:#475569;padding:0 12px 10px;text-align:start;}",
     ".opts{padding:0 12px 10px;display:flex;flex-direction:column;gap:7px;}",
-    ".opt-l{font-size:12px;font-weight:600;color:#334155;}",
     // Chips that read as choices: a firmer edge, and firmer still while one is needed.
-    ".opts[data-need='1'] .chip{border-color:#94a3b8;}",
-    ".opts[data-need='1'] .opt-l{color:#0f172a;}",
-    ".chips{display:flex;flex-wrap:wrap;gap:6px;}",
-    ".chip{border:1px solid #cbd5e1;background:#fff;border-radius:999px;padding:6px 12px;font:inherit;font-size:12.5px;cursor:pointer;color:#0f172a;}",
-    ".chip[aria-pressed='true']{border-color:" + brand + ";background:" + brand + ";color:" + onBrand + ";}",
-    ".chip:disabled{opacity:.4;cursor:not-allowed;text-decoration:line-through;}",
-    ".chip:focus-visible{outline:2px solid " + brand + ";outline-offset:2px;}",
+    ".pr-from-g{display:inline-flex;align-items:baseline;gap:4px;}",
+    ".pr-from{font-size:12.5px;color:#475569;}",
+    // One row per option (Omer, 09.12): colour as dots, the rest as selects (15.12); a value nothing in stock has is struck.
+    ".opts[data-grid='1']{gap:12px;}",
+    ".og{display:flex;flex-direction:column;gap:7px;}",
+    // A 26px colour inside its ring.
+    ".sw{position:relative;box-sizing:border-box;width:32px;height:32px;border-radius:50%;border:2px solid transparent;padding:1px;background:#fff;cursor:pointer;}",
+    ".sw-none{background:repeating-linear-gradient(45deg,#eef0f3 0 4px,#dde2e8 4px 8px);}",
+    ".sw-more{flex:0 0 auto;box-sizing:border-box;width:28px;height:28px;margin:2px;border-radius:50%;border:1px solid #cbd5e1;background:#fff;color:#334155;font:inherit;font-size:11px;font-weight:650;cursor:pointer;padding:0;}",
+    ".sw-more:focus-visible{outline:2px solid " + brand + ";outline-offset:2px;}",
+    ".sw-c{display:block;width:100%;height:100%;border-radius:50%;box-shadow:inset 0 0 0 1px rgba(15,23,42,.18);}",
+    ".sw[aria-pressed='true']{border-color:" + brand + ";}",
+    ".sw:disabled{opacity:.4;cursor:not-allowed;}",
+    /*
+     * ★ COLOUR IS ALWAYS SWATCHES, SIZE IS ALWAYS A SELECT (Omer, 15.12): one
+     *   row of round dots that scrolls sideways (a value with no colour is a
+     *   small word in the same row); every other option a native select.
+     */
+    ".sws{display:flex;flex-wrap:nowrap;align-items:center;gap:4px;overflow-x:auto;padding:3px;margin:-3px;scrollbar-width:none;}",
+    ".sws::-webkit-scrollbar{display:none;}",
+    ".sws .sw{flex:0 0 auto;}",
+    ".sws[data-more='1']{-webkit-mask-image:linear-gradient(to " + (dir === "rtl" ? "left" : "right") + ",#000 calc(100% - 28px),transparent);mask-image:linear-gradient(to " + (dir === "rtl" ? "left" : "right") + ",#000 calc(100% - 28px),transparent);}",
+    ".sw-t{flex:0 0 auto;height:30px;border:1px solid #cbd5e1;background:#fff;border-radius:999px;padding:0 10px;font:inherit;font-size:12px;color:#0f172a;cursor:pointer;white-space:nowrap;}",
+    ".sw-t[aria-pressed='true']{border-color:" + brand + ";box-shadow:inset 0 0 0 1px " + brand + ";}",
+    ".sw-t:disabled{opacity:.4;cursor:not-allowed;text-decoration:line-through;}",
+    ".sw:focus-visible,.sw-t:focus-visible{outline:2px solid " + brand + ";outline-offset:2px;}",
+    ".sel{position:relative;display:block;}",
+    // 16px: iOS zooms the page into any smaller field it focuses.
+    ".sel-s{-webkit-appearance:none;appearance:none;display:block;width:100%;height:36px;box-sizing:border-box;margin:0;border:1px solid #cbd5e1;border-radius:10px;background:#fff;color:#0f172a;font:inherit;font-size:16px;padding:0 12px;padding-inline-end:34px;cursor:pointer;}",
+    ".sel-s[data-empty='1']{color:#475569;}",
+    ".sel::after{content:'';position:absolute;inset-inline-end:14px;top:50%;width:7px;height:7px;margin-top:-6px;border-right:1.6px solid #475569;border-bottom:1.6px solid #475569;transform:rotate(45deg);pointer-events:none;}",
+    ".sel-s:focus-visible{outline:2px solid " + brand + ";outline-offset:2px;}",
+    ".opts[data-need='1'] .sel-s{border-color:#94a3b8;}",
+    ".sw:disabled::after{content:'';position:absolute;left:3px;right:3px;top:50%;height:2px;margin-top:-1px;background:#475569;transform:rotate(-45deg);}",
+    ".sw:focus-visible{outline:2px solid " + brand + ";outline-offset:2px;}",
     ".qty{display:flex;align-items:center;gap:8px;padding:0 12px 10px;}",
     ".qty-b{width:28px;height:28px;border-radius:8px;border:1px solid #e2e8f0;background:#fff;cursor:pointer;font:inherit;color:#0f172a;}",
     ".qty-b:disabled{opacity:.4;cursor:not-allowed;}",
@@ -851,6 +1393,9 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".btn-p:disabled{background:#fff;color:#94a3b8;border-color:#e2e8f0;cursor:not-allowed;}",
     ".btn-s{background:#fff;color:#0f172a;border-color:#e2e8f0;}",
     ".btn-s:hover{border-color:#cbd5e1;}",
+    // The third, quietest button: words in the accent, no box, its own row.
+    // "Similar items" failed: what went wrong, under the card; the button on the picture asks again.
+    ".sim-err{font-size:12px;color:#b91c1c;padding:0 10px 10px;text-align:start;}",
     ".btn:focus-visible{outline:2px solid " + brand + ";outline-offset:2px;}",
     ".cart-ok{display:flex;align-items:center;gap:6px;font-size:12.5px;color:#15803d;padding:0 12px 12px;}",
     ".cart-err{font-size:12.5px;color:#b91c1c;padding:0 12px 12px;}",
@@ -858,27 +1403,25 @@ window.__gotchaShopifyChatApp = function (boot) {
     // Carousel
     // Full width: cards sized as halves of a shrink-to-fit strip collapse to their minimum.
     ".car{position:relative;width:100%;max-width:100%;}",
+    // No scrollbar on the strip (Omer, 15.12): touch, the trackpad, the arrows and the keys move it.
     ".car-tr{display:flex;gap:10px;overflow-x:auto;scroll-snap-type:x mandatory;padding:2px 2px 8px;",
-    "  scrollbar-width:thin;-webkit-overflow-scrolling:touch;}",
+    "  scrollbar-width:none;-webkit-overflow-scrolling:touch;}",
+    ".car-tr::-webkit-scrollbar{display:none;}",
     // Two whole cards share the strip (Omer, 2026-10-25): a 186px card
     // peeking past the end edge cut a Latin title's START in Hebrew
     // ("…tton Trench") and read as broken. A third is a scroll away, said
     // by the arrows and the fade.
-    ".car-tr>*{box-sizing:border-box;flex:0 0 calc((100% - 10px) / 2);max-width:calc((100% - 10px) / 2);min-width:150px;scroll-snap-align:start;}",
-    ".car-tr .card{max-width:100%;}",
-    ".car-tr .card-top{flex-direction:column;gap:9px;padding:10px;}",
-    ".car-tr .card-im{width:100%;height:112px;}",
+    ".car-tr>*{box-sizing:border-box;flex:0 0 200px;max-width:200px;scroll-snap-align:start;}",
+    ".car-tr .card{width:200px;max-width:100%;}",
     // A carousel item is a shortlist entry, not a product page. Two lines
     // of reasoning is enough to choose between three shoes; more turns
     // the strip into a wall and buries the actions below the fold.
     // padding-bottom would reveal a sliver of the clamped third line -
     // `overflow:hidden` clips at the PADDING box, not the content box.
-    ".car-tr .why{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;",
-    "  line-height:1.35;max-height:2.7em;padding:0 10px;margin-bottom:8px;}",
     // Stacked, full-width actions. Side by side at 186px both labels get
     // ellipsised into "Add to …" and "View pr.", which is worse than
     // taking a second row.
-    ".car-tr .acts{padding:0 10px 10px;flex-direction:column;gap:6px;}",
+    ".car-tr .acts{padding:8px 10px 10px;flex-direction:column;gap:6px;}",
     ".car-tr .btn{font-size:12.5px;padding:8px 8px;flex:0 0 auto;width:100%;}",
     // Right-edge fade: without it a scrollable strip looks like a clipped
     // one, and shoppers do not swipe what they cannot tell is swipeable.
@@ -923,7 +1466,7 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".sub{display:flex;align-items:center;justify-content:space-between;gap:var(--s2);margin-top:var(--s1);}",
     ".lnk{background:none;border:0;padding:0;font:inherit;font-size:11.5px;color:#64748b;cursor:pointer;",
     "  text-decoration:none;border-bottom:1px solid #cbd5e1;line-height:1.25;}",
-    ".lnk:hover{color:" + brand + ";border-bottom-color:" + brand + ";}",
+    ".lnk:hover{color:" + brandAsText(brand) + ";border-bottom-color:" + brandAsText(brand) + ";}",
     ".lnk:focus-visible{outline:2px solid " + brand + ";outline-offset:2px;}",
     ".pw{font-size:10.5px;color:#a3aec0;line-height:1.25;}",
     ".banner{font-size:12.5px;padding:8px 14px;text-align:center;}",
@@ -943,7 +1486,7 @@ window.__gotchaShopifyChatApp = function (boot) {
 
     // Respect a shopper's contrast + forced-colors preferences.
     "@media (prefers-contrast: more){",
-    "  .bub,.card,.chip,.ta,.fi,.sug-b{border:1px solid #0f172a;}",
+    "  .bub,.card,.sel-s,.sw-more,.ta,.fi,.sug-b{border:1px solid #0f172a;}",
     "  .hd-st,.who,.mst,.pw,.note{color:#334155;}",
     "}",
     "@media (forced-colors: active){",
@@ -957,8 +1500,38 @@ window.__gotchaShopifyChatApp = function (boot) {
     "  display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(15,23,42,.18);}",
     ".wa svg{width:18px;height:18px;fill:currentColor;}",
     ".wa:focus-visible{outline:2px solid #25D366;outline-offset:3px;}",
+    ".att{width:38px;height:38px;flex:0 0 auto;border-radius:10px;border:1px solid #e4e9f0;background:#fff;color:#475569;cursor:pointer;display:flex;align-items:center;justify-content:center;}",
+    ".att:focus-visible{outline:2px solid " + brand + ";outline-offset:2px;}",
+    ".att svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;}",
+    ".att{font-size:0;}",
+    ".rty{margin:4px 2px 0;width:32px;height:32px;border-radius:50%;border:1px solid #cbd5e1;background:#fff;color:#b91c1c;cursor:pointer;display:flex;align-items:center;justify-content:center;}",
+    ".rty svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;}",
+    ".rty:focus-visible{outline:2px solid " + brand + ";outline-offset:2px;}",
+    ".drf{display:flex;align-items:center;gap:8px;margin:0 0 var(--s2);}",
+    ".drf[hidden]{display:none;}",
+    ".drf img{width:56px;height:56px;object-fit:cover;border-radius:8px;border:1px solid #e2e8f0;}",
+    ".drf button{font:inherit;font-size:12.5px;border:0;background:none;color:#475569;text-decoration:underline;cursor:pointer;padding:4px;}",
+    ".img-err{margin:0 0 var(--s2);font-size:12.5px;color:#b91c1c;text-align:start;}",
+    ".img-err[hidden]{display:none;}",
+    ".pic{display:block;max-width:70%;max-height:240px;border-radius:14px;border:1px solid #e2e8f0;object-fit:cover;background:#f1f5f9;}",
+    ".vid{display:block;width:100%;max-width:280px;max-height:320px;border-radius:14px;background:#0f172a;}",
+    ".wa-other{display:inline-block;margin-top:8px;font-size:13px;}",
+    ".row .pic + .bub{margin-top:4px;}",
+    ".wa-ho{align-self:stretch;margin:var(--s2) 0;padding:12px;border:1px solid #e2e8f0;border-radius:12px;background:#fff;display:flex;flex-direction:column;gap:8px;font-size:13px;color:#0f172a;text-align:start;}",
+    ".wa-ho .wa-acts{display:flex;gap:8px;flex-wrap:wrap;}",
+    ".wa-ho .wa-acts button{font:inherit;padding:7px 14px;border-radius:8px;border:1px solid #cbd5e1;background:#fff;cursor:pointer;}",
+    ".wa-ho .wa-acts button.go{background:#008069;border-color:#008069;color:#fff;font-weight:600;}",
     ".wa-note{align-self:center;margin:var(--s2) 0;font-size:12.5px;color:#475569;text-align:center;}",
     ".wa-note a{color:#008069;font-weight:600;}",
+    ".wa-form{align-self:stretch;margin:var(--s2) 0;padding:12px;border:1px solid #e2e8f0;border-radius:12px;background:#fff;display:flex;flex-direction:column;gap:8px;font-size:13px;color:#0f172a;}",
+    ".wa-form label{display:flex;flex-direction:column;gap:4px;font-weight:600;}",
+    ".wa-form input{font:inherit;padding:8px 10px;border:1px solid #cbd5e1;border-radius:8px;direction:ltr;text-align:start;}",
+    ".wa-form .wa-consent{font-size:12px;color:#475569;margin:0;}",
+    ".wa-form .wa-err{font-size:12px;color:#b91c1c;margin:0;}",
+    ".wa-form .wa-acts{display:flex;gap:8px;}",
+    ".wa-form .wa-acts button{font:inherit;padding:7px 14px;border-radius:8px;border:1px solid #cbd5e1;background:#fff;cursor:pointer;}",
+    ".wa-form .wa-acts button[data-act=wa-send]{background:#008069;border-color:#008069;color:#fff;font-weight:600;}",
+    ".wa-form .wa-acts button:disabled{opacity:.6;cursor:default;}",
 
     // ── The WhatsApp look ──
     // A green header in every view (no hero), the beige chat surface,
@@ -974,7 +1547,8 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".panel[data-look='whatsapp'] .sug{display:none!important;}",
     ".panel[data-look='whatsapp'] .x{color:#fff;}",
     ".panel[data-look='whatsapp'] .x::before{background:transparent;}",
-    ".panel[data-look='whatsapp'] .bd{background:#EFEAE2;padding-top:var(--s4)!important;}",
+    ".panel[data-look='whatsapp']{--pbg:248,246,242;background:rgb(var(--pbg));}",
+    ".panel[data-look='whatsapp'] .bd{background:transparent;padding-top:var(--s4)!important;}",
     ".panel[data-look='whatsapp'] .wel{padding-top:0!important;}",
     ".panel[data-look='whatsapp'] .wel-h{display:inline-block;background:#fff;color:#111b21;font-size:14.5px;font-weight:400;",
     "  padding:8px 12px;border-radius:8px;box-shadow:0 1px .5px rgba(11,20,26,.13);margin:0;}",
@@ -982,7 +1556,7 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".panel[data-look='whatsapp'] .row[data-me='0'] .bub{background:#fff;color:#111b21;}",
     ".panel[data-look='whatsapp'] .row[data-me='1'] .bub{background:#D9FDD3;color:#111b21;}",
     ".panel[data-look='whatsapp'] .ta{border-radius:22px;border-color:transparent;background:#fff;}",
-    ".panel[data-look='whatsapp'] .ft{background:#EFEAE2;}",
+    ".panel[data-look='whatsapp'] .ft{background:transparent;}",
     ".panel[data-look='whatsapp'] .snd{border-radius:50%;background:#00a884;color:#fff;}",
     // On a desktop the WhatsApp panel hugs the conversation, as WhatsApp's own
     // web widget does, and grows (then scrolls) with it.
@@ -998,16 +1572,19 @@ window.__gotchaShopifyChatApp = function (boot) {
     // up and 22px in from the bubble's side, on #FBF8F3. The legacy editor's
     // corner radius, hero height, fade and avatar size are not read.
     "@media (min-width: 561px){",
-    "  .panel[data-look='gotcha']{bottom:96px;" + side + ":22px;width:400px;max-width:min(400px, calc(100vw - 44px));",
-    "    height:min(680px, calc(100vh - 120px));border-radius:22px;",
+    // 18px above the launcher's top edge and on its side line (96px and
+    // 22px at the default place and size); a raised or larger launcher
+    // shortens the panel.
+    "  .panel[data-look='gotcha']{bottom:calc(var(--gotcha-bottom, 22px) + var(--gotcha-size, 56px) + 18px);" + side + ":var(--gotcha-side, 22px);width:400px;max-width:min(400px, calc(100vw - 44px));",
+    "    height:min(680px, calc(100vh - var(--gotcha-size, 56px) - 42px - var(--gotcha-bottom, 22px)));border-radius:22px;",
     "    box-shadow:0 0 0 1px rgba(43,38,34,.08),0 2px 4px rgba(43,38,34,.04),0 28px 64px -12px rgba(43,38,34,.30);}",
-    "  .panel[data-look='gotcha'][data-view='welcome']{height:min(680px, calc(100vh - 120px));min-height:0;max-height:none;}",
+    "  .panel[data-look='gotcha'][data-view='welcome']{height:min(680px, calc(100vh - var(--gotcha-size, 56px) - 42px - var(--gotcha-bottom, 22px)));min-height:0;max-height:none;}",
     "}",
-    ".panel[data-look='gotcha']{background:#FBF8F3;color:#2B2622;font:400 15px/1.5 Heebo,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;}",
+    ".panel[data-look='gotcha']{--pbg:253,252,250;background:rgb(var(--pbg));color:#2B2622;font:400 15px/1.5 Heebo,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;}",
     // Header (the conversation): a 38px avatar with the initial and the dot,
     // the name and who answers, then the tools.
     ".panel[data-look='gotcha'] .hd{min-height:62px;max-height:none;gap:11px;padding-block:12px;padding-inline:18px var(--tools, 56px);",
-    "  border-bottom:1px solid #EEE7DC;background:#FBF8F3;}",
+    "  border-bottom:1px solid #EEE7DC;background:rgb(var(--pbg));}",
     ".panel[data-look='gotcha'] .hd-av{position:relative;width:38px;height:38px;border-radius:50%;background:" + brand + ";color:" + inkOn(brand) + ";",
     "  display:flex;align-items:center;justify-content:center;overflow:visible;",
     "  font:500 22px/1 'Cormorant Garamond',Georgia,'Times New Roman',serif;}",
@@ -1015,7 +1592,7 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".panel[data-look='gotcha'] .hd-av[data-logo]{background:#fff;box-shadow:0 0 0 1px #EEE7DC;}",
     ".panel[data-look='gotcha'] .hd-av img{max-width:26px;max-height:26px;object-fit:contain;}",
     ".panel[data-look='gotcha'] .hd-dot{position:absolute;bottom:0;left:0;width:11px;height:11px;box-sizing:border-box;border-radius:50%;",
-    "  background:#5FA578;border:2px solid #FBF8F3;}",
+    "  background:#5FA578;border:2px solid rgb(var(--pbg));}",
     ".panel[data-look='gotcha'] .hd-nm{font-size:15.5px;font-weight:600;line-height:1.2;letter-spacing:-.005em;color:#2B2622;}",
     ".panel[data-look='gotcha'] .hd-st{font-size:12.5px;color:#8A7A6C;margin-top:2px;}",
     ".panel[data-look='gotcha'] .hd-st .dot{display:none;}",
@@ -1040,7 +1617,7 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".panel[data-look='gotcha'] .cv{position:relative;height:168px;flex:none;overflow:hidden;background:#F1ECE8;}",
     ".panel[data-look='gotcha'] .cv-m{display:block;width:100%;height:100%;object-fit:cover;}",
     ".panel[data-look='gotcha'] .cv-fd{position:absolute;left:0;right:0;bottom:0;height:96px;pointer-events:none;",
-    "  background:linear-gradient(180deg,rgba(251,248,243,0) 0%,rgba(251,248,243,.85) 62%,#FBF8F3 100%);}",
+    "  background:linear-gradient(180deg,rgba(var(--pbg),0) 0%,rgba(var(--pbg),.85) 62%,rgb(var(--pbg)) 100%);}",
     ".panel[data-look='gotcha'] .disc{position:relative;z-index:2;width:100px;height:100px;margin:-56px auto 0;border-radius:50%;background:#fff;",
     "  box-shadow:0 0 0 1px rgba(43,38,34,.05),0 14px 34px rgba(43,38,34,.14);",
     "  display:flex;align-items:center;justify-content:center;color:#2B2622;flex:none;}",
@@ -1077,20 +1654,34 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".panel[data-look='gotcha'] .row[data-me='1'] .bub{background:" + brand + ";color:" + inkOn(brand) + ";max-width:80%;padding:10px 14px;",
     "  border-radius:16px;border-end-end-radius:4px;line-height:1.5;}",
     ".panel[data-look='gotcha'] .row[data-me='0'] .bub{background:none;color:#3A322D;max-width:92%;padding:0;border-radius:0;line-height:1.65;}",
-    ".panel[data-look='gotcha'] .typ{background:none;padding:2px 0;}",
-    ".panel[data-look='gotcha'] .typ i{background:#A99C8E;}",
+    // A bot reply here is bare text, so its skeleton is bare lines, in the look's warm greys.
+    ".panel[data-look='gotcha'] .skb{background:none;padding:4px 0;}",
+    ".panel[data-look='gotcha'] .skl{background-image:linear-gradient(90deg,#E8E1D7 0%,#E8E1D7 35%,#F6F2EC 50%,#E8E1D7 65%,#E8E1D7 100%);}",
     ".panel[data-look='gotcha'] .who{color:#A99C8E;}",
-    // The composer: a white pill, a round send in the main colour once there is something to send.
-    ".panel[data-look='gotcha'] .ft{border-top:1px solid #EEE7DC;padding:12px 14px 6px;padding-bottom:calc(6px + env(safe-area-inset-bottom));background:#FBF8F3;}",
-    ".panel[data-look='gotcha'] .cmp{align-items:center;gap:6px;background:#fff;border:1px solid #E6DDD0;border-radius:99px;",
-    "  padding-block:5px;padding-inline:18px 5px;}",
-    ".panel[data-look='gotcha'] .ta{border:0;background:transparent;border-radius:0;padding:10px 0;min-height:40px;font-size:16px;color:#2B2622;}",
-    "@media (min-width: 561px){.panel[data-look='gotcha'] .ta{font-size:14.5px;}}",
+    /*
+     * The composer (Omer, 15.12, mockup 9): no line above it; one floating
+     * field 12px in from each side, a touch off the chat's ground, a 1px
+     * border and a soft shadow. The photo button sits inside it at the
+     * start, the round send inside it at the end (grey until there is
+     * something to send). The text is 16px (no iOS zoom) and grows to four
+     * lines. Focus: the main colour's border and a 3px ring.
+     */
+    ".panel[data-look='gotcha'] .ft{border-top:0;padding:4px 12px 6px;padding-bottom:calc(6px + env(safe-area-inset-bottom));background:rgb(var(--pbg));}",
+    ".panel[data-look='gotcha'] .cmp{align-items:flex-end;gap:4px;background:#fff;border:1px solid #E6DDD0;border-radius:22px;padding:5px;",
+    "  box-shadow:0 1px 2px rgba(43,38,34,.04),0 4px 14px rgba(43,38,34,.06);transition:border-color .15s,box-shadow .15s;}",
+    "@media (prefers-reduced-motion: reduce){.panel[data-look='gotcha'] .cmp{transition:none}}",
+    ".panel[data-look='gotcha'] .ta{border:0;background:transparent;border-radius:0;padding:6px 4px;min-height:34px;max-height:100px;line-height:22px;font-size:16px;color:#2B2622;}",
+    // Where there is no photo button, the words keep off the round edge.
+    ".panel[data-look='gotcha'] .ta:first-child{padding-inline-start:12px;}",
+    ".panel[data-look='gotcha'] .ta::placeholder{color:#A99C8E;}",
     ".panel[data-look='gotcha'] .ta:focus{border:0;box-shadow:none;}",
-    ".panel[data-look='gotcha'] .cmp:focus-within{border-color:" + brand + ";}",
-    ".panel[data-look='gotcha'] .snd{width:40px;height:40px;border-radius:50%;background:" + brand + ";color:" + inkOn(brand) + ";}",
-    ".panel[data-look='gotcha'] .snd:disabled{opacity:1;background:#D6CCBF;color:#FBF8F3;}",
-    ".panel[data-look='gotcha'] .snd svg{width:18px;height:18px;stroke-width:1.9;}",
+    ".panel[data-look='gotcha'] .cmp:focus-within{border-color:" + brand + ";box-shadow:0 0 0 3px " + brand + "1f;}",
+    ".panel[data-look='gotcha'] .att{width:34px;height:34px;border:0;border-radius:50%;background:transparent;color:#8A7E72;}",
+    ".panel[data-look='gotcha'] .att:hover{background:#F4EFE8;}",
+    ".panel[data-look='gotcha'] .att svg{width:19px;height:19px;stroke-width:1.9;}",
+    ".panel[data-look='gotcha'] .snd{width:34px;height:34px;border-radius:50%;background:" + brand + ";color:" + inkOn(brand) + ";}",
+    ".panel[data-look='gotcha'] .snd:disabled{opacity:1;background:#E3DBD0;color:#FBF8F3;}",
+    ".panel[data-look='gotcha'] .snd svg{width:17px;height:17px;stroke-width:2.2;}",
     ".panel[data-look='gotcha'] .sub{justify-content:center;gap:12px;margin-top:4px;}",
     // Powered by, with our logo, linked.
     ".pwl{display:flex;align-items:center;justify-content:center;gap:6px;padding:2px 0 0;color:#A99C8E;",
@@ -1111,18 +1702,25 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".panel[data-look='gotcha'][data-view='welcome'] .tl[data-act='dock'][aria-pressed='true']{background:#fff;}",
     "@media (max-width: 899px){.panel[data-look='gotcha'] .tl[data-act='dock']{display:none;}}",
     // Product cards (design 7): warm rules, the main colour's ink on its buttons.
-    ".panel[data-look='gotcha'] .card{border-color:#ECE4D8;border-radius:14px;}",
+    ".panel[data-look='gotcha'] .card{border-color:#ECE4D8;border-radius:12px;}",
+    ".panel[data-look='gotcha'] .card .btn-p{border-radius:6px;}",
     ".panel[data-look='gotcha'] .btn-p{background:" + brand + ";color:" + inkOn(brand) + ";border-radius:9px;}",
     // The rule above outranks .btn-p:disabled: a disabled Add to cart was
     // the same beige as an enabled one. "Not yet" is an outline here too.
     ".panel[data-look='gotcha'] .btn-p:disabled{background:#fff;color:#A99C8E;border-color:#E3DACE;}",
     ".panel[data-look='gotcha'] .btn-s{border-color:#E3DACE;color:#2B2622;border-radius:9px;}",
-    ".panel[data-look='gotcha'] .chip{border-color:#CFC4B6;}",
-    ".panel[data-look='gotcha'] .opts[data-need='1'] .chip{border-color:#A99C8E;}",
-    ".panel[data-look='gotcha'] .opt-l{color:#5C5047;}",
-    ".panel[data-look='gotcha'] .opts[data-need='1'] .opt-l{color:#2B2622;}",
-    ".panel[data-look='gotcha'] .chip[aria-pressed='true']{color:" + inkOn(brand) + ";}",
     "@media (prefers-reduced-motion: reduce){.panel[data-look='gotcha'] .hd-dot::after,.panel[data-look='gotcha'] .disc-on::after{animation:none;opacity:0}.panel[data-look='gotcha'] .q,.panel[data-look='gotcha'] .tl{transition:none}}",
+    // Glass (Omer, 03.12). The welcome stays opaque so the cover dissolves
+    // into one solid colour; a conversation lets the page show through,
+    // blurred. Last in the sheet, so it wins over both looks' own grounds.
+    ".panel[data-look]:not([data-view='welcome']){background:rgba(var(--pbg),.86);border:1px solid rgba(255,255,255,.6);",
+    "  -webkit-backdrop-filter:blur(28px) saturate(150%);backdrop-filter:blur(28px) saturate(150%);}",
+    ".panel[data-look='gotcha']:not([data-view='welcome']) .hd,.panel[data-look]:not([data-view='welcome']) .ft{background:transparent;}",
+    ".panel[data-look='gotcha']:not([data-view='welcome']) .cmp{background:rgba(255,255,255,.8);}",
+    // No backdrop-filter, no glass: a see-through panel without the blur
+    // puts the page's text under the conversation's.
+    "@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){",
+    "  .panel[data-look]:not([data-view='welcome']){background:rgb(var(--pbg));}}",
   ].join("\n"); }
 
   var styleNode = document.createElement("style");
@@ -1141,7 +1739,7 @@ window.__gotchaShopifyChatApp = function (boot) {
   attr(panel, {
     role: "dialog",
     "aria-modal": "false",
-    "aria-label": welcome.assistantName || "Chat",
+    "aria-label": aiName("") || "Chat",
     dir: dir,
     lang: lang,
     hidden: "",
@@ -1179,14 +1777,14 @@ window.__gotchaShopifyChatApp = function (boot) {
   } else {
     // A merchant who has not uploaded a logo yet should get a monogram,
     // not a solid block of brand colour that reads as a broken image.
-    headerAvatar = el("div", "hd-av hd-mono", (welcome.assistantName || "?").trim().charAt(0).toUpperCase());
+    headerAvatar = el("div", "hd-av hd-mono", (aiName("") || "?").charAt(0).toUpperCase());
     attr(headerAvatar, { "aria-hidden": "true" });
   }
 
   var headerText = el("div", "hd-tx");
   // In the WhatsApp look with a working handoff, the header says what the
   // panel does ("Chat with us / write here and we continue on WhatsApp").
-  var headerName = el("div", "hd-nm", LOOK === "whatsapp" && WA_ON ? T.waTitle : welcome.assistantName || "");
+  var headerName = el("div", "hd-nm", LOOK === "whatsapp" && WA_ON ? T.waTitle : aiName(""));
   var headerStatus = el("div", "hd-st");
   var statusDot = el("span", "dot");
   var statusText = el("span", null, "");
@@ -1354,6 +1952,28 @@ window.__gotchaShopifyChatApp = function (boot) {
     dir === "rtl"
       ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4M10 6l-6 6 6 6"/></svg>'
       : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16M14 6l6 6-6 6"/></svg>';
+  var attachBtn = null;
+  var fileInput = null;
+  var draftBox = el("div", "drf");
+  draftBox.hidden = true;
+  var imgErr = el("p", "img-err");
+  attr(imgErr, { role: "alert" });
+  imgErr.hidden = true;
+  if (IMG) {
+    fileInput = document.createElement("input");
+    // `image/*` and no `capture` (Omer, 02.12): iOS and Android then offer the
+    // camera or the photos. The server's own types are checked on choosing.
+    attr(fileInput, { type: "file", accept: "image/*", hidden: "", tabindex: "-1", "aria-hidden": "true" });
+    attachBtn = el("button", "att");
+    attr(attachBtn, { type: "button", "aria-label": T.imgAttach, title: T.imgAttach, "data-act": "attach" });
+    attachBtn.innerHTML = LOOK === "whatsapp"
+      ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>'
+      : '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><circle cx="9" cy="10" r="1.6"/><path d="M21 16l-5-5-8 8"/></svg>';
+    on(attachBtn, "click", function () { fileInput.value = ""; fileInput.click(); });
+    on(fileInput, "change", function () { chooseImage(fileInput.files && fileInput.files[0]); });
+    composer.appendChild(fileInput);
+    composer.appendChild(attachBtn);
+  }
   composer.appendChild(textarea);
   composer.appendChild(sendBtn);
 
@@ -1364,8 +1984,9 @@ window.__gotchaShopifyChatApp = function (boot) {
   // Design 7: "Powered by" and our logo, linked - in both looks.
   var poweredBy = document.createElement("a");
   poweredBy.className = "pwl";
-  attr(poweredBy, { href: "https://gotcha.co.il", target: "_blank", rel: "noopener", dir: "ltr", "aria-label": T.poweredBy });
-  poweredBy.appendChild(el("span", null, "Powered by"));
+  // The words in the widget's language, then our logo (Supervisor, 15.12: never English in a Hebrew widget).
+  attr(poweredBy, { href: "https://gotcha.co.il", target: "_blank", rel: "noopener", dir: dir, "aria-label": T.poweredBy });
+  poweredBy.appendChild(el("span", null, T.poweredByLead));
   var poweredLogo = document.createElement("img");
   poweredLogo.src = ASSETS + "/widget/gotcha-line-dark.png";
   poweredLogo.alt = "";
@@ -1374,6 +1995,8 @@ window.__gotchaShopifyChatApp = function (boot) {
   subRow.appendChild(humanBtn);
   subRow.appendChild(poweredBy);
 
+  footer.appendChild(draftBox);
+  footer.appendChild(imgErr);
   footer.appendChild(composer);
   footer.appendChild(subRow);
 
@@ -1518,6 +2141,8 @@ window.__gotchaShopifyChatApp = function (boot) {
     if (ioPromise) return ioPromise;
     ioPromise = new Promise(function (resolve, reject) {
       var s = document.createElement("script");
+      // Our files are UTF-8; a page still in windows-1255 would read them as that without this.
+      s.charset = "utf-8";
       s.src = ASSETS + "/widget/vendor/socket.io.min.js";
       s.async = true;
       s.crossOrigin = "anonymous";
@@ -1565,9 +2190,14 @@ window.__gotchaShopifyChatApp = function (boot) {
           // allowed to make a sound.
           ingest(typeof boot.normalize === "function" ? boot.normalize([payload.message]) : [payload.message], true);
         });
+        socket.on("visitor:phase", function (payload) {
+          if (!payload || payload.conversationId !== S.conversationId) return;
+          if (applyPhase(payload)) render();
+        });
         socket.on("visitor:conversation", function (payload) {
           if (!payload || payload.conversationId !== S.conversationId) return;
-          if (payload.isHandedOver) S.handedOver = true;
+          if (payload.isHandedOver) markHandedOver();
+          setAiReplies(payload.aiReplies);
           if (payload.status === "CLOSED") S.ended = true;
           render();
         });
@@ -1608,6 +2238,84 @@ window.__gotchaShopifyChatApp = function (boot) {
     pollTimer = null;
   }
 
+  // Handed to a person (the server said so, or the visitor's own "talk to a
+  // person"): the bot is no longer writing, so nothing says it is. There is no
+  // signal yet for a person typing, so nothing is drawn for one either.
+  function markHandedOver() {
+    S.handedOver = true;
+    S.awaitingReply = false;
+  }
+
+  // The server's word on whether a bot answers; only a boolean counts (absent =
+  // as before). Returns true when it changed what is drawn.
+  function setAiReplies(value) {
+    if (typeof value !== "boolean" || value === S.aiReplies) return false;
+    S.aiReplies = value;
+    if (!value && S.awaitingReply) { S.awaitingReply = false; return true; }
+    return false;
+  }
+
+  // The dots, with an end: whatever the server misses, "typing" never outlives
+  // TYPING_CAP_MS without a reply.
+  var TYPING_CAP_MS = 90000;
+  var AI_GRACE_REREAD_MS = 17000;
+  var typingTimer = null;
+  function startAwaiting() {
+    S.awaitingReply = true;
+    if (typingTimer) clearTimeout(typingTimer);
+    typingTimer = setTimeout(function () {
+      typingTimer = null;
+      if (S.awaitingReply) { S.awaitingReply = false; render(); }
+    }, TYPING_CAP_MS);
+  }
+
+  /*
+   * ★ WHAT THE BOT IS DOING (Omer, 15.12; Backend's visitor:phase). One frame
+   *   { turnId, phase, seq, at } per step of a running turn; "done" ends it
+   *   (it can land just before or after the reply). An older seq of the same
+   *   turn is dropped; a frame for a turn whose reply already landed changes
+   *   nothing. With no frame for PHASE_STALE_MS the line says only "on it".
+   */
+  var PHASE_STALE_MS = 25000;
+  var phaseTimer = null;
+  var closedTurn = null;
+  function endPhase() {
+    if (S.botPhase) closedTurn = S.botPhase.turnId;
+    S.botPhase = null;
+    S.botSearched = false;
+    if (phaseTimer) { clearTimeout(phaseTimer); phaseTimer = null; }
+  }
+  /** Returns true when it changed what is drawn. */
+  function applyPhase(frame) {
+    if (frame === null) {
+      // The poll's word that no turn runs: whatever was showing is over.
+      if (!S.botPhase) return false;
+      endPhase();
+      return true;
+    }
+    if (!frame || typeof frame !== "object" || typeof frame.phase !== "string" || frame.turnId == null) return false;
+    if (S.handedOver || S.aiReplies === false || S.ended) return false;
+    var seq = typeof frame.seq === "number" ? frame.seq : 0;
+    if (S.botPhase && S.botPhase.turnId === frame.turnId && seq <= S.botPhase.seq) return false;
+    if (frame.phase === "done") {
+      if (!S.botPhase || S.botPhase.turnId !== frame.turnId) return false;
+      endPhase();
+      return true;
+    }
+    if (frame.turnId === closedTurn) return false;
+    if (!S.botPhase || S.botPhase.turnId !== frame.turnId) S.botSearched = false;
+    S.botPhase = { turnId: frame.turnId, phase: frame.phase, seq: seq };
+    if (frame.phase === "searching_products") S.botSearched = true;
+    // A turn running is a reply on its way (a reload in the middle of one, too); each frame restarts the 90s cap.
+    startAwaiting();
+    if (phaseTimer) clearTimeout(phaseTimer);
+    phaseTimer = setTimeout(function () {
+      phaseTimer = null;
+      if (S.botPhase) { S.botPhase = { turnId: S.botPhase.turnId, phase: "working", seq: S.botPhase.seq }; render(); }
+    }, PHASE_STALE_MS);
+    return true;
+  }
+
   function catchUp() {
     if (!token()) return Promise.resolve();
     var q = S.lastCursor ? "?after=" + encodeURIComponent(S.lastCursor) : "";
@@ -1618,7 +2326,14 @@ window.__gotchaShopifyChatApp = function (boot) {
           S.conversationId = data.conversationId;
           store.set("conversation", data.conversationId);
         }
-        if (data.isHandedOver) S.handedOver = true;
+        // A poll that finds the conversation with a person stops the dots even
+        // when it brings no new message (ingest renders only for new ones).
+        if (data.isHandedOver && (!S.handedOver || S.awaitingReply)) { markHandedOver(); render(); }
+        if (setAiReplies(data.aiReplies)) render();
+        // The same phase as the socket's, for a visitor the socket cannot reach (Backend feat/visitor-phase-1215):
+        // data.phase here; a response whose data is a bare list carries it beside it.
+        var polled = Object.prototype.hasOwnProperty.call(data, "phase") ? data.phase : res.phase;
+        if (polled !== undefined && applyPhase(polled)) render();
         if (data.status === "CLOSED") S.ended = true;
         ingest(data.messages || []);
       })
@@ -1654,11 +2369,21 @@ window.__gotchaShopifyChatApp = function (boot) {
       if (m.direction === "INBOUND") {
         var idx = -1;
         for (var i = 0; i < S.pending.length; i++) {
-          if (S.pending[i].body.trim() === String(m.body || "").trim()) { idx = i; break; }
+          var pi = S.pending[i];
+          // A text's row is its words. An image's is an image message with the
+          // same caption: the echo carries the server's own signed link
+          // (/api/media/s/..., Backend 02.12), never the /upload url, so the
+          // url alone would leave the row waiting for ever beside its message.
+          var sameWords = pi.body.trim() === String(m.body || "").trim();
+          var isImage = !!m.mediaUrl || String(m.messageType || "").toLowerCase() === "image";
+          if (pi.file ? pi.mediaUrl && isImage && (pi.mediaUrl === m.mediaUrl || sameWords) : !isImage && sameWords) { idx = i; break; }
         }
         if (idx >= 0) S.pending.splice(idx, 1);
       } else {
+        // The reply the skeleton stood for fades in over it, once.
+        if (S.awaitingReply) (S.fadeIn = S.fadeIn || {})[m.id] = true;
         S.awaitingReply = false;
+        endPhase();
         if (!S.opened) S.unread++;
         if (live && boot.playSound) {
           // A human reply and an assistant reply are different events to
@@ -1687,7 +2412,9 @@ window.__gotchaShopifyChatApp = function (boot) {
     statusText.textContent =
       LOOK === "whatsapp" && WA_ON ? T.waSub
         : offline ? T.offline
-        : LOOK === "gotcha" ? (S.awaitingReply ? T.waitingAi : T.replies)
+        // While a turn runs the line in the chat says what the bot is doing; the header
+        // keeps its own subtitle, never "typing" beside it (Supervisor, demo2 15.12).
+        : LOOK === "gotcha" ? T.replies
         : T.online;
   }
 
@@ -1718,7 +2445,7 @@ window.__gotchaShopifyChatApp = function (boot) {
     renderBanner();
 
     // A handoff ends the welcome screen: the WhatsApp link belongs in the chat.
-    var inWelcome = !S.messages.length && !S.pending.length && S.phase === "welcome" && !S.waLink;
+    var inWelcome = !S.messages.length && !S.pending.length && S.phase === "welcome" && !S.waLink && !S.waForm;
     setPanelView(inWelcome ? "welcome" : "conversation");
 
     if (S.phase === "offline_form") { setPanelView("conversation"); renderOfflineForm(); return; }
@@ -1904,7 +2631,7 @@ window.__gotchaShopifyChatApp = function (boot) {
     }
     if (boot.availability !== "offline") disc.appendChild(el("span", "disc-on"));
     wrap.appendChild(disc);
-    if (welcome.assistantName) wrap.appendChild(directedEl("div", "disc-nm", welcome.assistantName));
+    if (aiName("")) wrap.appendChild(directedEl("div", "disc-nm", aiName("")));
 
     var inner = el("div", "gw-in");
     if (boot.availability === "offline" && widget.offline && widget.offline.message) {
@@ -2075,43 +2802,130 @@ window.__gotchaShopifyChatApp = function (boot) {
       list.appendChild(messageRow(m, m.author === previousAuthor));
       previousAuthor = m.author;
     });
+    var chips = quickRepliesRow();
+    if (chips) list.appendChild(chips);
     S.pending.forEach(function (p) { list.appendChild(pendingRow(p)); });
     // After a handoff: the link stays in the chat (a blocked window, or a
     // visitor who closed WhatsApp and wants it back).
     if (S.waLink) list.appendChild(waNote(S.waLink));
+    if (S.waForm) list.appendChild(S.waForm.sent ? waSentNote() : waForm());
+    // ★★ Handed over, and the account continues on WhatsApp: said in the
+    // chat, one tap away (Omer, 02.12). Gone once the link or form is out.
+    else if (!S.waLink && WA_ON && LOOK === "gotcha" && S.handedOver && !S.ended) list.appendChild(waHandoverCard());
+    // The nudge after a few turns, once, until answered; never after a hand-over.
+    else if (!S.waLink && WA_NUDGE && !S.handedOver && !S.nudgeOff && !S.ended && visitorTurns() >= WA_NUDGE) list.appendChild(waNudgeCard());
 
     if (S.awaitingReply && !S.ended) {
       var typing = el("div", "row");
       // The dots stand in for a reply that has not arrived, so they take
       // the direction the conversation is being held in.
       attr(typing, { "data-me": "0", dir: dir });
-      var t = el("div", "typ");
-      attr(t, { "aria-label": T.waitingAi });
-      t.appendChild(el("i"));
-      t.appendChild(el("i"));
-      t.appendChild(el("i"));
+      // Where the reply will land, shaped like it (Omer, 15.12). The line under it speaks for it.
+      var t = el("div", "skb");
+      attr(t, { "aria-hidden": "true" });
+      t.appendChild(el("i", "skl"));
+      t.appendChild(el("i", "skl"));
       typing.appendChild(t);
       list.appendChild(typing);
+      // Looking for products: two card shapes where the cards will land; never for an order question.
+      if (S.botSearched) {
+        var cardsRow = el("div", "row skc-row");
+        attr(cardsRow, { "data-me": "0", dir: dir, "aria-hidden": "true" });
+        for (var sc = 0; sc < 2; sc++) {
+          var skc = el("div", "skc");
+          skc.appendChild(el("i", "skl skc-im"));
+          skc.appendChild(el("i", "skl skc-ti"));
+          skc.appendChild(el("i", "skl skc-bt"));
+          cardsRow.appendChild(skc);
+        }
+        list.appendChild(cardsRow);
+      }
+      // ★ The line sits where the dots were, the last row (Omer, 15.12), and says what the bot is doing.
+      var known = S.botPhase && Object.prototype.hasOwnProperty.call(T.phase, S.botPhase.phase) ? S.botPhase.phase : "working";
+      var line = el("div", "row onit");
+      attr(line, { "data-me": "0", dir: dir, role: "status", "aria-live": "polite", "data-phase": known });
+      line.appendChild(el("span", "onit-t", T.phase[known]));
+      list.appendChild(line);
     }
 
     clear(body).appendChild(list);
     scrollToEnd();
   }
 
+  /**
+   * ★★ Quick replies (Omer, 03.12; Backend's contract): a bot message may
+   * carry `quickReplies: string[]`. Its chips show under the LATEST message
+   * only, and only while the visitor has sent nothing after it; a tap sends
+   * the chip's words as the visitor's own message, and the chips are gone
+   * (its pending row, then its echo, is "sent something after it").
+   * The welcome questions' look (.sug-b). Whatever else arrives draws nothing.
+   */
+  var MAX_QUICK_REPLIES = 6;
+  var MAX_QUICK_REPLY_CHARS = 40;
+  function quickRepliesOf(m) {
+    if (!m || m.direction !== "OUTBOUND") return [];
+    // Backend stores them in the message's metadata and surfaces them beside it.
+    var raw = Array.isArray(m.quickReplies) ? m.quickReplies
+      : m.metadata && Array.isArray(m.metadata.quickReplies) ? m.metadata.quickReplies : null;
+    if (!raw) return [];
+    var out = [];
+    raw.forEach(function (q) {
+      if (typeof q !== "string") return;
+      var t = q.trim();
+      if (t && t.length <= MAX_QUICK_REPLY_CHARS && out.length < MAX_QUICK_REPLIES) out.push(t);
+    });
+    return out;
+  }
+
+  function quickRepliesRow() {
+    if (S.ended || S.pending.length || !S.messages.length) return null;
+    // The server writes one reply as its text and then its cards, two
+    // messages (seen on dev, 03.12): the chips ride on the text, so a card
+    // message after it must not hide them. Anything else after it does.
+    var i = S.messages.length - 1;
+    while (i > 0 && isCardMessage(S.messages[i])) i--;
+    var options = quickRepliesOf(S.messages[i]);
+    if (!options.length) return null;
+    var row = el("div", "qr");
+    attr(row, { dir: dir });
+    options.forEach(function (q) {
+      // Each chip reads in its own language, as the welcome questions do.
+      var b = directedEl("button", "sug-b qr-b", q);
+      attr(b, { type: "button" });
+      on(b, "click", function () {
+        track("quick_reply_clicked");
+        submit(q);
+      });
+      row.appendChild(b);
+    });
+    return row;
+  }
+
+  /** A bot message that is only product cards (a reply's carousel). */
+  function isCardMessage(m) {
+    return !!(m && m.direction === "OUTBOUND" && m.commerce && m.commerce.products && m.commerce.products.length);
+  }
+
   function messageRow(m, sameAuthorAsPrevious) {
     var row = el("div", "row");
     attr(row, { "data-me": m.direction === "INBOUND" ? "1" : "0" });
+    if (S.fadeIn && S.fadeIn[m.id]) {
+      attr(row, { "data-in": "1" });
+      delete S.fadeIn[m.id];
+    }
 
     if (m.direction === "OUTBOUND" && m.author && !sameAuthorAsPrevious) {
       // An agent called "דנה" and one called "Dana" belong on opposite
       // sides of their own label.
-      row.appendChild(directedEl("div", "who", m.author));
+      // A person's own name as sent; the AI's through aiName (never "Store Assistant").
+      var who = m.authorKind === "agent" ? String(m.author) : aiName(m.author);
+      if (who) row.appendChild(directedEl("div", "who", who));
     }
     if (m.commerce && m.commerce.products && m.commerce.products.length) {
       row.appendChild(
         m.commerce.products.length > 1
-          ? carousel(m.commerce)
-          : productCard(m.commerce.products[0], m.commerce.addToCartEnabled),
+          ? carousel(m.commerce, m.id)
+          : productCard(m.commerce.products[0], m.commerce.addToCartEnabled, false, m.id),
       );
       // Re-renders are frequent (every new message repaints the list);
       // the impression is the message, not the paint.
@@ -2124,16 +2938,119 @@ window.__gotchaShopifyChatApp = function (boot) {
     // `m.locale` is the server's own statement about this message's
     // language when it has one (a translated or generated reply knows);
     // otherwise the text decides.
-    if (m.body) row.appendChild(directedEl("div", "bub", m.body, m.locale));
+    // Links are said in a few words, the visitor's own as well as a reply's
+    // (Omer, 29.11): a link a visitor pasted opens too, safely.
+    var pic = imageOf(m);
+    if (pic) row.appendChild(picture(pic));
+    var vid = videoOf(m);
+    if (vid) row.appendChild(movie(vid));
+    if (m.body) row.appendChild(linkedEl("div", "bub", m.body, m.locale));
     return row;
+  }
+
+  /**
+   * A message's image: its mediaUrl when it is an image, https or this
+   * server's own path only (`safeUrl`), never a data: or javascript: link.
+   */
+  function imageOf(m) {
+    if (!m || !m.mediaUrl) return null;
+    var kind = String(m.messageType || "").toLowerCase();
+    if (kind && kind !== "image" && kind !== "sticker") return null;
+    return mediaUrlOf(m);
+  }
+
+  /** A video message's url, by the same rules as an image's (02.12). */
+  function videoOf(m) {
+    if (!m || !m.mediaUrl) return null;
+    if (String(m.messageType || "").toLowerCase() !== "video") return null;
+    return mediaUrlOf(m);
+  }
+
+  function mediaUrlOf(m) {
+    // Relative paths are the server's own (its stored uploads), read from its origin.
+    var url = null;
+    try { url = new URL(m.mediaUrl, API || window.location.origin); } catch (e) { url = null; }
+    if (!url) return null;
+    var own = false;
+    try { own = url.origin === new URL(API).origin; } catch (e) { own = false; }
+    return url.protocol === "https:" || own ? url.toString() : null;
+  }
+
+  /**
+   * A video plays where it is, only when tapped: controls, inline on iOS
+   * (never full screen by itself), only its first frame and length fetched
+   * until then, never autoplay and never muted-autoplay.
+   */
+  function movie(url) {
+    var v = document.createElement("video");
+    v.className = "vid";
+    attr(v, { src: url, controls: "", playsinline: "", "webkit-playsinline": "", preload: "metadata", "aria-label": T.vidAlt });
+    v.autoplay = false;
+    return v;
+  }
+
+  function picture(url) {
+    var img = document.createElement("img");
+    img.className = "pic";
+    attr(img, { src: url, alt: T.imgAlt, loading: "lazy", referrerpolicy: "no-referrer" });
+    return img;
+  }
+
+  function visitorTurns() {
+    var n = S.pending.length;
+    S.messages.forEach(function (m) { if (m.direction === "INBOUND") n++; });
+    return n;
+  }
+
+  function waHandoverCard() {
+    var card = el("div", "wa-ho");
+    attr(card, { dir: dir, "data-act": "wa-handover" });
+    card.appendChild(el("div", "", T.waHandoverLine));
+    var acts = el("div", "wa-acts");
+    var go = el("button", "go", T.waHandoverBtn);
+    attr(go, { type: "button", "data-act": "wa-handover-go" });
+    on(go, "click", function () { track("whatsapp_handover_tap"); continueOnWhatsapp("", "handover"); });
+    acts.appendChild(go);
+    card.appendChild(acts);
+    return card;
+  }
+
+  function waNudgeCard() {
+    var card = el("div", "wa-ho");
+    attr(card, { dir: dir, "data-act": "wa-nudge" });
+    card.appendChild(el("div", "", T.waNudgeLine));
+    var acts = el("div", "wa-acts");
+    var go = el("button", "go", T.waNudgeGo);
+    attr(go, { type: "button", "data-act": "wa-nudge-go" });
+    on(go, "click", function () { S.nudgeOff = true; track("whatsapp_nudge_tap"); continueOnWhatsapp(""); });
+    var no = el("button", "", T.waNudgeNo);
+    attr(no, { type: "button", "data-act": "wa-nudge-no" });
+    on(no, "click", function () { S.nudgeOff = true; track("whatsapp_nudge_dismissed"); render(); });
+    acts.appendChild(go);
+    acts.appendChild(no);
+    card.appendChild(acts);
+    return card;
   }
 
   function pendingRow(p) {
     var row = el("div", "row");
     attr(row, { "data-me": "1" });
-    row.appendChild(directedEl("div", "bub", p.body));
+    if (p.preview) row.appendChild(picture(p.preview));
+    if (p.body) row.appendChild(directedEl("div", "bub", p.body));
     // The status line is widget chrome, so it follows the widget.
-    row.appendChild(attr(el("div", "mst", p.failed ? T.failed : "· · ·"), { dir: dir }));
+    if (p.failed && p.file && !p.error) {
+      // A failed image: one retry icon, named, and no sentence (Omer, 02.12).
+      var again = el("button", "rty");
+      attr(again, { type: "button", "aria-label": T.imgRetry, title: T.imgRetry, "data-act": "retry-image" });
+      again.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.3-5.6M4 4v4h4"/></svg>';
+      on(again, "click", function () { p.failed = false; render(); deliver(p); });
+      row.appendChild(again);
+      return row;
+    }
+    var status = p.failed ? p.error || T.failed : p.file && !p.mediaUrl ? T.imgSending : "· · ·";
+    row.appendChild(attr(el("div", "mst", status), { dir: dir }));
+    // A refusal the server will repeat (too big, not an image) is said, not retried.
+    if (p.failed && p.error) return row;
     if (p.failed) {
       var retry = el("button", "lnk", T.retry);
       attr(retry, { type: "button" });
@@ -2171,7 +3088,7 @@ window.__gotchaShopifyChatApp = function (boot) {
    *   when a variant is already resolved. Anything else belongs on the
    *   single card the shopper lands on after choosing.
    */
-  function productCard(product, addToCartAllowed, compact) {
+  function productCard(product, addToCartAllowed, compact, messageId) {
     var card = el("div", "card");
     // The card is CHROME. Its layout follows the widget, not the message
     // it happens to sit under, so an English-titled product inside a
@@ -2181,22 +3098,84 @@ window.__gotchaShopifyChatApp = function (boot) {
     attr(card, { dir: dir });
     // ★ A carousel card that needs a choice opens its own options in place
     // (Omer, 2026-10-25: a variable product showed no way to buy at all).
-    var expanded = false;
-    var vState = {
+    var grid = optionGrid(product);
+    /*
+     * ★ KEPT BY MESSAGE AND PRODUCT (dev rig 09.12): every new message rebuilds
+     *   the list, and a successful add is followed by the server's cross-sell
+     *   message - the rebuilt card started from scratch: no "added", the picks
+     *   and quantity gone. The state outlives the card; `repaint` always
+     *   points at the card on screen, so an add that finishes after a rebuild
+     *   paints the live card, not the one it started on.
+     */
+    var stateKey = messageId != null ? String(messageId) + ":" + String(product.productId) : null;
+    var kept = stateKey ? cardStates[stateKey] : null;
+    var vState = kept || {
+      // A carousel card that opened its options stays open.
+      expanded: false,
       variantId: initialVariant(product),
+      // One value per option row while the card is a grid; null until the shopper (or the server's choice) picks.
+      picks: null,
       quantity: 1,
       busy: false,
       done: false,
       error: null,
     };
+    if (stateKey && !kept) cardStates[stateKey] = vState;
+    vState.repaint = function () { paint(); };
+    if (grid && !vState.picks) {
+      var seeded = findVariant(product, vState.variantId);
+      var named = !seeded ? namedOptions(product, grid) : null;
+      vState.picks = grid.columns.map(function (col, i) { return seeded ? seeded.options[i] : named ? named[i] : null; });
+      // Every row named and the variant exists: it is the choice, as a selectedVariantId would be.
+      if (named) {
+        var whole = matchPicks(product, vState.picks);
+        if (whole && whole.available) vState.variantId = whole.variantId;
+      }
+    }
+    // The chosen colour's picture leads (Omer, 09.12), when the store sends one per variant.
+    function pictureUrl(variant) {
+      var own = variant ? httpsImage(variant.imageUrl) : null;
+      if (own) return own;
+      if (grid && grid.colour !== -1 && vState.picks[grid.colour] != null) {
+        var ci = grid.colour;
+        for (var i = 0; i < product.variants.length; i++) {
+          var v = product.variants[i];
+          var url = v.options[ci] === vState.picks[ci] ? httpsImage(v.imageUrl) : null;
+          if (url) return url;
+        }
+      }
+      return safeUrl(product.imageUrl);
+    }
 
     function paint() {
       clear(card);
-      var compactNow = compact && !expanded;
+      var compactNow = compact && !vState.expanded;
       var variant = findVariant(product, vState.variantId);
 
       var top = el("div", "card-top");
-      var imgUrl = safeUrl(product.imageUrl);
+      /*
+       * ★ THE CARD (Omer, 15.12): the picture on top, square, as large as the
+       *   card; one row under it, the title on one line and the price at the
+       *   other end; one button. The picture is the way to the product page.
+       *   Its corners carry the discount and "sold out" (no line of their own).
+       */
+      var href = safeUrl(product.productUrl);
+      // The picture's box holds the link, its corner badges and the "similar" button side by side:
+      // a button inside a link is neither (it breaks the tap and what a screen reader hears).
+      var media = el("div", "card-mw");
+      function productLink(className, label) {
+        var a = el(href ? "a" : "div", className);
+        if (href) {
+          attr(a, { href: href, target: "_top", rel: "noopener" });
+          if (label) attr(a, { "aria-label": label });
+          on(a, "click", function () { track("product_clicked", { productId: product.productId }); });
+        }
+        return a;
+      }
+      var pic = productLink("card-lk", product.title + " - " + T.viewProduct);
+      media.appendChild(pic);
+      top.appendChild(media);
+      var imgUrl = pictureUrl(variant);
       if (imgUrl) {
         var img = document.createElement("img");
         img.className = "card-im";
@@ -2207,25 +3186,38 @@ window.__gotchaShopifyChatApp = function (boot) {
         // a merchant's own auditing tools will look for.
         img.setAttribute("loading", "lazy");
         img.setAttribute("decoding", "async");
-        on(img, "error", function () { img.remove(); });
-        top.appendChild(img);
+        on(img, "error", function () {
+          // A badge needs its corner: a broken picture leaves the plain tile.
+          if (img.parentNode) img.parentNode.replaceChild(el("div", "card-im"), img);
+        });
+        pic.appendChild(img);
       } else {
-        top.appendChild(el("div", "card-im"));
+        pic.appendChild(el("div", "card-im"));
       }
 
       var info = el("div", "card-in");
       // A product title is the merchant's, in whatever language they sell
       // in - never assumed to match the shopper's.
-      info.appendChild(directedEl("div", "card-ti", product.title));
+      var titleLink = productLink("card-ti", null);
+      setDirectedText(titleLink, product.title);
+      // The full title on hover, where one line cuts it.
+      attr(titleLink, { title: product.title });
+      info.appendChild(titleLink);
 
       // Prices, discounts and the row that holds them are LTR whatever
       // language surrounds them: "₪120.00" reversed is not a price, and a
       // "-25%" whose minus sign has migrated is a price rise.
       var priceRow = el("div", "card-pr");
       attr(priceRow, { dir: "ltr" });
-      var price = variant && variant.price != null ? variant.price : product.price;
-      var wasPrice =
-        variant && variant.compareAtPrice != null ? variant.compareAtPrice : product.compareAtPrice;
+      // A chosen variant with its own price is the whole truth (Backend 720e84cd7): its own strike or none,
+      // never the product's - a product's "was" over a variant that is not on sale is a false sale.
+      var ownPrice = !!(variant && variant.price != null);
+      var price = ownPrice ? variant.price : product.price;
+      var wasPrice = ownPrice
+        ? variant.compareAtPrice
+        : variant && variant.compareAtPrice != null
+          ? variant.compareAtPrice
+          : product.compareAtPrice;
       // A store that prices at render time whose page could not be read: no
       // number (it may be the full price during a sale), a link to the site's.
       if (product.priceOnSite === true && price == null) {
@@ -2234,27 +3226,36 @@ window.__gotchaShopifyChatApp = function (boot) {
         if (siteHref) attr(onSite, { href: siteHref, target: "_blank", rel: "noopener" });
         attr(priceRow, { dir: "auto" });
         priceRow.appendChild(onSite);
+      } else if (product.priceFrom === true && !(variant && variant.price != null)) {
+        /*
+         * ★ "FROM" (card task, 2026-12-09): a variable product whose variations
+         *   differ in price comes with the lowest and priceFrom. The word and
+         *   the price are one group in the shopper's direction ("החל מ־ ₪80"
+         *   reads right to left, "From $80" left to right), inside the LTR row
+         *   that keeps the price beside its struck-through original. Once a
+         *   variant is chosen its own price is exact, and the word goes.
+         */
+        var fromGroup = el("span", "pr-from-g");
+        attr(fromGroup, { dir: lang === "he" ? "rtl" : "ltr" });
+        fromGroup.appendChild(el("span", "pr-from", T.priceFrom));
+        fromGroup.appendChild(ltrAtom("pr", money(price, product.currency)));
+        priceRow.appendChild(fromGroup);
       } else {
         priceRow.appendChild(ltrAtom("pr", money(price, product.currency)));
       }
       if (price != null && wasPrice && Number(wasPrice) > Number(price)) {
         priceRow.appendChild(ltrAtom("pr-was", money(wasPrice, product.currency)));
-        priceRow.appendChild(ltrAtom("tag tag-sale", "-" +
-          Math.round((1 - Number(price) / Number(wasPrice)) * 100) + "%"));
+        var off = discountPercent(price, wasPrice);
+        if (off) media.appendChild(el("span", "card-off", T.discount.replace("{n}", String(off))));
       }
       info.appendChild(priceRow);
 
       var purchasable = variant ? variant.available : product.available;
-      if (!purchasable) info.appendChild(el("span", "tag tag-out", T.soldOut));
-      if (product.published === false) info.appendChild(el("span", "tag tag-dr", T.notPublished));
+      if (!purchasable) media.appendChild(el("span", "tag tag-out card-tag", T.soldOut));
+      else if (product.published === false) media.appendChild(el("span", "tag tag-dr card-tag", T.notPublished));
 
       top.appendChild(info);
       card.appendChild(top);
-
-      // The "why this one" line is written by the AI employee in the
-      // shopper's language, so it resolves its own direction rather than
-      // inheriting the card's.
-      if (product.reason) card.appendChild(directedEl("div", "why", product.reason));
 
       // Variant picker. A product with real options never gets an
       // arbitrary variant chosen for the shopper - Add to Cart stays
@@ -2271,35 +3272,70 @@ window.__gotchaShopifyChatApp = function (boot) {
       var needsChoice = product.variants.length > 1;
       // Nothing chosen yet on a card that sells: the chips are the way in, and say so.
       var mustPick = needsChoice && !variant && addToCartAllowed && features.addToCart;
-      if (needsChoice && !compactNow) {
-        var opts = el("div", "opts");
-        if (mustPick) attr(opts, { "data-need": "1" });
-        // One line over the chips that says what to pick ("בחרו מידה וצבע"),
-        // never a generic label plus a second hint saying the same.
-        var pickWords = optionWords(product).pick;
-        opts.appendChild(el("div", "opt-l", pickWords));
-        var chips = el("div", "chips");
-        attr(chips, { role: "group", "aria-label": pickWords });
-        product.variants.forEach(function (v) {
-          var chip = el("button", "chip", v.title);
-          attr(chip, {
-            type: "button",
-            "aria-pressed": v.variantId === vState.variantId ? "true" : "false",
-          });
-          if (!v.available) {
-            chip.disabled = true;
-            attr(chip, { "aria-label": v.title + " - " + T.soldOut });
-          }
-          on(chip, "click", function () {
-            vState.variantId = v.variantId;
+      if (needsChoice && !compactNow && grid) {
+        /*
+         * ★ ONE ROW PER OPTION (Omer, 2026-12-09): 4 colours x 7 sizes drew 28
+         *   chips. Each row picks one value; the values together are the
+         *   variant. A value no in-stock variant has, with the other rows'
+         *   picks, is struck and off. Colour values with a hex are dots, the
+         *   chosen one named after the row's label.
+         */
+        var gOpts = el("div", "opts");
+        attr(gOpts, { "data-grid": "1" });
+        if (mustPick) attr(gOpts, { "data-need": "1" });
+        // The dots first, then the selects, then the button (Omer's card, 15.12): a store that lists
+        // its size attribute before its colour (Pandora 1425 on demo2) drew the select above the dots.
+        var order = grid.columns.map(function (c, k) { return k; });
+        order.sort(function (a, b) { return (grid.columns[b].colour ? 1 : 0) - (grid.columns[a].colour ? 1 : 0) || a - b; });
+        order.forEach(function (i) {
+          var col = grid.columns[i];
+          var row = el("div", "og");
+          function pick(value) {
+            vState.picks[i] = value;
+            var match = matchPicks(product, vState.picks);
+            vState.variantId = match ? match.variantId : null;
             vState.error = null;
             vState.done = false;
-            track("variant_selected", { productId: product.productId });
+            if (match) track("variant_selected", { productId: product.productId });
             paint();
-          });
-          chips.appendChild(chip);
+          }
+          // No label line over the dots (Omer, 15.12): the ring on the chosen one, its tooltip and label say it.
+          if (col.colour) {
+            row.appendChild(swatchRow(col.name, col.values.map(function (value) {
+              return { value: value, hex: col.hex[value] || null, open: valueOpen(product, vState.picks, i, value) };
+            }), vState.picks[i], pick, vState.allColours, function () { vState.allColours = true; paint(); }));
+          } else {
+            row.appendChild(optionSelect(col.name, SIZE_NAME.test(col.name) ? T.openSize : col.name, col.values.map(function (value) {
+              return { value: value, text: value, open: valueOpen(product, vState.picks, i, value) };
+            }), vState.picks[i], pick));
+          }
+          gOpts.appendChild(row);
         });
-        opts.appendChild(chips);
+        card.appendChild(gOpts);
+      } else if (needsChoice && !compactNow) {
+        var opts = el("div", "opts");
+        if (mustPick) attr(opts, { "data-need": "1" });
+        var words = optionWords(product);
+        var oneName = (product.optionNames || []).length === 1 ? String(product.optionNames[0]) : "";
+        function pickVariant(variantId) {
+          vState.variantId = variantId;
+          vState.error = null;
+          vState.done = false;
+          track("variant_selected", { productId: product.productId });
+          paint();
+        }
+        if (oneName && COLOUR_NAME.test(oneName)) {
+          opts.appendChild(swatchRow(oneName, product.variants.map(function (v) {
+            var hex = v.swatch && typeof v.swatch.hex === "string" ? v.swatch.hex.trim() : "";
+            return { value: v.variantId, text: v.title, hex: HEX_VALUE.test(hex) ? hex : null, open: v.available };
+          }), vState.variantId, pickVariant, vState.allColours, function () { vState.allColours = true; paint(); }));
+        } else {
+          // Its first line says what to choose: one option by name ("בחירת מידה"); a list of combinations, all of them ("בחרו מידה וצבע").
+          var several = (product.optionNames || []).length > 1;
+          opts.appendChild(optionSelect(oneName || words.pick, several ? words.pick : words.open, product.variants.map(function (v) {
+            return { value: v.variantId, text: v.title, open: v.available };
+          }), vState.variantId, pickVariant));
+        }
         card.appendChild(opts);
       }
 
@@ -2311,23 +3347,8 @@ window.__gotchaShopifyChatApp = function (boot) {
         !variant.requiresSellingPlan &&
         product.published !== false;
 
-      if (canAdd && !compactNow) {
-        var qtyRow = el("div", "qty");
-        var minus = el("button", "qty-b", "−");
-        attr(minus, { type: "button", "aria-label": T.quantity + " −" });
-        minus.disabled = vState.quantity <= 1;
-        var qtyVal = el("span", "qty-v", String(vState.quantity));
-        attr(qtyVal, { "aria-live": "polite", "aria-label": T.quantity + " " + vState.quantity });
-        var plus = el("button", "qty-b", "+");
-        attr(plus, { type: "button", "aria-label": T.quantity + " +" });
-        plus.disabled = vState.quantity >= 10;
-        on(minus, "click", function () { vState.quantity = Math.max(1, vState.quantity - 1); paint(); });
-        on(plus, "click", function () { vState.quantity = Math.min(10, vState.quantity + 1); paint(); });
-        qtyRow.appendChild(minus);
-        qtyRow.appendChild(qtyVal);
-        qtyRow.appendChild(plus);
-        card.appendChild(qtyRow);
-      }
+      // No stepper (Omer, 15.12: the choices, then the button): one goes in; the store's cart changes how many.
+      vState.quantity = 1;
 
       var acts = el("div", "acts");
       // In a carousel, only offer Add to Cart when there is genuinely
@@ -2343,7 +3364,7 @@ window.__gotchaShopifyChatApp = function (boot) {
         var choose = el("button", "btn btn-p", optionWords(product).open);
         attr(choose, { type: "button", "data-act": "choose-options" });
         on(choose, "click", function () {
-          expanded = true;
+          vState.expanded = true;
           paint();
         });
         acts.appendChild(choose);
@@ -2352,17 +3373,39 @@ window.__gotchaShopifyChatApp = function (boot) {
         var add = el("button", "btn btn-p", vState.busy ? T.adding : T.addToCart);
         attr(add, { type: "button" });
         add.disabled = !canAdd || vState.busy;
-        on(add, "click", function () { addToCart(product, vState, paint); });
+        on(add, "click", function () { addToCart(product, vState, function () { vState.repaint(); }); });
         acts.appendChild(add);
       }
-      var view = el("a", "btn btn-s", T.viewProduct);
-      var href = safeUrl(product.productUrl);
-      if (href) {
-        attr(view, { href: href, target: "_top", rel: "noopener" });
-        on(view, "click", function () { track("product_clicked", { productId: product.productId }); });
+      // One button: when nothing here can add it, the way to its page is the button.
+      if (!acts.firstChild) {
+        var view = el("a", "btn btn-p", T.viewProduct);
+        if (href) {
+          attr(view, { href: href, target: "_top", rel: "noopener" });
+          on(view, "click", function () { track("product_clicked", { productId: product.productId }); });
+        }
+        acts.appendChild(view);
       }
-      acts.appendChild(view);
       card.appendChild(acts);
+
+      // ★★ "Similar items" (Omer, 03.12): the server finds them and posts them
+      // into the conversation as a carousel. ★ Since 15.12 a round button on
+      // the picture's bottom-left, in every direction (the badges are on top).
+      if (offerSimilar(product)) {
+        // Kept by product, not by card: every new message repaints the list
+        // with new cards, and a search under way must still read as one.
+        var sim = similarState(product);
+        var simBtn = el("button", "card-sim");
+        // After a failure the same button asks again, and says so to a screen reader.
+        var simLabel = sim.error || T.similarItems;
+        attr(simBtn, { type: "button", "data-act": sim.error ? "similar-retry" : "similar", "aria-label": simLabel, title: simLabel });
+        simBtn.innerHTML = SIMILAR_ICON;
+        if (sim.busy) attr(simBtn, { "aria-busy": "true" });
+        simBtn.disabled = sim.busy;
+        on(simBtn, "click", function () { findSimilar(product); });
+        media.appendChild(simBtn);
+        // A failure says what went wrong under the card; the button asks again.
+        if (sim.error) card.appendChild(directedEl("div", "sim-err", sim.error));
+      }
 
       if (vState.done) {
         var ok = el("div", "cart-ok");
@@ -2402,6 +3445,29 @@ window.__gotchaShopifyChatApp = function (boot) {
    * actually be bought, and only fall back when there is genuinely
    * nothing being chosen on the shopper's behalf.
    */
+  /*
+   * ★ WHAT THE SHOPPER ALREADY SAID (Supervisor, demo2 15.12): "בזהב? במידה
+   *   17", the bot confirmed both, and the card opened with nothing chosen.
+   *   `selectedVariantId` names a whole variant; `selectedOptions`
+   *   ({ "צבע": "זהב" }, any subset of the rows) names what was said even when
+   *   it is not a whole one. A name or value the card does not have is
+   *   dropped, never guessed: null per row, or null when nothing matched.
+   */
+  function namedOptions(product, grid) {
+    var so = product.selectedOptions;
+    if (!so || typeof so !== "object" || Array.isArray(so)) return null;
+    var byName = {};
+    Object.keys(so).forEach(function (k) { if (typeof so[k] === "string") byName[String(k).trim().toLowerCase()] = so[k].trim(); });
+    var any = false;
+    var picks = grid.columns.map(function (col) {
+      var v = byName[String(col.name).trim().toLowerCase()];
+      if (v == null || col.values.indexOf(v) === -1) return null;
+      any = true;
+      return v;
+    });
+    return any ? picks : null;
+  }
+
   function initialVariant(product) {
     var chosen = product.selectedVariantId ? findVariant(product, product.selectedVariantId) : null;
     if (chosen && chosen.available && !chosen.requiresSellingPlan) return chosen.variantId;
@@ -2431,6 +3497,256 @@ window.__gotchaShopifyChatApp = function (boot) {
     return null;
   }
 
+  /**
+   * ★★ Similar items (Omer, 03.12; Backend's contract): POST
+   * {base}/products/similar {productId}. With matches the server appends a
+   * product message (today's `commerce` shape), pushes it on the socket and
+   * answers { data: { message } }; it is folded in here too, so it shows at
+   * once whichever arrives first. Nothing similar ({ message: null }), or a
+   * product the store's index does not hold: the button goes for that
+   * product. Offered only when the server says the route exists
+   * (`features.similarItems`), so an older server never shows it.
+   */
+  var similar = {}; // productId -> { busy, error, none }
+  var cardStates = {}; // messageId:productId -> the card's picks, quantity and add state
+  var similarOff = false;
+  function similarState(product) {
+    var key = String(product.productId);
+    return similar[key] || (similar[key] = { busy: false, error: null, none: false });
+  }
+  function offerSimilar(product) {
+    return features.similarItems === true && features.productMessaging !== false && !similarOff &&
+      !!product && product.productId != null && !similarState(product).none;
+  }
+
+  function findSimilar(product) {
+    var sim = similarState(product);
+    // No "already looking" check here: the render below swaps the card for
+    // one whose button is disabled, so a second tap has nothing to land on.
+    sim.busy = true;
+    sim.error = null;
+    track("similar_items_clicked", { productId: product.productId });
+    // The dots: the store is looking, the way it does before a reply.
+    // Ours to clear only if we started them: a reply already awaited keeps its dots.
+    var dots = !S.awaitingReply;
+    if (dots) startAwaiting();
+    render();
+    api("/products/similar", { productId: product.productId })
+      .then(function (res) {
+        var d = (res && res.data) || {};
+        sim.busy = false;
+        if (dots) S.awaitingReply = false;
+        if (d.message && d.message.id) {
+          ingest(typeof boot.normalize === "function" ? boot.normalize([d.message]) : [d.message], true);
+        } else {
+          sim.none = true;
+        }
+        render();
+      })
+      .catch(function (err) {
+        sim.busy = false;
+        if (dots) S.awaitingReply = false;
+        var body = err && err.body;
+        var code = body && (typeof body.error === "string" ? body.error : body.error && body.error.code);
+        if (err && err.status === 429) {
+          S.rateLimited = true;
+        } else if (code === "product_not_found" || code === "invalid_product") {
+          // Nothing to find from this one, now or on a second try.
+          sim.none = true;
+        } else if (code === "product_messaging_disabled") {
+          // The merchant turned product cards off since this page opened:
+          // no card offers it again (Backend eb76810da's 403).
+          similarOff = true;
+        } else {
+          sim.error = T.similarFailed;
+        }
+        render();
+      });
+  }
+
+  /**
+   * The discount on a card's corner (Omer, 03.12): whole percent, rounded
+   * down, and none under MIN_DISCOUNT - "2% off" is noise, not a sale.
+   * The epsilon keeps 120 of 150 at 20, not the float's 19.999.
+   */
+  var MIN_DISCOUNT = 5;
+  function discountPercent(price, wasPrice) {
+    var now = Number(price);
+    var was = Number(wasPrice);
+    if (!isFinite(now) || !isFinite(was) || was <= 0 || now < 0 || now >= was) return 0;
+    var off = Math.floor(((was - now) / was) * 100 + 1e-9);
+    return off >= MIN_DISCOUNT ? off : 0;
+  }
+
+  var COLOUR_NAME = /colou?r|צבע|couleur|farbe/i;
+  var SIZE_NAME = /size|מידה|גודל|taille|talla|größe|grösse/i;
+  // Only a plain hex is ever drawn, and only as a style value (never markup).
+  var HEX_VALUE = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
+
+  /**
+   * One row of round colour dots that scrolls sideways, in the widget's
+   * direction. A value with no colour the card can draw is a small word in
+   * the same row. A value nothing in stock has is struck and off.
+   * entries: [{ value, text?, hex, open }]; text is the shown name (value when absent).
+   */
+  var SWATCHES_SHOWN = 4;
+  // A magnifier with a small spark: "find more like this" (Omer, 15.12). Fixed markup, nothing from the server.
+  var SIMILAR_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="M15 15l4.5 4.5"/><path class="spk" d="M18.5 3.2l.7 1.6 1.6.7-1.6.7-.7 1.6-.7-1.6-1.6-.7 1.6-.7z"/></svg>';
+  function swatchRow(name, entries, chosen, onPick, all, onMore) {
+    var rowEl = el("div", "sws");
+    attr(rowEl, { role: "group", "aria-label": name });
+    /*
+     * ★ FOUR, THEN "+N" (Omer, 15.12): one dot that opens the whole row in
+     *   place. Never "+1" (the dot it hides takes the same room), and never
+     *   with the chosen colour behind it.
+     */
+    var chosenAt = -1;
+    entries.forEach(function (e, k) { if (e.value === chosen) chosenAt = k; });
+    var shown = entries;
+    if (!all && entries.length > SWATCHES_SHOWN + 1 && chosenAt < SWATCHES_SHOWN) shown = entries.slice(0, SWATCHES_SHOWN);
+    shown.forEach(function (e) {
+      var text = e.text != null ? e.text : e.value;
+      // A colour the card cannot draw is a neutral dot, named by its tooltip and label (never a word in the row).
+      var b = el("button", "sw");
+      var c = el("span", e.hex ? "sw-c" : "sw-c sw-none");
+      attr(c, { "aria-hidden": "true" });
+      if (e.hex) c.style.backgroundColor = e.hex;
+      b.appendChild(c);
+      attr(b, { "aria-label": text, title: text });
+      attr(b, { type: "button", "aria-pressed": chosen === e.value ? "true" : "false" });
+      if (!e.open) {
+        b.disabled = true;
+        attr(b, { "aria-label": text + " (" + T.soldOut + ")" });
+      }
+      on(b, "click", function () { onPick(e.value); });
+      rowEl.appendChild(b);
+    });
+    if (shown.length < entries.length) {
+      // "+3", drawn left to right: in a Hebrew row it would read "3+".
+      var more = el("button", "sw-more", "+" + (entries.length - shown.length));
+      attr(more, { type: "button", dir: "ltr", "aria-expanded": "false" });
+      on(more, "click", function () {
+        // The card before the repaint: the row this button sits in is gone after it.
+        var cardEl = rowEl.closest ? rowEl.closest(".card") : null;
+        onMore();
+        // Focus lands on the first colour it opened, not back at the top of the page.
+        var row = cardEl ? cardEl.querySelector(".sws") : null;
+        var opened = row ? row.querySelectorAll(".sw")[SWATCHES_SHOWN] : null;
+        if (opened) opened.focus();
+      });
+      rowEl.appendChild(more);
+    }
+    // A row wider than the card scrolls: the cut edge fades, so a half dot reads as "more this way".
+    function measure() {
+      var max = rowEl.scrollWidth - rowEl.clientWidth;
+      attr(rowEl, { "data-more": max - Math.abs(rowEl.scrollLeft) > 4 ? "1" : null });
+    }
+    on(rowEl, "scroll", measure);
+    setTimeout(measure, 0);
+    return rowEl;
+  }
+
+
+  /**
+   * A native select: the phone draws its own list. The first line names what
+   * to choose and cannot be chosen; a value nothing in stock has says so and is off.
+   * entries: [{ value, text, open }]
+   */
+  function optionSelect(name, placeholder, entries, chosen, onPick) {
+    var wrap = el("span", "sel");
+    var s = el("select", "sel-s");
+    attr(s, { "aria-label": name, "data-empty": chosen == null ? "1" : null });
+    var first = el("option", null, placeholder);
+    first.value = "";
+    first.disabled = true;
+    s.appendChild(first);
+    entries.forEach(function (e) {
+      var o = el("option", null, e.open ? e.text : e.text + " (" + T.soldOut + ")");
+      o.value = e.value;
+      if (!e.open) o.disabled = true;
+      s.appendChild(o);
+    });
+    s.value = chosen == null ? "" : String(chosen);
+    // The entry's own value back (a variant id can be a number; a select's value is always a string).
+    on(s, "change", function () {
+      for (var k = 0; k < entries.length; k++) if (String(entries[k].value) === s.value) return onPick(entries[k].value);
+    });
+    wrap.appendChild(s);
+    return wrap;
+  }
+
+  /**
+   * A product the card can draw as one row per option, or null for today's
+   * chips. Only when it is unambiguous: two or more option names, every
+   * variant naming exactly one value per option, no combination twice, and
+   * no value in two rows (a Woo variation lists its attributes in its own
+   * order and drops an "any" one; either breaks one of these, and the chips
+   * stay).
+   */
+  function optionGrid(product) {
+    var names = product.optionNames || [];
+    var variants = product.variants || [];
+    if (names.length < 2 || variants.length < 2) return null;
+    var columns = names.map(function (name) {
+      return { name: String(name), values: [], hex: {}, colour: COLOUR_NAME.test(String(name)) };
+    });
+    var combos = {};
+    var rowOf = {};
+    for (var k = 0; k < variants.length; k++) {
+      var o = variants[k].options;
+      if (!Array.isArray(o) || o.length !== names.length) return null;
+      for (var i = 0; i < o.length; i++) {
+        if (typeof o[i] !== "string" || !o[i]) return null;
+        if (rowOf[o[i]] !== undefined && rowOf[o[i]] !== i) return null;
+        rowOf[o[i]] = i;
+        var col = columns[i];
+        if (col.values.indexOf(o[i]) === -1) col.values.push(o[i]);
+        var hex = variants[k].swatch && typeof variants[k].swatch.hex === "string" ? variants[k].swatch.hex.trim() : "";
+        if (col.colour && !col.hex[o[i]] && /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(hex)) col.hex[o[i]] = hex;
+      }
+      var key = JSON.stringify(o);
+      if (combos[key]) return null;
+      combos[key] = true;
+    }
+    var colour = -1;
+    for (var c = 0; c < columns.length; c++) if (columns[c].colour) { colour = c; break; }
+    return { columns: columns, colour: colour };
+  }
+
+  /** Whether an in-stock variant has `value` in row `row` and every other row's pick. */
+  function valueOpen(product, picks, row, value) {
+    return product.variants.some(function (v) {
+      if (!v.available || v.options[row] !== value) return false;
+      for (var j = 0; j < picks.length; j++) {
+        if (j !== row && picks[j] != null && v.options[j] !== picks[j]) return false;
+      }
+      return true;
+    });
+  }
+
+  /** The variant every row's pick names, once each row has one. */
+  function matchPicks(product, picks) {
+    for (var j = 0; j < picks.length; j++) if (picks[j] == null) return null;
+    for (var k = 0; k < product.variants.length; k++) {
+      var v = product.variants[k];
+      var all = true;
+      for (var i = 0; i < picks.length; i++) if (v.options[i] !== picks[i]) { all = false; break; }
+      if (all) return v;
+    }
+    return null;
+  }
+
+  /** A variant's own picture: https only, anything else is no picture. */
+  function httpsImage(raw) {
+    if (typeof raw !== "string" || !raw) return null;
+    try {
+      var u = new URL(raw);
+      return u.protocol === "https:" ? u.toString() : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
   function findVariant(product, variantId) {
     if (!variantId) return null;
     for (var i = 0; i < (product.variants || []).length; i++) {
@@ -2456,14 +3772,14 @@ window.__gotchaShopifyChatApp = function (boot) {
     strip.scrollLeft += dir === "rtl" ? -delta : delta;
   }
 
-  function carousel(commerce) {
+  function carousel(commerce, messageId) {
     var wrap = el("div", "car");
     var strip = el("div", "car-tr");
     // The strip is chrome: it lays out in the widget's direction so the
     // first recommendation is at the edge a shopper starts reading from.
     attr(strip, { role: "group", "aria-label": T.next, tabindex: "0", dir: dir });
     commerce.products.forEach(function (p) {
-      strip.appendChild(productCard(p, commerce.addToCartEnabled, true));
+      strip.appendChild(productCard(p, commerce.addToCartEnabled, true, messageId));
     });
 
     // Keyboard: the strip itself is focusable and arrow keys scroll it,
@@ -2477,6 +3793,8 @@ window.__gotchaShopifyChatApp = function (boot) {
     });
 
     var nav = el("div", "car-nav");
+    // In the widget's direction: in Hebrew "previous" (›) sits on the right and "next" (‹) on the left, pointing outward.
+    attr(nav, { dir: dir });
     // The chevrons point along the reading order, so "previous" is the
     // one aiming back toward the start edge whichever side that is.
     var prev = el("button", "car-n", dir === "rtl" ? "›" : "‹");
@@ -2485,6 +3803,10 @@ window.__gotchaShopifyChatApp = function (boot) {
     attr(next, { type: "button", "aria-label": T.next, "data-act": "carousel-next" });
     on(prev, "click", function () { scrollStrip(strip, -1); });
     on(next, "click", function () { scrollStrip(strip, 1); });
+    // ‹ and › are mirrored glyphs: inside a Hebrew row each draws as the other, and both pointed inward.
+    // Drawn left to right, each points the way its button moves.
+    attr(prev, { dir: "ltr" });
+    attr(next, { dir: "ltr" });
     nav.appendChild(prev);
     nav.appendChild(next);
 
@@ -2515,13 +3837,22 @@ window.__gotchaShopifyChatApp = function (boot) {
    * the merchant's own cart, no Admin credential anywhere near the page,
    * and no order created from chat.
    */
+  /**
+   * How long an add may take before the card says the store did not answer
+   * (Teva Market, 2026-11-24: the server validated five adds and the visitor
+   * saw nothing at all). A store that answers later still turns the card to
+   * "added", so it never says "failed" over a line that is in the cart.
+   */
+  var ADD_TIMEOUT_MS = 10000;
+
   function addToCart(product, vState, repaint) {
     vState.busy = true;
     vState.error = null;
     repaint();
     track("add_to_cart_attempted", { productId: product.productId });
 
-    api("/cart/validate", {
+    var timedOut = false;
+    var adding = api("/cart/validate", {
       productId: product.productId,
       variantId: vState.variantId,
       quantity: vState.quantity,
@@ -2556,7 +3887,27 @@ window.__gotchaShopifyChatApp = function (boot) {
             return j;
           });
         });
-      })
+      });
+    var timer = null;
+    var deadline = new Promise(function (resolve, reject) {
+      timer = setTimeout(function () {
+        timedOut = true;
+        var e = new Error("unavailable");
+        e.timedOut = true;
+        reject(e);
+      }, ADD_TIMEOUT_MS);
+    });
+    // The store answered after the card said it did not: the truth wins.
+    adding.then(function () {
+      clearTimeout(timer);
+      if (!timedOut) return;
+      vState.error = null;
+      vState.done = true;
+      repaint();
+      notifyThemeCartChanged();
+    }, function () { clearTimeout(timer); });
+
+    Promise.race([adding, deadline])
       .then(function () {
         vState.busy = false;
         vState.done = true;
@@ -2752,6 +4103,7 @@ window.__gotchaShopifyChatApp = function (boot) {
       S.conversationId = data.conversationId;
       if (S.conversationId) store.set("conversation", S.conversationId);
       S.handedOver = !!data.isHandedOver;
+      setAiReplies(data.aiReplies);
       S.ended = data.status === "CLOSED";
       ingest(data.messages || []);
       connectRealtime();
@@ -2766,7 +4118,15 @@ window.__gotchaShopifyChatApp = function (boot) {
    * await is what popup blockers block. If it is blocked anyway, the link is
    * shown in the chat to tap.
    */
-  function continueOnWhatsapp(text) {
+  function continueOnWhatsapp(text, reason) {
+    // "phone": no window and no link - the form, carrying what was typed.
+    if (WA_PHONE) { openWaForm(text); return; }
+    openWaLink(text, reason);
+  }
+
+  /** The code link (wa.me with the one-time code): "code" mode, and phone mode's way back. */
+  function openWaLink(text, reason) {
+    if (typeof boot.whatsappHandoff !== "function") return;
     var w = null;
     try { w = window.open("", "_blank"); } catch (e) { w = null; }
     if (text) {
@@ -2776,7 +4136,12 @@ window.__gotchaShopifyChatApp = function (boot) {
       render();
     }
     ensureConversation()
-      .then(function () { return boot.whatsappHandoff({ locale: lang, text: text || undefined }); })
+      .then(function () {
+        var ask = { locale: lang, text: text || undefined };
+        // "handover": the server's prefilled text says a נציג אנושי continues there.
+        if (reason) ask.reason = reason;
+        return boot.whatsappHandoff(ask);
+      })
       .then(function (data) {
         var url = data && data.url;
         if (!url) throw new Error("unavailable");
@@ -2810,14 +4175,134 @@ window.__gotchaShopifyChatApp = function (boot) {
     S.conversationId = null;
     S.awaitingReply = false;
     S.handedOver = false;
+    S.aiReplies = true;
     S.ended = false;
     S.error = null;
     S.rateLimited = false;
     S.waLink = null;
+    S.waForm = null;
+    S.nudgeOff = false;
+    setDraft(null);
     S.lastCursor = null;
     S.phase = "welcome";
     shownProducts = {};
     render();
+  }
+
+  /** The leave-your-number form, in the chat where the link note sits. */
+  function openWaForm(text) {
+    if (S.waForm && !S.waForm.sent) return;
+    S.waForm = { text: text || "", phone: "", busy: false, error: null, sent: false };
+    render();
+    var input = body.querySelector(".wa-form input");
+    if (input) input.focus();
+  }
+
+  function waForm() {
+    var f = S.waForm;
+    var card = el("form", "wa-form");
+    attr(card, { "data-act": "wa-form", dir: dir, novalidate: "" });
+    card.appendChild(el("div", "", T.waPhoneAsk));
+    var label = el("label", "", T.waPhoneLabel);
+    var input = document.createElement("input");
+    attr(input, { type: "tel", inputmode: "tel", autocomplete: "tel", name: "phone", dir: "ltr" });
+    input.value = f.phone;
+    input.disabled = f.busy;
+    on(input, "input", function () { f.phone = input.value; });
+    label.appendChild(input);
+    card.appendChild(label);
+    var consent = el("p", "wa-consent", T.waPhoneConsent.replace("{business}", BUSINESS));
+    card.appendChild(consent);
+    if (f.error) {
+      var err = el("p", "wa-err", f.error);
+      attr(err, { role: "alert" });
+      card.appendChild(err);
+    }
+    var acts = el("div", "wa-acts");
+    var send = el("button", "", f.busy ? T.waPhoneSending : T.waPhoneSend);
+    attr(send, { type: "submit", "data-act": "wa-send" });
+    send.disabled = f.busy;
+    var cancel = el("button", "", T.waPhoneCancel);
+    attr(cancel, { type: "button", "data-act": "wa-cancel" });
+    cancel.disabled = f.busy;
+    on(cancel, "click", function () { S.waForm = null; render(); });
+    acts.appendChild(send);
+    acts.appendChild(cancel);
+    card.appendChild(acts);
+    if (WA_BOTH) {
+      // The visitor's other way: the code link, carrying what they typed.
+      // openWaLink opens its window inside this click.
+      var other = el("a", "wa-other", T.waOpenLink);
+      attr(other, { href: "#", "data-act": "wa-link" });
+      if (f.busy) attr(other, { "aria-disabled": "true" });
+      on(other, "click", function (e) {
+        e.preventDefault();
+        if (f.busy) return;
+        var text = f.text;
+        S.waForm = null;
+        openWaLink(text);
+      });
+      card.appendChild(other);
+    }
+    on(card, "submit", function (e) { e.preventDefault(); sendWaPhone(consent.textContent || ""); });
+    return card;
+  }
+
+  /**
+   * "Sent" means queued to Meta; a later delivery failure is not reported
+   * back (Backend). So the code link stays one tap away under it.
+   */
+  function waSentNote() {
+    var note = el("div", "wa-note", T.waPhoneSent + " ");
+    attr(note, { role: "status" });
+    if (typeof boot.whatsappHandoff === "function") {
+      var a = el("a", "", T.waOpenLink);
+      attr(a, { href: "#", "data-act": "wa-link" });
+      on(a, "click", function (e) { e.preventDefault(); openWaLink(""); });
+      note.appendChild(a);
+    }
+    return note;
+  }
+
+  /**
+   * Sends the number. The server normalises it and has the business's own
+   * number write to the visitor - in the SAME conversation (W1), so nothing
+   * here opens a window or follows a link.
+   */
+  function sendWaPhone(consentText) {
+    var f = S.waForm;
+    if (!f || f.busy) return;
+    var phone = String(f.phone || "").trim();
+    if (!phone) { f.error = T.waPhoneInvalid; render(); return; }
+    f.busy = true;
+    f.error = null;
+    render();
+    ensureConversation()
+      .then(function () {
+        return boot.whatsappPhoneHandoff({ locale: lang, phone: phone, text: f.text || undefined, consentText: consentText });
+      })
+      .then(function () {
+        f.busy = false;
+        f.sent = true;
+        render();
+        track("whatsapp_phone_handoff");
+      })
+      .catch(function (e) {
+        f.busy = false;
+        var status = e && e.status;
+        var code = e && e.message;
+        // 409 not_available: no longer "phone" (or the number opted out). Its
+        // body carries the code link: shown in the chat, no second call.
+        if (status === 409 && e.data && e.data.url) {
+          S.waForm = null;
+          showWaNote(e.data.url, true);
+          return;
+        }
+        f.error = code === "invalid_phone" || status === 400 || status === 422
+          ? T.waPhoneInvalid
+          : status === 429 ? T.waPhoneRateLimited : T.waPhoneFailed;
+        render();
+      });
   }
 
   function showWaNote(url, blocked) {
@@ -2843,7 +4328,8 @@ window.__gotchaShopifyChatApp = function (boot) {
 
   function submit(text) {
     var body = String(text || "").trim();
-    if (!body || S.ended) return;
+    var draft = S.draft;
+    if ((!body && !draft) || S.ended) return;
     // The WhatsApp look: "write here and we continue on WhatsApp".
     if (LOOK === "whatsapp" && WA_ON) {
       textarea.value = "";
@@ -2852,9 +4338,20 @@ window.__gotchaShopifyChatApp = function (boot) {
       return;
     }
     var entry = { clientId: clientId(), body: body, failed: false };
+    if (draft) {
+      entry.file = draft.file;
+      entry.preview = draft.preview;
+      setDraft(null);
+    }
     S.pending.push(entry);
     S.phase = "active";
-    S.awaitingReply = true;
+    // The dots and "typing" stand for the bot composing a reply. Once the
+    // conversation is with a person the bot does not answer, so they would
+    // promise a reply nobody is writing (Omer, 28.11).
+    // Nor when nobody's bot answers this conversation: the dots would promise a
+    // reply for ever (GOTCHA's own widget showed them for 15 minutes, 02.12).
+    if (!S.handedOver && S.aiReplies) startAwaiting();
+    else S.awaitingReply = false;
     S.rateLimited = false;
     textarea.value = "";
     autoGrow();
@@ -2864,13 +4361,25 @@ window.__gotchaShopifyChatApp = function (boot) {
   }
 
   function deliver(entry) {
+    entry.error = null;
     ensureConversation()
       .then(function () {
-        return api("/message", {
-          body: entry.body,
-          clientId: entry.clientId,
-          context: boot.context,
+        // An image goes up first; a retry after a failed send keeps the upload.
+        if (!entry.file || entry.mediaUrl) return null;
+        return boot.upload(entry.file, token()).then(function (res) {
+          var d = (res && res.data) || res || {};
+          if (!d.url) throw new Error("upload_failed");
+          entry.mediaUrl = d.url;
+          render();
         });
+      })
+      .then(function () {
+        var payload = { body: entry.body, clientId: entry.clientId, context: boot.context };
+        if (entry.mediaUrl) {
+          payload.mediaUrl = entry.mediaUrl;
+          payload.messageType = "image";
+        }
+        return api("/message", payload);
       })
       .then(function (res) {
         // The server's word on the conversation's language (W10); null keeps it.
@@ -2884,10 +4393,25 @@ window.__gotchaShopifyChatApp = function (boot) {
         // the shopper staring at a typing indicator forever.
         setTimeout(catchUp, 1500);
         setTimeout(catchUp, 6000);
+        // A conversation nobody holds turns aiReplies false only once the
+        // visitor's message is 15s old (Backend's grace for routing): one more read.
+        setTimeout(catchUp, AI_GRACE_REREAD_MS);
       })
       .catch(function (err) {
         S.awaitingReply = false;
-        if (err && err.status === 429) {
+        if (entry.file && !entry.mediaUrl) {
+          // The upload's refusal, in words: the server's own limit, never ours.
+          entry.failed = true;
+          entry.error = imageRefusal(err);
+          if (err && err.status === 429) S.rateLimited = true;
+          // An expired session (Backend 02.12): Shopify answers 401, the site 404
+          // { error: "session" }. Start again, as a text does, so the retry can work.
+          var said = (err && (err.data || err.body)) || {};
+          if (err && (err.status === 401 || (err.status === 404 && said.error === "session"))) {
+            store.del("session");
+            store.del("conversation");
+          }
+        } else if (err && err.status === 429) {
           S.rateLimited = true;
           entry.failed = true;
         } else if (err && err.status === 401) {
@@ -2907,13 +4431,60 @@ window.__gotchaShopifyChatApp = function (boot) {
   // One line until the visitor actually needs more, then bounded. The
   // ceiling must match the stylesheet's max-height or the two disagree
   // and the textarea grows past a scrollbar it cannot show.
-  var TA_MIN = 38;
-  var TA_MAX = 104;
+  var TA_MIN = LOOK === "whatsapp" ? 38 : 34;
+  // Four lines of 22px and the field's padding in the GOTCHA look (mockup 9).
+  var TA_MAX = LOOK === "whatsapp" ? 104 : 100;
 
   function autoGrow() {
     textarea.style.height = "auto";
     textarea.style.height = Math.max(TA_MIN, Math.min(TA_MAX, textarea.scrollHeight)) + "px";
-    sendBtn.disabled = !textarea.value.trim();
+    sendBtn.disabled = !textarea.value.trim() && !S.draft;
+  }
+
+  function megabytes(bytes) {
+    var mb = Number(bytes) / (1024 * 1024);
+    return mb >= 10 || Math.round(mb) === mb ? String(Math.round(mb)) : mb.toFixed(1);
+  }
+
+  /** Why an image cannot go, from the server's answer (413 carries its `max`). */
+  function imageRefusal(err) {
+    var status = err && err.status;
+    var data = (err && (err.data || err.body)) || {};
+    if (status === 413) return T.imgTooBig.replace("{max}", megabytes(Number(data.max) > 0 ? data.max : IMG && IMG.maxBytes));
+    if (status === 415) return T.imgType;
+    // Anything else: no words, only the retry (Omer, 02.12).
+    return null;
+  }
+
+  /** A chosen file: checked against the server's types and size, then shown to send. */
+  function chooseImage(file) {
+    if (!file || !IMG) return;
+    S.imgError = null;
+    if (IMG.types.indexOf(String(file.type || "").toLowerCase()) === -1) S.imgError = T.imgType;
+    else if (file.size > IMG.maxBytes) S.imgError = T.imgTooBig.replace("{max}", megabytes(IMG.maxBytes));
+    if (S.imgError) { setDraft(null); return; }
+    var preview = null;
+    try { preview = URL.createObjectURL(file); } catch (e) { preview = null; }
+    setDraft({ file: file, preview: preview });
+    textarea.focus();
+  }
+
+  function setDraft(draft) {
+    S.draft = draft;
+    clear(draftBox);
+    draftBox.hidden = !draft;
+    if (draft) {
+      S.imgError = null;
+      if (draft.preview) draftBox.appendChild(attr(document.createElement("img"), { src: draft.preview, alt: "" }));
+      var remove = el("button", "", T.imgRemove);
+      attr(remove, { type: "button", "data-act": "remove-image" });
+      on(remove, "click", function () { setDraft(null); textarea.focus(); });
+      draftBox.appendChild(remove);
+    }
+    imgErr.textContent = S.imgError || "";
+    imgErr.hidden = !S.imgError;
+    attr(textarea, { placeholder: draft ? T.imgCaption : LOOK === "whatsapp" ? T.waPlaceholder : T.placeholder });
+    autoGrow();
   }
 
   on(textarea, "input", autoGrow);
@@ -2936,7 +4507,7 @@ window.__gotchaShopifyChatApp = function (boot) {
     ensureConversation()
       .then(function () { return api("/handoff", {}); })
       .then(function () {
-        S.handedOver = true;
+        markHandedOver();
         render();
       })
       // Refused (the button is off, a session that is not theirs) or failed:
@@ -3029,6 +4600,7 @@ window.__gotchaShopifyChatApp = function (boot) {
           S.conversationId = data.conversationId || S.conversationId;
           if (S.conversationId) store.set("conversation", S.conversationId);
           S.handedOver = !!data.isHandedOver;
+          setAiReplies(data.aiReplies);
           S.ended = data.status === "CLOSED";
           S.phase = (data.messages || []).length ? "active" : "welcome";
           ingest(data.messages || []);

@@ -114,7 +114,38 @@ export const VoiceSchema = z.object({
     .partial()
     .default({})
     .describe("One rule per situation, from the agents' own replies; empty when there is no evidence"),
+  /** What the voice left out of the business's habits, and why (for the owner; never in a customer prompt). */
+  critique: z
+    .preprocess((v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string" && x.trim()).slice(0, 8).map((x: string) => x.trim().slice(0, 240)) : []), z.array(z.string()).max(8))
+    .default([])
+    .describe("What the business does that hurts service or sales, left out of the voice"),
 });
+
+/**
+ * Held in code, whatever the model wrote (2026-12-15, Support: a learned voice said "עד 5 מילים" and "אני מזכה אותך"):
+ * a line that sets a word limit, or that makes a refund, credit, compensation or discount a habit, is dropped from
+ * the guidance and the situation rules. The measured length line is added separately, with the engine's floor.
+ */
+const WORD_LIMIT_RE = /(?:עד|לא\s+יותר\s+מ|מקסימום|לכל\s+היותר|פחות\s+מ)[-\s]*\d+\s*מילים|\d+\s*מילים\s*(?:לכל\s+היותר|מקסימום)|\b(?:up to|no more than|under|at most|max(?:imum)?|fewer than|less than)\s+\d+\s+words\b|\b\d+\s+words\s+(?:max(?:imum)?|or (?:less|fewer))\b/iu;
+const COMMITMENT_RE = /(?<![\p{L}])(?:מזכה|מזכים|אזכה|נזכה|זיכוי|החזר\s+כספי|פיצוי|מפצה|נפצה|הנחה|מבטיח|מבטיחה)(?![\p{L}])|\b(?:refunds?|refunding|credit(?:ing)? you|compensat\w*|discounts?|i promise|we promise)\b/iu;
+export function voiceLineAllowed(line: string): boolean {
+  return !WORD_LIMIT_RE.test(line) && !COMMITMENT_RE.test(line);
+}
+export function criticisedVoice<T extends { guidance: string; situations?: Record<string, string | undefined>; critique?: string[] }>(voice: T): T {
+  const dropped: string[] = [];
+  const guidance = String(voice.guidance ?? "").split("\n").filter((l) => {
+    const ok = voiceLineAllowed(l);
+    if (!ok && l.trim()) dropped.push(l.trim().replace(/^-\s*/, ""));
+    return ok;
+  }).join("\n");
+  const situations: Record<string, string> = {};
+  for (const [k, v] of Object.entries(voice.situations ?? {})) {
+    if (typeof v !== "string") continue;
+    if (voiceLineAllowed(v)) situations[k] = v;
+    else { situations[k] = ""; dropped.push(v.trim()); }
+  }
+  return { ...voice, guidance, situations, critique: [...(voice.critique ?? []), ...dropped.map((d) => `left out: ${d}`.slice(0, 240))].slice(0, 12) };
+}
 
 export const VOICE_SYSTEM_PROMPT = `You are given MEASURED statistics about how one business writes to its customers: which emoji it uses and how often, how it opens and closes conversations, which phrases it repeats, and the length and rhythm of its messages. Every number was counted over the business's own sent messages.
 
@@ -125,14 +156,19 @@ RULES
 - Keep the guidance under ${GUIDANCE_ASK} characters: at most 12 dash-prefixed lines, the most important first. Each situation rule and the summary under 300 characters.
 - Write the guidance as short dash-prefixed lines, each one actionable. "Open with היי followed by the customer's first name" is an instruction. "Friendly and warm" is not.
 - Be specific about frequency. There is a real difference between emoji in 8% of messages and in 22%, and an agent told simply to "use emoji" will overdo it. State roughly how often, in the guidance.
-- Match the length. If the median message is 3 words, say that replies are short and that long paragraphs would be out of character.
+- Match the length in words, not in numbers: if the median message is 3 words, say that replies are short and that long paragraphs would be out of character, never as a word limit (see CRITIQUE).
 - Some counted lines are automated templates rather than a person writing (an away-message, an order confirmation). Say so when the numbers suggest it, and separate "how the automation sounds" from "how a person here sounds".
 - If a phrase is a fragment of a longer canned message, quote the useful part rather than the fragment.
 - greetingExample and closingExample must be written in the business's own language and style, reusing its actual words where the counts show them.
 - situations: when the input has a section of customer -> agent pairs, write ONE rule per situation (opening, price, out_of_stock, shipping, complaint, closing) describing what these agents DO in it: what they say first, how long, which words, whether they ask anything. A rule, never a quoted message (two or three of their words are fine). Leave a situation empty when it has no evidence.
-- Register is the brand's: warmth, endearments, emoji, slang, length, whatever the agents actually do. The grammatical gender of address is not: the business addresses customers neutrally, so describe endearments and warmth without turning them into gendered verbs.
+- CRITIQUE, DON'T COPY (2026-12-15, Support). You describe the business at its best, not its habits. Keep what is the brand: language, warmth, endearments, emoji, openings, slang. Leave out what hurts service or sales, and write the better practice instead:
+  - Never a word limit. Short is fine, but every reply answers the customer's question in full. Do not write "up to N words" or "keep it under N words"; the reply length is measured and added separately.
+  - Never a commitment as a style: a refund, a credit, compensation, a discount, a promise to do something for this customer ("I'm crediting you", "I'll send it today"). Those are the business's decisions, not its voice.
+  - Where the agents answer and stop, add what a good salesperson does: after the answer, one helpful next step (a fitting product, the link, or one question that moves the purchase on).
+  - Put what you left out, and why, in "critique" (a short list for the owner; never shown to customers).
+- Register is the brand's: warmth, endearments, emoji, slang, whatever the agents actually do. The grammatical gender of address is not: the business addresses customers neutrally, so describe endearments and warmth without turning them into gendered verbs.
 
-Reply with ONLY a JSON object: {"guidance":"- ...\\n- ...","summary":"...","emojiPalette":["..."],"greetingExample":"...","closingExample":"...","situations":{"opening":"...","price":"...","out_of_stock":"...","shipping":"...","complaint":"...","closing":"..."}}`;
+Reply with ONLY a JSON object: {"guidance":"- ...\\n- ...","summary":"...","critique":["..."],"emojiPalette":["..."],"greetingExample":"...","closingExample":"...","situations":{"opening":"...","price":"...","out_of_stock":"...","shipping":"...","complaint":"...","closing":"..."}}`;
 
 /** Below this there is not enough writing to characterise anyone. */
 export const MIN_VOICE_MESSAGES = 50;
@@ -200,16 +236,24 @@ export async function runBrandVoiceStage(args: {
   });
 
   const language = await tenantPromptLanguage(tenantId);
-  const voice = await structuredCall({
+  const voiceRaw = await structuredCall({
     tenantId,
     importId,
     schema: VoiceSchema,
     system: VOICE_SYSTEM_PROMPT + languageDirective(language),
     user: `${renderVoiceStats(stats)}\n\n${renderSituationEvidence(pairs)}`,
     feature: "historical_brand_voice",
+    tier: "voice",
     maxTokens: 2000,
   });
+  // Critique, don't copy: what is left is the business at its best; guidance with no line left means nothing usable.
+  const criticised = voiceRaw ? criticisedVoice(voiceRaw) : null;
+  const voice = criticised && criticised.guidance.trim() ? criticised : null;
 
+  if (voiceRaw && !voice) {
+    await recordEvent(importId, "BRAND_VOICE", "PARTIAL", "every guidance line was a word limit or a commitment", { messagesAnalyzed: stats.messagesAnalyzed });
+    return { ok: true, detail: { stats: true, guidance: false } };
+  }
   if (!voice) {
     await recordEvent(importId, "BRAND_VOICE", "PARTIAL", "counted the evidence but could not render guidance", {
       messagesAnalyzed: stats.messagesAnalyzed,

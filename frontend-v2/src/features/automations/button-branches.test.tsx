@@ -152,17 +152,27 @@ describe('★★ A7: what the trigger’s channels allow', () => {
     expect(rules('message_received', ['WHATSAPP'])).toEqual({
       whatsapp: true,
       meta: false,
+      commentInstagram: false,
       links: true,
     });
     expect(rules('message_received', ['INSTAGRAM'])).toEqual({
       whatsapp: false,
       meta: true,
+      commentInstagram: false,
       links: true,
     });
     expect(rules('message_received')).toMatchObject({ whatsapp: true, meta: true, links: true });
   });
   it('★ a comment’s private reply, or only email and web chat: no link buttons', () => {
     expect(rules('comment_received').links).toBe(false);
+    expect(rules('comment_received', ['INSTAGRAM', 'MESSENGER']).links).toBe(false);
+    expect(rules('comment_received', ['MESSENGER']).links).toBe(false);
+  });
+  it('★★ a comment automation on Instagram alone: links, under its own rule (Backend 15.12)', () => {
+    expect(rules('comment_received', ['INSTAGRAM'])).toMatchObject({
+      commentInstagram: true,
+      links: true,
+    });
     expect(rules('message_received', ['EMAIL', 'WEBCHAT']).links).toBe(false);
   });
 });
@@ -256,15 +266,19 @@ describe('★★ the canvas and the step’s panel', () => {
     expect(screen.queryByTestId('add-b-next')).toBeNull();
   });
 
-  it('★★ a button made a link: a link field, no branch for it, and it says why', () => {
-    show(
-      fresh([
-        { id: 'yes', type: 'reply', title: 'Yes' },
-        { id: 'site', type: 'reply', title: 'Site' },
-      ]),
+  it('★★ "+ Link button" adds a link: named so on it, a link field, no branch for it, and it says why', () => {
+    show(fresh([{ id: 'yes', type: 'reply', title: 'Yes' }]));
+    expect(screen.queryByTestId('inspector-button-type-0')).toBeNull();
+    expect(screen.getByTestId('inspector-button-kind-0')).toHaveTextContent(
+      automationsMessages.inspector.buttonKind.reply,
     );
-    fireEvent.change(screen.getByTestId('inspector-button-type-1'), { target: { value: 'url' } });
-    expect(screen.getByTestId('inspector-button-url-1')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('inspector-add-link'));
+    expect(screen.getByTestId('inspector-button-kind-1')).toHaveTextContent(
+      automationsMessages.inspector.buttonKind.url,
+    );
+    expect(screen.getByLabelText(automationsMessages.inspector.buttonUrl)).toBe(
+      screen.getByTestId('inspector-button-url-1'),
+    );
     expect(screen.getByTestId('inspector-button-note-1')).toHaveTextContent(en.linkNoBranch);
     expect(screen.queryByTestId('add-b-btn:site')).toBeNull();
   });
@@ -277,7 +291,8 @@ describe('★★ the canvas and the step’s panel', () => {
       ]),
     );
     expect(screen.getByTestId('inspector-button-problem')).toHaveTextContent(en.linkAlone);
-    fireEvent.change(screen.getByTestId('inspector-button-type-0'), { target: { value: 'url' } });
+    fireEvent.click(screen.getByTestId('inspector-button-remove-0'));
+    fireEvent.click(screen.getByTestId('inspector-add-link'));
     expect(screen.getByTestId('inspector-button-problem')).toHaveTextContent(en.oneLink);
     expect(screen.getByTestId('inspector-button-rules')).toHaveTextContent(en.whatsapp);
   });
@@ -311,6 +326,55 @@ describe('★★ the canvas and the step’s panel', () => {
     expect(screen.getByTestId('inspector-button-note-0')).toHaveTextContent(en.badUrl);
   });
 
+  it('★★ a comment automation on Instagram alone: links allowed, and its own rule (Backend 15.12)', () => {
+    show(
+      automation(
+        [
+          {
+            id: 'b',
+            type: 'send_buttons',
+            data: {
+              text: 'Pick',
+              buttons: [
+                { id: 'y', type: 'reply', title: 'Y' },
+                { id: 'l', type: 'url', title: 'Shop', url: 'https://a.example' },
+              ],
+            },
+          },
+        ],
+        [{ id: 'e1', source: 't', target: 'b', sourceHandle: null }],
+        { type: 'comment_received', config: { channels: ['INSTAGRAM'] } },
+      ),
+    );
+    expect(screen.getByTestId('inspector-add-link')).toBeInTheDocument();
+    expect(screen.queryByTestId('inspector-button-problem')).toBeNull();
+    const rules = screen.getByTestId('inspector-button-rules');
+    expect(rules).toHaveTextContent(en.commentInstagram);
+    expect(rules).not.toHaveTextContent(en.meta);
+  });
+
+  it('★★ a comment automation with Messenger too: no "+ Link button", and a link already there is said', () => {
+    show(
+      automation(
+        [
+          {
+            id: 'b',
+            type: 'send_buttons',
+            data: {
+              text: 'Pick',
+              buttons: [{ id: 'l', type: 'url', title: 'Shop', url: 'https://a.example' }],
+            },
+          },
+        ],
+        [{ id: 'e1', source: 't', target: 'b', sourceHandle: null }],
+        { type: 'comment_received', config: { channels: ['INSTAGRAM', 'MESSENGER'] } },
+      ),
+    );
+    expect(screen.queryByTestId('inspector-add-link')).toBeNull();
+    expect(screen.getByTestId('inspector-add-option')).toBeInTheDocument();
+    expect(screen.getByTestId('inspector-button-problem')).toHaveTextContent(en.noLinks);
+  });
+
   it('★ a comment automation: reply buttons only, said', () => {
     show(
       automation(
@@ -325,7 +389,7 @@ describe('★★ the canvas and the step’s panel', () => {
         { type: 'comment_received', config: {} },
       ),
     );
-    expect(screen.queryByTestId('inspector-button-type-0')).toBeNull();
+    expect(screen.queryByTestId('inspector-add-link')).toBeNull();
     expect(screen.getByTestId('inspector-button-rules')).toHaveTextContent(en.noLinks);
   });
 

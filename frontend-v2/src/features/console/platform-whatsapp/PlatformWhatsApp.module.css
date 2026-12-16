@@ -130,7 +130,7 @@
     font-size: var(--font-size-meta);
     line-height: normal;
     color: var(--text-primary);
-    resize: vertical;
+    resize: block;
   }
 
   .editor:focus-visible {

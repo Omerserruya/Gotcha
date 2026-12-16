@@ -17,6 +17,7 @@
  * and must not leak billing or configuration state.
  */
 
+import { latestPhase } from "@chatcenter/shared/src/lib/visitor-phase";
 import { aiRepliesFor } from "../services/visitor-ai-replies";
 import { readUpload, storeVisitorImage, rememberVisitorImage, visitorImageFor, visitorImagesFeature, IMAGE_PLACEHOLDER } from "../services/visitor-image.service";
 import { Router, Request, Response, NextFunction } from "express";
@@ -500,6 +501,8 @@ router.post("/conversation", conversationLimiter, async (req: Request, res: Resp
         // Whether the bot answers here (2026-12-02, shared visitorAiReplies); absent is true.
         aiReplies: await aiRepliesFor(session.tenantId, conversation as any),
         messages,
+        // What the bot is doing now, for a widget whose socket is blocked (2026-12-15): or null when no turn runs.
+        phase: await latestPhase(conversation.id),
       },
     });
   } catch (err) {
@@ -740,6 +743,8 @@ router.get("/messages", pollLimiter, async (req: Request, res: Response) => {
         isHandedOver: conversation.isHandedOver,
         aiReplies: await aiRepliesFor(session.tenantId, conversation as any),
         messages,
+        // What the bot is doing now, for a widget whose socket is blocked (2026-12-15): or null when no turn runs.
+        phase: await latestPhase(conversation.id),
       },
     });
   } catch (err) {

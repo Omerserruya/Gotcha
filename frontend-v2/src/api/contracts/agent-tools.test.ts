@@ -24,7 +24,12 @@ describe('★★ a new value from the server never rejects the read', () => {
       tools: [{ name: 't', risk: 'catastrophic', level: 'sometimes' }],
     });
     expect(parsed.status).toBe('UNKNOWN');
-    expect(parsed.tools[0]).toMatchObject({ risk: 'UNKNOWN', level: 'UNKNOWN', isNew: false, gone: false });
+    expect(parsed.tools[0]).toMatchObject({
+      risk: 'UNKNOWN',
+      level: 'UNKNOWN',
+      isNew: false,
+      gone: false,
+    });
     expect(parsed.auth).toEqual({ kind: 'none', headerName: null });
   });
 
@@ -41,11 +46,23 @@ describe('★★ a new value from the server never rejects the read', () => {
       ],
     });
     expect(mcpFailureOf(parsed.lastErrorCode)).toBe('protocol');
-    expect(mcpServerSchema.parse({ id: 's', name: 'n', url: 'u', auth: { kind: 'bearer', hasSecret: true } }).hasSecret).toBe(true);
+    expect(
+      mcpServerSchema.parse({
+        id: 's',
+        name: 'n',
+        url: 'u',
+        auth: { kind: 'bearer', hasSecret: true },
+      }).hasSecret,
+    ).toBe(true);
     // The contract doc's name for GOTCHA's reason.
     expect(
-      mcpServerSchema.parse({ id: 's', name: 'n', url: 'u', status: 'REJECTED', rejectReason: 'Private address' })
-        .rejectionReason,
+      mcpServerSchema.parse({
+        id: 's',
+        name: 'n',
+        url: 'u',
+        status: 'REJECTED',
+        rejectReason: 'Private address',
+      }).rejectionReason,
     ).toBe('Private address');
     expect(parsed.tools.map((t) => [t.risk, t.isNew, t.gone])).toEqual([
       ['money', true, false],
@@ -83,8 +100,16 @@ describe('★★ the four risks decide what may run on its own', () => {
 });
 
 describe('★★ an edit that goes back to GOTCHA', () => {
-  const stored = { url: 'https://a.example/mcp', auth: { kind: 'header' as const, headerName: 'X-Key' } };
-  const same = { url: 'https://a.example/mcp', authKind: 'header' as const, headerName: 'X-Key', secret: '' };
+  const stored = {
+    url: 'https://a.example/mcp',
+    auth: { kind: 'header' as const, headerName: 'X-Key' },
+  };
+  const same = {
+    url: 'https://a.example/mcp',
+    authKind: 'header' as const,
+    headerName: 'X-Key',
+    secret: '',
+  };
 
   it('a new name alone does not (nothing here carries the name)', () => {
     expect(editNeedsApproval(stored, same)).toBe(false);
@@ -144,13 +169,16 @@ describe('codes and slugs', () => {
 
 describe('★ an absent field degrades like an unknown one', () => {
   it('a tool with no risk or level, and a custom tool with no riskLevel, still parse', () => {
-    expect(mcpServerSchema.parse({ id: 's', name: 'n', url: 'u', tools: [{ name: 't' }] }).tools[0]).toMatchObject({
+    expect(
+      mcpServerSchema.parse({ id: 's', name: 'n', url: 'u', tools: [{ name: 't' }] }).tools[0],
+    ).toMatchObject({
       risk: 'UNKNOWN',
       level: 'UNKNOWN',
     });
     expect(mcpServerSchema.parse({ id: 's', name: 'n', url: 'u' }).status).toBe('UNKNOWN');
     expect(
-      customApiToolSchema.parse({ id: 'c', slug: 's', name: 'n', urlTemplate: 'https://a.example' }).riskLevel,
+      customApiToolSchema.parse({ id: 'c', slug: 's', name: 'n', urlTemplate: 'https://a.example' })
+        .riskLevel,
     ).toBe('UNKNOWN');
   });
 });

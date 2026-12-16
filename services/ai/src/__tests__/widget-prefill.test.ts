@@ -31,7 +31,7 @@ vi.mock("@chatcenter/shared", async (importOriginal) => {
   };
 });
 vi.mock("../services/shopify-live-chat.service", () => ({ listChannels: async () => [], saveChannelConfig: async () => undefined }));
-vi.mock("../services/ai.service", () => ({ generateResponse: vi.fn(), getDefaultModel: () => "test-model" }));
+vi.mock("../services/ai.service", () => ({ generateResponse: vi.fn(), getDefaultModel: () => "test-model", getOnboardingScanModel: () => "scan-model" }));
 
 import { normalizeWebchatConfig } from "@chatcenter/shared";
 import { prefillWidget, previewWidget, previewResponse, openFields, mergeAutofill, isNeutral, type PrefillDeps, type PrefillInput } from "../services/widget-prefill.service";

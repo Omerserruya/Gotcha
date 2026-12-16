@@ -42,7 +42,10 @@ const sentHeaders = async () => {
     payload: z.object({ data: z.array(z.unknown()) }),
     raw: true,
   });
-  return (fetch.mock.calls[0] as unknown as [string, RequestInit])[1].headers as Record<string, string>;
+  return (fetch.mock.calls[0] as unknown as [string, RequestInit])[1].headers as Record<
+    string,
+    string
+  >;
 };
 
 afterEach(() => {
@@ -53,7 +56,10 @@ afterEach(() => {
 
 describe('★★ serverApi says who is asking', () => {
   it('★★ the browser’s address beside the credentials, on the call itself', async () => {
-    incoming.value = new Headers({ 'x-real-ip': '203.0.113.9', 'cf-connecting-ip': '198.51.100.1' });
+    incoming.value = new Headers({
+      'x-real-ip': '203.0.113.9',
+      'cf-connecting-ip': '198.51.100.1',
+    });
     const sent = await sentHeaders();
     expect(sent['cf-connecting-ip']).toBe('203.0.113.9');
     expect(sent['x-forwarded-proto']).toBe('https');
@@ -72,6 +78,8 @@ describe('★★ serverApi says who is asking', () => {
     forward.value = 'off';
     incoming.value = new Headers({ 'x-real-ip': '203.0.113.9' });
     const sent = await sentHeaders();
-    expect(Object.keys(sent).filter((k) => k.startsWith('x-forwarded') || k === 'cf-connecting-ip')).toEqual([]);
+    expect(
+      Object.keys(sent).filter((k) => k.startsWith('x-forwarded') || k === 'cf-connecting-ip'),
+    ).toEqual([]);
   });
 });

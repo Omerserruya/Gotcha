@@ -1,6 +1,6 @@
 'use client';
 
-import { Trash2, X } from 'lucide-react';
+import { Link2, Pencil, Trash2, X } from 'lucide-react';
 import { useLocale, useTranslations } from 'next-intl';
 import { useRef, useState, useSyncExternalStore, useTransition, type ReactNode } from 'react';
 
@@ -18,8 +18,6 @@ import { provisionWebhook } from './automation-actions';
 import {
   buttonsOf,
   cartFirstSend,
-  changeRefusal,
-  changeType,
   fileNameOf,
   TRIGGER_NODE,
   UNREACHABLE_HANDLE,
@@ -28,11 +26,12 @@ import {
   removeStep,
   viaOf,
   withButtonStep,
-  type ChangeRefusal,
   type Graph,
   type StepButton,
 } from './graph';
 import styles from './Builder.module.css';
+import { MessageBox } from './MessageBox';
+import { PUBLIC_REPLY_MAX, REPLY_VARIANTS_MAX } from './reply-limits';
 import { assigneePreview } from './assignee-words';
 import { PostPicker } from './PostPicker';
 import { JudgeSection } from './JudgeSection';
@@ -170,7 +169,6 @@ export function Inspector({
   statsRead,
   variables,
   choices,
-  types = [],
   reach = null,
   automationName = '',
   channelAccounts = false,
@@ -193,15 +191,12 @@ export function Inspector({
   readonly statsRead: boolean;
   readonly variables: readonly string[];
   readonly choices: Choices;
-  /** AU8: the step types this step may become - the catalogue's, available, no trigger. */
-  readonly types?: readonly string[];
   readonly onNode: (node: AutomationNode) => void;
   readonly onGraph: (graph: Graph) => void;
   readonly onTrigger: (trigger: Trigger) => void;
 }) {
   const t = useTranslations('automations');
   const [removing, setRemoving] = useState(false);
-  const [refused, setRefused] = useState<Exclude<ChangeRefusal, null> | null>(null);
   const d = node.data;
   const set = (patch: Record<string, unknown>) => onNode({ ...node, data: { ...d, ...patch } });
   const name =
@@ -218,54 +213,18 @@ export function Inspector({
 
   return (
     <div className={styles.inspector} data-testid="inspector">
-      <h2 className={styles.inspectorTitle}>{name}</h2>
-      <Field label={t('inspector.label')}>
-        <input
-          value={str(d.label)}
-          maxLength={60}
-          placeholder={name}
-          onChange={(e) => set({ label: e.target.value })}
-          dir="auto"
-          data-testid="inspector-label"
-        />
-      </Field>
+      <StepTitle
+        key={node.id}
+        label={str(d.label)}
+        typeName={name}
+        onSave={(label) => set({ label })}
+      />
 
       {/*
-        ★★ AU8 (Omer, 2026-10-14): change what this step is - a message to a
-        file, and so on - in its place: its id and its lines stay
-        (graph.ts changeType). One it may not become says why, and nothing
-        changes.
+        ★ The type is fixed once added (Omer, 15.12): no select here. It is
+        the title (or the line under a name of its own); to change it, the
+        step's menu has "Replace" (Builder, AU8's changeType).
       */}
-      {node.type !== TRIGGER_NODE && types.length > 1 ? (
-        <Field label={t('inspector.type')}>
-          <select
-            value={node.type}
-            data-testid="inspector-type"
-            onChange={(e) => {
-              const type = e.target.value;
-              const why = changeRefusal(graph, node.id, type);
-              if (why === 'same') return;
-              const next = why === null ? changeType(graph, node.id, type) : null;
-              if (next) {
-                setRefused(null);
-                onGraph(next);
-              } else setRefused(why === null ? 'trigger' : why);
-            }}
-          >
-            {[...new Set([node.type, ...types])].map((type) => (
-              <option key={type} value={type}>
-                {t(`nodes.${type}` as 'nodes.wait')}
-              </option>
-            ))}
-          </select>
-        </Field>
-      ) : null}
-      {refused ? (
-        <p className={styles.why} role="alert" data-testid="inspector-type-refused">
-          {t(`inspector.typeRefused.${refused}`)}
-        </p>
-      ) : null}
-
       {node.type === TRIGGER_NODE ? (
         <TriggerFields
           trigger={trigger}
@@ -438,6 +397,92 @@ function CartVia({
         </Field>
       ) : null}
     </>
+  );
+}
+
+/**
+ * ★ The step's name as its title (Omer, 15.12: the boxed field read as one
+ * that must be filled). Its name, or its type's when it has none; under it,
+ * the type, when the name is its own. A click on it or on the pencil edits it
+ * in place: Enter or leaving the field saves, Esc puts it back. Cleared, the
+ * step is called by its type again.
+ */
+function StepTitle({
+  label,
+  typeName,
+  onSave,
+}: {
+  readonly label: string;
+  readonly typeName: string;
+  readonly onSave: (label: string) => void;
+}) {
+  const t = useTranslations('automations');
+  const [draft, setDraft] = useState<string | null>(null);
+  const shown = label.trim() || typeName;
+  if (draft !== null) {
+    const save = () => {
+      const next = draft.trim();
+      setDraft(null);
+      if (next !== label.trim()) onSave(next === typeName ? '' : next);
+    };
+    return (
+      <div className={styles.titleRow}>
+        <input
+          className={styles.titleInput}
+          value={draft}
+          maxLength={60}
+          placeholder={typeName}
+          aria-label={t('inspector.rename')}
+          // Opened by the owner's own click, to type in.
+          autoFocus
+          onFocus={(e) => e.currentTarget.select()}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={save}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              save();
+            } else if (e.key === 'Escape') {
+              // Esc here puts the name back; it must not also close the step's sheet.
+              e.preventDefault();
+              e.stopPropagation();
+              setDraft(null);
+            }
+          }}
+          dir="auto"
+          data-testid="inspector-label"
+        />
+      </div>
+    );
+  }
+  return (
+    <div className={styles.titleRow}>
+      <h2 className={styles.inspectorTitle}>
+        <button
+          type="button"
+          className={styles.titleButton}
+          onClick={() => setDraft(label.trim() || '')}
+          data-testid="inspector-title"
+        >
+          <bdi dir="auto">{shown}</bdi>
+        </button>
+      </h2>
+      <button
+        type="button"
+        className={styles.iconButton}
+        onClick={() => setDraft(label.trim() || '')}
+        aria-label={t('inspector.rename')}
+        title={t('inspector.rename')}
+        data-testid="inspector-rename"
+      >
+        <Pencil size={13} aria-hidden="true" />
+      </button>
+      {label.trim() ? (
+        <span className={styles.titleType} data-testid="inspector-type-name">
+          {typeName}
+        </span>
+      ) : null}
+    </div>
   );
 }
 
@@ -643,12 +688,91 @@ function AssigneeWords({
   );
 }
 
+/**
+ * ★ The public reply in several wordings (Omer, 15.12, like ManyChat): the
+ * first is `text`, as every older automation has it; the others are
+ * `textVariants`. Each comment gets one of them at random (the worker picks,
+ * empty ones never sent). The DM stays one text.
+ */
+function PublicReplyVariants({
+  text,
+  variants,
+  variables,
+  onChange,
+}: {
+  readonly text: string;
+  readonly variants: readonly string[];
+  readonly variables: readonly string[];
+  readonly onChange: (patch: { text?: string; textVariants?: string[] | undefined }) => void;
+}) {
+  const t = useTranslations('automations');
+  const setVariants = (next: readonly string[]) =>
+    onChange({ textVariants: next.length > 0 ? [...next] : undefined });
+  const many = variants.length > 0;
+  return (
+    <div className={styles.variants} data-testid="inspector-reply-variants">
+      {many ? <span className={styles.fieldLabel}>{t('branches.public')}</span> : null}
+      <Message
+        value={text}
+        onChange={(next) => onChange({ text: next })}
+        variables={variables}
+        label={many ? t('inspector.variants.item', { n: 1 }) : t('branches.public')}
+        testid="inspector-reply-text"
+        maxLength={PUBLIC_REPLY_MAX}
+      />
+      {variants.map((v, i) => (
+        <div key={i} className={styles.variant} data-testid={`inspector-variant-${i + 2}`}>
+          <Message
+            value={v}
+            onChange={(next) => setVariants(variants.map((x, j) => (j === i ? next : x)))}
+            variables={variables}
+            label={t('inspector.variants.item', { n: i + 2 })}
+            testid={`inspector-variant-text-${i + 2}`}
+            maxLength={PUBLIC_REPLY_MAX}
+          />
+          <button
+            type="button"
+            className={styles.iconButton}
+            onClick={() => setVariants(variants.filter((_, j) => j !== i))}
+            aria-label={t('inspector.variants.remove', { n: i + 2 })}
+            data-testid={`inspector-variant-remove-${i + 2}`}
+          >
+            <X size={12} aria-hidden="true" />
+          </button>
+        </div>
+      ))}
+      {many ? (
+        <p className={styles.quiet} data-testid="inspector-variants-hint">
+          {t('inspector.variants.hint')}
+        </p>
+      ) : null}
+      <span>
+        <button
+          type="button"
+          className={styles.textButton}
+          disabled={variants.length >= REPLY_VARIANTS_MAX}
+          title={
+            variants.length >= REPLY_VARIANTS_MAX
+              ? t('inspector.atMost', { max: REPLY_VARIANTS_MAX + 1 })
+              : undefined
+          }
+          onClick={() => setVariants([...variants, ''])}
+          data-testid="inspector-variant-add"
+        >
+          {t('inspector.variants.add')}
+        </button>
+      </span>
+    </div>
+  );
+}
+
 function Message({
   value,
   onChange,
   variables,
   label,
   testid = 'inspector-text',
+  maxLength = 4096,
 }: {
   readonly value: string;
   readonly onChange: (text: string) => void;
@@ -656,6 +780,8 @@ function Message({
   /** The field's own words; "Message" when not given. */
   readonly label?: string;
   readonly testid?: string;
+  /** At most this many characters; 4096 when not given. */
+  readonly maxLength?: number;
 }) {
   const t = useTranslations('automations');
   const box = useRef<HTMLTextAreaElement>(null);
@@ -675,11 +801,10 @@ function Message({
   };
   return (
     <Field label={label ?? t('inspector.message')}>
-      <textarea
+      <MessageBox
         ref={box}
         value={value}
-        rows={4}
-        maxLength={4096}
+        maxLength={maxLength}
         onChange={(e) => onChange(e.target.value)}
         dir="auto"
         data-testid={testid}
@@ -1031,9 +1156,8 @@ function StepFields({
       return (
         <>
           <Field label={t('inspector.prompt')}>
-            <textarea
+            <MessageBox
               value={str(d.prompt)}
-              rows={4}
               onChange={(e) => set({ prompt: e.target.value })}
               placeholder={t('inspector.promptHint')}
               dir="auto"
@@ -1188,9 +1312,8 @@ function StepFields({
                 testid="inspector-reply-writer"
               />
               <Field label={t('inspector.judge.instruction')}>
-                <textarea
+                <MessageBox
                   value={str(d.instructions)}
-                  rows={3}
                   maxLength={REPLY_INSTRUCTIONS_MAX}
                   onChange={(e) => set({ instructions: e.target.value })}
                   dir="auto"
@@ -1208,12 +1331,11 @@ function StepFields({
           ) : (
             <>
               {replyInOf(d) !== 'dm' ? (
-                <Message
-                  value={str(d.text)}
-                  onChange={(text) => set({ text })}
+                <PublicReplyVariants
+                  text={str(d.text)}
+                  variants={strs(d.textVariants)}
                   variables={replyVariables}
-                  label={t('branches.public')}
-                  testid="inspector-reply-text"
+                  onChange={(patch) => set(patch)}
                 />
               ) : null}
               {replyInOf(d) !== 'public' ? (
@@ -1253,9 +1375,8 @@ function StepFields({
             />
           </Field>
           <Field label={t('inspector.taskBody')}>
-            <textarea
+            <MessageBox
               value={str(d.body)}
-              rows={3}
               onChange={(e) => set({ body: e.target.value })}
               dir="auto"
             />
@@ -1273,9 +1394,8 @@ function StepFields({
       return (
         <>
           <Field label={t('inspector.notification')}>
-            <textarea
+            <MessageBox
               value={str(d.message)}
-              rows={3}
               onChange={(e) => set({ message: e.target.value })}
               dir="auto"
               data-testid="inspector-notify"
@@ -1302,9 +1422,8 @@ function StepFields({
     case 'close_conversation':
       return (
         <Field label={t('inspector.closingMessage')}>
-          <textarea
+          <MessageBox
             value={str(d.message)}
-            rows={3}
             onChange={(e) => set({ message: e.target.value })}
             dir="auto"
           />
@@ -1568,6 +1687,14 @@ function TriggerFields({
       return (
         <>
           {channelPicker}
+          {/* The words first, then the posts (Omer, 15.12): the posts no longer stand between him and the keywords. */}
+          {listField(
+            'keywords',
+            t('inspector.keywords'),
+            t('inspector.keywordsHint'),
+            'inspector-keywords',
+          )}
+          {matchField}
           {commentAccounts.length > 0 ? (
             <PostPicker
               accounts={commentAccounts}
@@ -1582,13 +1709,6 @@ function TriggerFields({
               'inspector-post-ids',
             )
           )}
-          {listField(
-            'keywords',
-            t('inspector.keywords'),
-            t('inspector.keywordsHint'),
-            'inspector-keywords',
-          )}
-          {matchField}
         </>
       );
     }
@@ -1879,10 +1999,10 @@ function HandoverSection({
       <label className={styles.fieldLabel} htmlFor="inspector-handover-line">
         {t('inspector.handover.line.title')}
       </label>
-      <textarea
+      <MessageBox
         id="inspector-handover-line"
         value={line}
-        rows={2}
+        minLines={2}
         maxLength={MAX_HANDOVER_MESSAGE}
         dir="auto"
         onChange={(e) => onChange(withHandoverMessage(h, e.target.value))}
@@ -1913,9 +2033,8 @@ function HandoverSection({
       </label>
       {message?.enabled ? (
         <>
-          <textarea
+          <MessageBox
             value={message.text}
-            rows={3}
             maxLength={MAX_HANDOVER_TEXT}
             dir="auto"
             aria-label={t('inspector.handover.firstMessage')}
@@ -1955,7 +2074,14 @@ export function buttonRules(trigger: Trigger | undefined): {
   readonly whatsapp: boolean;
   /** Instagram or Messenger: up to 3, replies and links together. */
   readonly meta: boolean;
-  /** A link button can go at all: WhatsApp, Instagram or Messenger, and not a comment's private reply. */
+  /**
+   * A comment automation on Instagram alone (Backend, 15.12): the first
+   * message to the comment holds up to 3 buttons, replies and links
+   * together. On any other comment automation a link is refused
+   * (`url_buttons_not_supported`): Messenger's private reply has none.
+   */
+  readonly commentInstagram: boolean;
+  /** A link button can go at all: WhatsApp, Instagram or Messenger; in a comment automation, Instagram alone. */
   readonly links: boolean;
 } {
   const named = strs(trigger?.config.channels);
@@ -1963,7 +2089,14 @@ export function buttonRules(trigger: Trigger | undefined): {
   const reach = named.length > 0 ? named : (CHANNELS_OF[type] ?? TRIGGER_CHANNELS);
   const whatsapp = reach.includes('WHATSAPP');
   const meta = reach.includes('INSTAGRAM') || reach.includes('MESSENGER');
-  return { whatsapp, meta, links: (whatsapp || meta) && type !== 'comment_received' };
+  const comment = type === 'comment_received';
+  const commentInstagram = comment && named.length === 1 && named[0] === 'INSTAGRAM';
+  return {
+    whatsapp,
+    meta,
+    commentInstagram,
+    links: (whatsapp || meta) && (!comment || commentInstagram),
+  };
 }
 
 const HTTPS = /^https:\/\/[^\s/$.?#].[^\s]*$/i;
@@ -2022,25 +2155,15 @@ function ButtonsEditor({
         const badUrl = isLink && (b.url ?? '').trim() !== '' && !HTTPS.test((b.url ?? '').trim());
         return (
           <div key={b.id} className={styles.buttonRow} data-testid={`inspector-button-${i}`}>
+            {/* ★ Omer, 15.12: what a button is shows on it; it is chosen when it is added. */}
+            <span
+              className={isLink ? styles.buttonKindLink : styles.buttonKind}
+              data-testid={`inspector-button-kind-${i}`}
+            >
+              {isLink ? <Link2 size={12} aria-hidden="true" /> : null}
+              {t(`inspector.buttonKind.${isLink ? 'url' : 'reply'}`)}
+            </span>
             <span className={styles.option}>
-              {rules.links ? (
-                <select
-                  value={isLink ? 'url' : 'reply'}
-                  aria-label={t('inspector.buttonType', { n: i + 1 })}
-                  onChange={(e) =>
-                    replace(
-                      b.id,
-                      e.target.value === 'url'
-                        ? { type: 'url', url: b.url ?? '' }
-                        : { type: 'reply', url: undefined },
-                    )
-                  }
-                  data-testid={`inspector-button-type-${i}`}
-                >
-                  <option value="reply">{t('inspector.buttonKind.reply')}</option>
-                  <option value="url">{t('inspector.buttonKind.url')}</option>
-                </select>
-              ) : null}
               <input
                 value={b.title ?? ''}
                 maxLength={LIMITS.buttonTitle}
@@ -2060,16 +2183,18 @@ function ButtonsEditor({
               </button>
             </span>
             {isLink ? (
-              <input
-                value={b.url ?? ''}
-                placeholder="https://"
-                dir="ltr"
-                inputMode="url"
-                aria-label={t('inspector.buttonUrl', { n: i + 1 })}
-                aria-invalid={badUrl || undefined}
-                onChange={(e) => replace(b.id, { url: e.target.value })}
-                data-testid={`inspector-button-url-${i}`}
-              />
+              <label className={styles.buttonUrl}>
+                <span className={styles.fieldLabel}>{t('inspector.buttonUrl')}</span>
+                <input
+                  value={b.url ?? ''}
+                  placeholder="https://"
+                  dir="ltr"
+                  inputMode="url"
+                  aria-invalid={badUrl || undefined}
+                  onChange={(e) => replace(b.id, { url: e.target.value })}
+                  data-testid={`inspector-button-url-${i}`}
+                />
+              </label>
             ) : null}
             <span
               className={badUrl ? styles.buttonProblem : styles.quiet}
@@ -2086,30 +2211,51 @@ function ButtonsEditor({
           </div>
         );
       })}
-      <button
-        type="button"
-        className={styles.textButton}
-        disabled={buttons.length >= LIMITS.buttons}
-        title={
-          buttons.length >= LIMITS.buttons
-            ? t('inspector.atMost', { max: LIMITS.buttons })
-            : undefined
-        }
-        onClick={() =>
-          change({ buttons: [...buttons, { id: crypto.randomUUID(), type: 'reply', title: '' }] })
-        }
-        data-testid="inspector-add-option"
-      >
-        {t('inspector.addButton')}
-      </button>
+      {/* ★ Omer, 15.12: two ways to add, so a link is never hidden in a select. */}
+      <span className={styles.addButtons}>
+        {(['reply', ...(rules.links ? (['url'] as const) : [])] as const).map((kind) => (
+          <button
+            key={kind}
+            type="button"
+            className={styles.textButton}
+            disabled={buttons.length >= LIMITS.buttons}
+            title={
+              buttons.length >= LIMITS.buttons
+                ? t('inspector.atMost', { max: LIMITS.buttons })
+                : undefined
+            }
+            onClick={() =>
+              change({
+                buttons: [
+                  ...buttons,
+                  kind === 'url'
+                    ? { id: crypto.randomUUID(), type: 'url', title: '', url: '' }
+                    : { id: crypto.randomUUID(), type: 'reply', title: '' },
+                ],
+              })
+            }
+            data-testid={kind === 'url' ? 'inspector-add-link' : 'inspector-add-option'}
+          >
+            {t(kind === 'url' ? 'inspector.addLinkButton' : 'inspector.addReplyButton')}
+          </button>
+        ))}
+      </span>
 
       {/* A7: what each channel the trigger reaches allows, then what breaks it here. */}
       <ul className={styles.buttonRules} data-testid="inspector-button-rules">
         {rules.whatsapp ? <li>{t('inspector.buttonRules.whatsapp')}</li> : null}
-        {rules.meta ? <li>{t('inspector.buttonRules.meta')}</li> : null}
+        {rules.commentInstagram ? (
+          <li>{t('inspector.buttonRules.commentInstagram')}</li>
+        ) : rules.meta ? (
+          <li>{t('inspector.buttonRules.meta')}</li>
+        ) : null}
         {!rules.links ? <li>{t('inspector.buttonRules.noLinks')}</li> : null}
       </ul>
-      {rules.whatsapp && links.length > 1 ? (
+      {!rules.links && links.length > 0 ? (
+        <p className={styles.buttonProblem} role="alert" data-testid="inspector-button-problem">
+          {t('inspector.buttonRules.noLinks')}
+        </p>
+      ) : rules.whatsapp && links.length > 1 ? (
         <p className={styles.buttonProblem} role="alert" data-testid="inspector-button-problem">
           {t('inspector.buttonRules.oneLink')}
         </p>

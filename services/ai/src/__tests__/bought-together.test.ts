@@ -20,9 +20,9 @@ describe("countPairs", () => {
     expect(pairs.some((p) => p.productId === "tee")).toBe(false);
   });
   it("a product twice in one order counts once; junk ids are dropped; low confidence is dropped", () => {
-    expect(countPairs([["a", "a", "b"], ["a", "b"], ["a", "b", ""], ["<x>"]]).pairs.map((p) => [p.productId, p.partnerId, p.together])).toEqual([["a", "b", 3], ["b", "a", 3]]);
+    expect(countPairs([["a", "a", "b"], ["a", "b"], ["a", "b", ""], ["<x>"]], { together: 3, confidence: 0.1 }).pairs.map((p) => [p.productId, p.partnerId, p.together])).toEqual([["a", "b", 3], ["b", "a", 3]]);
     const lowConf = [...many(3, ["a", "b"]), ...many(40, ["a"]), ...many(3, ["b"])];
-    expect(countPairs(lowConf).pairs.map((p) => p.productId)).toEqual(["b"]);
+    expect(countPairs(lowConf, { together: 3, confidence: 0.1 }).pairs.map((p) => p.productId)).toEqual(["b"]);
   });
   it("at most BT_MAX_PARTNERS partners per product, the best first", () => {
     const orders = Array.from({ length: 15 }, (_, i) => many(3 + i, ["hub", `p${i}`])).flat();
@@ -74,13 +74,25 @@ describe("refreshStorePairs / boughtTogether", () => {
   };
   it("replaces the store's rows with aggregates only; a deleted product is never offered", async () => {
     const d = db();
-    const orders = [...many(5, ["hoodie", "beanie"]), ...many(4, ["hoodie", "gone"]), ...many(3, ["hoodie", "scarf"])];
+    const orders = [...many(10, ["hoodie", "beanie"]), ...many(8, ["hoodie", "gone"]), ...many(6, ["hoodie", "scarf"])];
     const read = async (_t: string, _tool: string, a: any) => ({ ok: true, result: a.status === "completed" && a.page === 1 ? orders.map((ids) => ({ id: 99, billing: { email: "x@y.z" }, total: "100", line_items: ids.map((product_id) => ({ product_id })) })) : [] });
-    expect(await refreshStorePairs("T", "s", { db: d, read, now: () => NOW })).toMatchObject({ ordersSeen: 12, pairs: 6, capped: false });
+    expect(await refreshStorePairs("T", "s", { db: d, read, now: () => NOW, minStoreOrders: 0 })).toMatchObject({ ordersSeen: 24, pairs: 6, capped: false });
     expect(d.rows.some((r) => r.productId === "old")).toBe(false);
     expect(Object.keys(d.rows[0]).sort()).toEqual(["anchorOrders", "computedAt", "confidence", "lift", "ordersSeen", "partnerId", "productId", "storeKey", "tenantId", "together"]);
     const partners = await boughtTogether("T", "s", "hoodie", 3, d);
     expect(partners.map((p) => p.partnerId)).toEqual(["beanie", "scarf"]);
+  });
+  it("★ privacy floor (2026-12-15): under 5 orders together is no pair; under 50 paid orders the store keeps no pairs, old ones go", async () => {
+    expect(countPairs([...many(4, ["a", "b"]), ...many(60, ["c"])]).pairs).toEqual([]);
+    expect(countPairs([...many(5, ["a", "b"]), ...many(60, ["c"])]).pairs.map((p) => p.productId).sort()).toEqual(["a", "b"]);
+    const d = db();
+    const orders = [...many(30, ["hoodie", "beanie"]), ...many(19, ["tee"])];
+    const read = async (_t: string, _tool: string, a: any) => ({ ok: true, result: a.status === "completed" && a.page === 1 ? orders.map((ids) => ({ line_items: ids.map((product_id) => ({ product_id })) })) : [] });
+    expect(await refreshStorePairs("T", "s", { db: d, read, now: () => NOW })).toEqual({ ordersSeen: 49, pairs: 0, kindPairs: 0, capped: false, skipped: "few_orders" });
+    expect(d.rows).toEqual([]);
+    const fifty = [...orders, ["tee"]];
+    const read50 = async (_t: string, _tool: string, a: any) => ({ ok: true, result: a.status === "completed" && a.page === 1 ? fifty.map((ids) => ({ line_items: ids.map((product_id) => ({ product_id })) })) : [] });
+    expect(await refreshStorePairs("T", "s", { db: d, read: read50, now: () => NOW })).toMatchObject({ ordersSeen: 50, pairs: 2 });
   });
   it("a failing store read never throws and keeps the old rows", async () => {
     const d = db();
@@ -176,11 +188,12 @@ describe("★ kinds: the fallback for a product with no pairs of its own", () =>
       productPair: { deleteMany: async () => ({}), createMany: async (a: any) => { written.push(...a.data); } },
     };
     const read = async (_t: string, _tool: string, a: any) => ({ ok: true, result: a.status === "completed" && a.page === 1 ? orders.map((ids) => ({ line_items: ids.map((product_id) => ({ product_id })) })) : [] });
-    const r: any = await refreshStorePairs("T", "s", { db, read, now: () => NOW });
+    const r: any = await refreshStorePairs("T", "s", { db, read, now: () => NOW, minStoreOrders: 0 });
     expect(r).toMatchObject({ ordersSeen: 16, capped: false });
     expect(r.kindPairs).toBeGreaterThan(0);
     expect(written.some((w) => w.productId === kindKey("Hoodies"))).toBe(true);
-    expect(written.some((w) => w.productId === "h1" && w.partnerId === "t1")).toBe(true);
+    // h1 with t1 is in 3 orders: under the floor of 5 for a product pair, while its kind (hoodies with hats, 5) is kept.
+    expect(written.some((w) => w.productId === "h1" && w.partnerId === "t1")).toBe(false);
   });
 });
 

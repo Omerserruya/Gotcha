@@ -7,11 +7,7 @@ import { isApiError } from '@/api/client/api-error';
 import { loadMe } from '@/api/client/load-me';
 import { serverApi } from '@/api/client/server-api';
 import { signInIfSignedOut } from '@/api/client/signed-out';
-import {
-  routingBody,
-  voiceRoutingSchema,
-  type VoiceRouting,
-} from '@/api/contracts/voice-routing';
+import { routingBody, voiceRoutingSchema, type VoiceRouting } from '@/api/contracts/voice-routing';
 import {
   memberEndpoints,
   securityEndpoints,

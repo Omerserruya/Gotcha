@@ -271,6 +271,37 @@ describe("mixed Hebrew and Latin content", () => {
     expect(bubble.textContent).toBe(`הנה הקישור ${a.textContent} ותודה`);
   });
 
+  // Omer on demo2 (15.12): "09:30-22:00" inside a Hebrew reply drew as "00:22-30:09".
+  const ltrRuns = (b: Element) => Array.from(b.querySelectorAll('bdi[dir="ltr"]')).map((n) => n.textContent);
+  const HOURS = "שעות הפתיחה: א׳-ה׳ 09:30-22:00, שישי 09:00-15:00 ושבת 10:00-23:00";
+
+  it("★ times and their ranges keep their order inside Hebrew; the words and the commas stay in the sentence", async () => {
+    const h = await boot({ messages: [msg({ body: HOURS })] });
+    const bubble = bubbles(h.shadow)[0];
+    expect(bubble.getAttribute("dir")).toBe("rtl");
+    expect(ltrRuns(bubble)).toEqual(["09:30-22:00", "09:00-15:00", "10:00-23:00"]);
+    // Nothing added or lost, and "א׳-ה׳" is words, not a run.
+    expect(bubble.textContent).toBe(HOURS);
+  });
+
+  it("★ a price range, a date range, phone and order numbers, each one run; a bare number is left in the words", async () => {
+    const body = "בין ₪199-₪299, בתאריכים 16.12-20.12. טלפון 050-1234567 או +972 3-555-1234, הזמנה #10482 במידה 17.";
+    const h = await boot({ messages: [msg({ body })] });
+    const bubble = bubbles(h.shadow)[0];
+    expect(ltrRuns(bubble)).toEqual(["₪199-₪299", "16.12-20.12", "050-1234567", "+972 3-555-1234", "#10482"]);
+    expect(bubble.textContent).toBe(body);
+  });
+
+  it("★ the same runs in an English bubble: isolated, harmless, the text unchanged", async () => {
+    const body = "Open Sun-Thu 09:30-22:00, prices ₪199-₪299, call 050-1234567.";
+    const h = await boot({ messages: [msg({ body })] });
+    const bubble = bubbles(h.shadow)[0];
+    expect(bubble.getAttribute("dir")).toBe("ltr");
+    // "Sun-Thu" is the part-code rule's (case-insensitive since b6b255c63), isolated before this change too.
+    expect(ltrRuns(bubble)).toEqual(["Sun-Thu", "09:30-22:00", "₪199-₪299", "050-1234567"]);
+    expect(bubble.textContent).toBe(body);
+  });
+
   it("prices and part codes inside Hebrew are isolated", async () => {
     const h = await boot({
       messages: [msg({ body: "המחיר $120.00 והמק״ט AIR-MAX-90" })],
@@ -334,7 +365,7 @@ describe("panel chrome", () => {
   it("the placeholder is in the widget language", async () => {
     const h = await boot();
     const ta = h.shadow.querySelector("textarea.ta") as HTMLTextAreaElement;
-    expect(ta.getAttribute("placeholder")).toBe("אפשר לשאול אותנו הכל");
+    expect(ta.getAttribute("placeholder")).toBe("כתבו הודעה…");
   });
 
   it("bubbles align to their own start edge, not the panel's", async () => {
@@ -383,8 +414,9 @@ describe("panel chrome", () => {
       new Event("submit", { bubbles: true, cancelable: true }),
     );
     await new Promise((r) => setTimeout(r, 5));
-    const typing = h.shadow.querySelector(".typ")?.parentElement as HTMLElement | null;
-    if (typing) expect(typing.getAttribute("dir")).toBe("rtl");
+    const typing = h.shadow.querySelector(".skb")?.parentElement as HTMLElement | null;
+    expect(typing).not.toBeNull();
+    expect(typing!.getAttribute("dir")).toBe("rtl");
   });
 });
 
@@ -412,11 +444,14 @@ describe("product cards in RTL", () => {
     expect(title.textContent).toBe("Cloud Pro Runner");
   });
 
-  it("a Hebrew recommendation reason reads right to left in the same card", async () => {
+  it("the card draws no reason line (Omer, 15.12: one row under the picture, nothing more)", async () => {
     const h = await boot({
       messages: [msg({ direction: "OUTBOUND", authorKind: "ai", body: "", commerce: commerce([product()]) })],
     });
-    expect((h.shadow.querySelector(".why") as HTMLElement).getAttribute("dir")).toBe("rtl");
+    // The fixture carries a Hebrew reason: the control that it would be drawn if the card drew one.
+    expect(product().reason).toBeTruthy();
+    expect(h.shadow.querySelector(".card")).not.toBeNull();
+    expect(h.shadow.querySelector(".why")).toBeNull();
   });
 
   it("prices are always ltr atoms so the currency symbol cannot move", async () => {
@@ -502,6 +537,32 @@ describe("carousel in RTL", () => {
     expect(ltr.shadow.querySelector('[data-act="carousel-prev"]')?.textContent).toBe("‹");
   });
 
+  it("★ the arrows sit in the reading order: in Hebrew \"next\" (‹) on the left, \"previous\" (›) on the right (Supervisor, 15.12)", async () => {
+    // The row was laid out left to right, so the two chevrons pointed at each other: "› ‹".
+    const rtl = await bootCarousel();
+    const nav = rtl.shadow.querySelector(".car-nav") as HTMLElement;
+    expect(nav.getAttribute("dir")).toBe("rtl");
+    expect(Array.from(nav.children).map((b) => b.getAttribute("data-act"))).toEqual(["carousel-prev", "carousel-next"]);
+    // ‹ › are mirrored glyphs: in a Hebrew row each would draw as the other. Each button draws left to right.
+    expect(Array.from(nav.children).map((b) => b.getAttribute("dir"))).toEqual(["ltr", "ltr"]);
+    const ltr = await bootCarousel({ language: "en" }, "en");
+    expect(ltr.shadow.querySelector(".car-nav")!.getAttribute("dir")).toBe("ltr");
+  });
+
+  it("★ \"Powered by\" follows the widget's language", async () => {
+    const h = await boot();
+    const a = h.shadow.querySelector("a.pwl") as HTMLAnchorElement;
+    expect(a.textContent).toBe("מופעל על ידי");
+    expect(a.getAttribute("dir")).toBe("rtl");
+    expect(a.getAttribute("aria-label")).toBe("מופעל על ידי GOTCHA");
+  });
+
+  it("★ a colour row that runs past the card fades at its cut edge (the end, on the left in Hebrew)", async () => {
+    const h = await boot();
+    const css = Array.from(h.shadow.querySelectorAll("style")).map((x) => x.textContent).join("");
+    expect(css).toContain(".sws[data-more='1']{-webkit-mask-image:linear-gradient(to left,#000 calc(100% - 28px),transparent);");
+  });
+
   it("keeps arrow keys PHYSICAL so the keycap means what it says", async () => {
     const h = await bootCarousel();
     const strip = h.shadow.querySelector(".car-tr") as HTMLElement;
@@ -552,12 +613,16 @@ describe("while a reply is on its way, in Hebrew", () => {
   // Omer, 2026-10-27: one employee is typing, not a plural "מקלידים".
   // The status line sits right under the employee's name, so it does not
   // repeat it.
-  it("the status and the dots say מקליד/ה…, under the name", async () => {
+  it("the header keeps its subtitle under the name; the line in the list says what it is doing (demo2 15.12)", async () => {
     const h = await boot({ messages: [] });
     (h.shadow.querySelector(".sug-b") as HTMLButtonElement).click();
     await new Promise((r) => setTimeout(r, 5));
     expect(h.shadow.querySelector(".hd-nm")!.textContent).toBe("עוזר החנות");
-    expect(h.shadow.querySelector(".hd-st")!.textContent).toBe("מקליד/ה…");
-    expect(h.shadow.querySelector(".typ")!.getAttribute("aria-label")).toBe("מקליד/ה…");
+    // "מקליד/ה…" beside the line said it twice.
+    expect(h.shadow.querySelector(".hd-st")!.textContent).not.toBe("מקליד/ה…");
+    expect(h.shadow.querySelector(".hd-st")!.textContent).toBe("עונה מיד");
+    // Nothing from the server about the step yet: the line's plainest words (Omer, 15.12).
+    expect(h.shadow.querySelector(".onit")!.textContent).toBe("עובדים על זה…");
+    expect(h.shadow.querySelector(".skb")).not.toBeNull();
   });
 });

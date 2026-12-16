@@ -238,6 +238,7 @@ export async function runCustomerLearningStage(args: {
       system: SYSTEM_PROMPT + languageDirective(language),
       user: `Conversation history with one customer:\n\n${rendered}`,
       feature: "historical_customer_memory",
+      tier: "memory",
       maxTokens: 900,
     });
 

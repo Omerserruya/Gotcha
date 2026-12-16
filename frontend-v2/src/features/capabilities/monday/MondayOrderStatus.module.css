@@ -345,7 +345,7 @@
   }
 
   /* Phone width: cards stack, and each status is one block. */
-  @media (max-width: 40rem) {
+  @media (width <= 40rem) {
     .card {
       padding: 16px;
     }

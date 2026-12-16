@@ -34,7 +34,8 @@ import { generateAllAgentConfigs, generateAgentConfig } from "../services/agent-
 import { getConversationIntelligence, getConversationReplay } from "../services/conversation-intelligence.service";
 import { analyzeConversationOnClose } from "../services/conversation-analysis.service";
 import { getToolsForTenant, executeTool, getToolExecutions } from "../services/tool-execution.service";
-import { executeAdapterTool } from "../services/connectors/integration-framework";
+import { executeAdapterTool, loadConnection } from "../services/connectors/integration-framework";
+import { wooStoreDetails } from "../services/connectors/woocommerce.adapter";
 import { getCrmAdapter } from "../services/connectors/crm-adapter-resolver";
 import { scoreAgent, getAgentScore } from "../services/agent-performance.service";
 import { generateFollowup } from "../services/followup-generator.service";
@@ -79,7 +80,7 @@ router.post("/discover-business", authenticate, resolveTenant, requireRole("ADMI
       tenantId: req.tenantId!,
       domain,
       locale,
-      pages: pages.filter((p) => p && typeof p.text === "string").slice(0, 8),
+      pages: pages.filter((p) => p && typeof p.text === "string").slice(0, 20),
       signals: signals || {},
       businessType,
     });
@@ -98,7 +99,8 @@ router.post("/discover-business", authenticate, resolveTenant, requireRole("ADMI
 // profile and contact, brand) from the pages the scan read. Called by the auth
 // scan job with the internal key; returns { ok: false } when the model gave
 // nothing usable, never invented content. See onboarding-extract.service.
-const EXTRACT_KINDS = new Set<ExtractKind>(["policies", "faq", "profile", "brand"]);
+// "guides" (2026-12-15): the size, care and buying guides the scan used to store whole, now read for their facts.
+const EXTRACT_KINDS = new Set<ExtractKind>(["policies", "faq", "profile", "brand", "guides"]);
 router.post("/onboarding-extract", authenticate, resolveTenant, requireRole("ADMIN"), async (req: Request, res: Response) => {
   try {
     const { kind, locale, pages } = req.body as { kind?: ExtractKind; locale?: string; pages?: Array<{ url: string; title?: string; text: string }> };
@@ -185,6 +187,21 @@ router.post("/widget-prefill", authenticate, resolveTenant, requireRole("ADMIN")
   } catch (err: any) {
     console.error("Widget prefill error:", err?.message ?? err);
     res.json({ data: { status: "failed", filled: {}, reason: "error" } });
+  }
+});
+
+// The website scan's store details (2026-12-15): the CONNECTED WooCommerce store's own address and currency, read
+// with its keys here (the connection lives in this service). Called by auth's scan with the internal key.
+// { data: null } when there is no connected store or it cannot answer; never an error for that.
+router.get("/store-details", authenticate, resolveTenant, requireRole("ADMIN"), async (req: Request, res: Response) => {
+  try {
+    const conn = await loadConnection({ tenantId: req.tenantId!, slug: "woocommerce" });
+    if (!conn || conn.status !== "CONNECTED") { res.json({ data: null }); return; }
+    const details = await wooStoreDetails(conn.credentials, conn.config ?? {});
+    res.json({ data: details ? { platform: "woocommerce", ...details } : null });
+  } catch (err: any) {
+    console.error("Store details error:", err?.message ?? err);
+    res.json({ data: null });
   }
 });
 

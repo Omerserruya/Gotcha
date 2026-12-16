@@ -201,8 +201,7 @@ export function ConversationAfter({
     const Icon = KIND_ICON[action.kind];
     const tone = action.status ? TONE[action.status] : null;
     const reason = action.status === 'done' ? null : reasonOf(action.reason);
-    const state =
-      action.status && action.status !== 'done' ? t(`status.${action.status}`) : null;
+    const state = action.status && action.status !== 'done' ? t(`status.${action.status}`) : null;
     return (
       <li
         key={action.id}
@@ -258,11 +257,7 @@ export function ConversationAfter({
     >
       <ol className={styles.afterList}>
         {summary ? (
-          <li
-            className={styles.afterLine}
-            data-testid="after-summary"
-            data-status={summary.status}
-          >
+          <li className={styles.afterLine} data-testid="after-summary" data-status={summary.status}>
             <span className={styles.afterIcon} aria-hidden="true">
               <Sparkles size={13} strokeWidth={1.8} />
             </span>

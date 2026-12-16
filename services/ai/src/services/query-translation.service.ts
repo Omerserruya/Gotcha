@@ -143,3 +143,87 @@ export async function productQueryInEnglish(tenantId: string, query: string, now
     return null;
   }
 }
+
+/**
+ * The other way (2026-12-15, AMITTA prod 12-14 09:42: "winter", "Taurus", "ocean" searched in English on a Hebrew store
+ * found "צ׳ארם Summer", a bull terrier and nothing, and the reply said the store had no winter, Taurus or sea charm):
+ * a Latin product query in the store's script, one micro-model call, cached ten minutes. Null: not Latin, the same
+ * script, or the call was refused / failed / timed out (the first result stands). Metered as "product_query_translation".
+ */
+const storeQueryCache = new Map<string, { q: string; at: number }>();
+/** A store's words do not change: a day. */
+const STORE_QUERY_TTL_MS = 24 * 60 * 60_000;
+/**
+ * Its own bound, longer than the search's: it runs in the background (the turn never waits on it), and an abort at
+ * 5 s left the cache empty on every turn (dev seam 12-16: 4 of 4 aborted, the micro model answered in 4.3 to 6 s).
+ */
+export const STORE_QUERY_TRANSLATION_TIMEOUT_MS = 15_000;
+const storeKey = (tenantId: string, to: Script, q: string) => `${tenantId}\u0000${to}\u0000${q.trim().toLowerCase()}`;
+/** The translation already made for this tenant, script and query, or null (no model call). */
+export function cachedQueryInScript(tenantId: string, query: string, to: Script, now = Date.now()): string | null {
+  const hit = storeQueryCache.get(storeKey(tenantId, to, String(query ?? "")));
+  return hit && now - hit.at < STORE_QUERY_TTL_MS ? hit.q : null;
+}
+/**
+ * At most this many new translations per tenant per UTC day (Supervisor 12-16: a scraper or a spammy chat must not
+ * run up model calls). Per process; a cached word costs nothing and is never counted.
+ */
+export const STORE_QUERY_DAILY_CAP = 200;
+/** A word that gave no translation is not asked again for an hour. */
+const STORE_QUERY_MISS_TTL_MS = 60 * 60_000;
+const storeQueryMiss = new Map<string, number>();
+const storeQueryInFlight = new Map<string, Promise<string | null>>();
+const storeQueryDay = new Map<string, { day: string; n: number }>();
+/** For tests. */
+export function clearStoreQueryCache(): void { storeQueryCache.clear(); storeQueryMiss.clear(); storeQueryInFlight.clear(); storeQueryDay.clear(); }
+export async function productQueryInScript(tenantId: string, query: string, to: Script, now = Date.now()): Promise<string | null> {
+  const q = String(query ?? "").trim();
+  if (!tenantId || !q || to === "latin" || dominantScript(q) !== "latin") return null;
+  const key = storeKey(tenantId, to, q);
+  const hit = storeQueryCache.get(key);
+  if (hit && now - hit.at < STORE_QUERY_TTL_MS) return hit.q;
+  const missAt = storeQueryMiss.get(key);
+  if (missAt != null && now - missAt < STORE_QUERY_MISS_TTL_MS) return null;
+  // The same words missed on several turns at once: one call (Backend 12-16).
+  const running = storeQueryInFlight.get(key);
+  if (running) return running;
+  const day = new Date(now).toISOString().slice(0, 10);
+  const used = storeQueryDay.get(tenantId);
+  const n = used?.day === day ? used.n : 0;
+  if (n >= STORE_QUERY_DAILY_CAP) return null;
+  if (storeQueryDay.size > 5000) storeQueryDay.clear();
+  storeQueryDay.set(tenantId, { day, n: n + 1 });
+  const p = translateStoreQuery(tenantId, q, to, key, now).finally(() => storeQueryInFlight.delete(key));
+  storeQueryInFlight.set(key, p);
+  return p;
+}
+async function translateStoreQuery(tenantId: string, q: string, to: Script, key: string, now: number): Promise<string | null> {
+  const miss = () => { if (storeQueryMiss.size > 2000) storeQueryMiss.clear(); storeQueryMiss.set(key, now); return null; };
+  try {
+    const resp = await generateResponse({
+      tenantId,
+      model: getMicroModel(),
+      maxTokens: 40,
+      temperature: 1,
+      reasoningEffort: "minimal",
+      signal: AbortSignal.timeout(STORE_QUERY_TRANSLATION_TIMEOUT_MS),
+      metadata: { type: "product_query_translation" },
+      messages: [
+        { role: "system", content: `Translate this shop search into the ${SCRIPT_NAME[to]} word(s) a product title in a ${SCRIPT_NAME[to]} store would use. Reply with one to three words only, no quotes, no explanation.` },
+        { role: "user", content: q.slice(0, 200) },
+      ],
+    });
+    const out = String(resp?.content ?? "").trim().replace(/^["'\s]+|["'.\s]+$/g, "");
+    // Its letters in the store's script and none in Latin: a short word counts ("ים" for "sea" has two letters, below
+    // dominantScript's three, and was dropped on dev 12-16).
+    const inScript = to === "hebrew" ? /[\u0590-\u05FF]/ : /[\u0600-\u06FF]/;
+    if (!out || out.length > 60 || !inScript.test(out) || /[A-Za-z]/.test(out)) return miss();
+    if (storeQueryCache.size > 500) storeQueryCache.clear();
+    storeQueryCache.set(key, { q: out, at: now });
+    return out;
+  } catch (err: any) {
+    // A refusal or a timeout is not remembered as a miss: it may answer next time.
+    console.warn(`[search] product query translation skipped: ${err?.name ?? ""} ${err?.message ?? err}`);
+    return null;
+  }
+}

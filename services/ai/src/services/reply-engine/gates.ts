@@ -151,7 +151,7 @@ const DAMAGE = /(?<![\u0590-\u05FF])(?:[וש]?(?:פגום|פגומה|פגומי�
 // an app that does not work is not. Functional words count unless the message or the customer's last messages speak of
 // a digital thing.
 const DAMAGE_FUNCTIONAL = /(?<![\u0590-\u05FF])[וש]?(?:לא\s+מחובר(?:ת|ים|ות)?|התנתק(?:ה|ו)?|לא\s+(?:תקין|תקינה|תקינים|תקינות)|לא\s+עובד(?:ת|ים|ות)?|לא\s+נדלק(?:ת|ים)?)(?![\u0590-\u05FF])|\b(?:doesn'?t work|not working|stopped working)\b/iu;
-const DIGITAL_WORD = /(?<![\u0590-\u05FF])[והבלמש]{0,2}(?:אתר|האתר|להתחבר|התחברות|מתחבר(?:ת|ים)?|התחברתי|כניסה|להיכנס|נכנס(?:ת)?|סיסמה|סיסמא|קוד|קופון|קישור|לינק|אפליקציה|אפליקציית|מועדון|הרשמה|להירשם|נרשמ(?:תי|ת)|משתמש|יוזר|עגלה|קופה|תשלום\s+באתר|מייל\s+אימות|אימות|SMS)(?![\u0590-\u05FF])|\b(?:website|site|log\s?in|sign\s?in|password|app|link|code|coupon|checkout|account|otp|verification)\b/iu;
+const DIGITAL_WORD = /(?<![\u0590-\u05FF])[והבלמש]{0,2}(?:אתר|האתר|להתחבר|התחברות|מתחבר(?:ת|ים)?|התחברתי|כניסה|להיכנס|נכנס(?:ת)?|סיסמה|סיסמא|קוד|קופון|קישור|לינק|אפליקציה|אפליקציית|מועדון|הרשמה|להירשם|נרשמ(?:תי|ת)|משתמש|יוזר|עגלה|קופה|תשלום\s+באתר|מייל\s+אימות|אימות|SMS|אשראי|תשלום|לשלם|תשלומים)(?![\u0590-\u05FF])|\b(?:website|site|log\s?in|sign\s?in|password|app|link|code|coupon|checkout|account|otp|verification|payment|credit card)\b/iu;
 // A document, not an item (2026-12-02, Teva: "מסמך לא תקין" about an invoice got the stop-use line and a forced
 // hand-over as "a damaged or broken item"). A clause about a document, an invoice, a receipt or a bill is never the
 // item's damage; another clause of the same message still is ("הגיע שבור, וגם החשבונית לא תקינה").
@@ -159,9 +159,12 @@ const DOC_WORD = /(?<![\u0590-\u05FF])[והבלמש]{0,2}(?:מסמך|מסמכי�
 const DOC_CLAUSES = /[.!?\n,;]+|\s+(?:אבל|וגם|ו?בנוסף)\s+|\s+(?:but|and also)\s+/iu;
 /** The message's clauses that are not about a document. */
 const itemClauses = (t: string) => String(t ?? "").split(DOC_CLAUSES).filter((c) => c && !DOC_WORD.test(c));
-export const damagedItem = (t: string, earlier: string[] = []) =>
+// "It doesn't work" about a login, a code, a payment or a document is no broken item (2026-12-15, Support's audit: Teva's
+// club login "זה לא עובד לכן אני פונה" got the stop-use line). What "it" is comes from the customer's last messages and,
+// when given, from our own last replies (context): there the bot had just explained how to log in.
+export const damagedItem = (t: string, earlier: string[] = [], context: string[] = []) =>
   itemClauses(t).some((c) => DAMAGE.test(c)) ||
-  (itemClauses(t).some((c) => DAMAGE_FUNCTIONAL.test(c)) && ![t, ...earlier.slice(-3)].some((m) => DIGITAL_WORD.test(String(m ?? ""))));
+  (itemClauses(t).some((c) => DAMAGE_FUNCTIONAL.test(c)) && ![t, ...earlier.slice(-3), ...context].some((m) => DIGITAL_WORD.test(String(m ?? "")) || DOC_WORD.test(String(m ?? ""))));
 /** Harm in what the customer wrote, outside clauses about a document ("החשבונית פגומה" is not harm). */
 const harmIn = (t: string) => itemClauses(t).some((c) => SAFETY.test(c));
 export const safetyCase = (inbound: string[], knowledge = "") => inbound.some((m) => harmIn(m)) || (!!knowledge && knowledgeHazard(itemClauses(inbound.at(-1) ?? "").join(". "), knowledge));
@@ -174,6 +177,13 @@ export const customerDescribesUse = (incoming: string, knowledge = "") => {
   const item = itemClauses(t).join(". ");
   return harmIn(t) || (!!knowledge && knowledgeHazard(item, knowledge)) || BEHAVIOUR.test(item);
 };
+/**
+ * Using the item is a risk (2026-12-15, for the stop-use line): harm, or a problem with the item in use, in the customer's
+ * last messages. Damage words alone ("פגום", "נשבר", "broken", "a cut along the side") are a damaged delivery, not a risk:
+ * they go before the harm words are read.
+ */
+const DAMAGE_ONLY = /(?<![\u0590-\u05FF])[וש]?(?:פגום|פגומה|פגומים|פגומות|נשבר|נשברה|נשברו|חתך|חתכים)(?![\u0590-\u05FF])|\b(?:broke|broken|defective)\b/giu;
+export const useRisk = (inbound: string[]) => inbound.some((m) => itemClauses(m).some((c) => { const t = c.replace(DAMAGE_ONLY, " "); return SAFETY.test(t) || BEHAVIOUR.test(t); }));
 /** The safety word that matched, for the trace. */
 export const safetyWord = (inbound: string[]) => SAFETY.exec(inbound.join("\n"))?.[0]?.trim() ?? null;
 

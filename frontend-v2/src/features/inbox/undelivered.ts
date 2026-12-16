@@ -1,4 +1,8 @@
-import { undeliveredReason, type InboxMessage, type UndeliveredReason } from '@/api/contracts/inbox';
+import {
+  undeliveredReason,
+  type InboxMessage,
+  type UndeliveredReason,
+} from '@/api/contracts/inbox';
 
 import { mediaKind } from './media';
 

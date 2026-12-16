@@ -161,7 +161,9 @@ export function McpServerForm({
       {authKind !== 'none' ? (
         <Input
           label={t(authKind === 'bearer' ? 'form.token' : 'form.headerValue')}
-          hint={server?.hasSecret && authKind === server.auth.kind ? t('form.secretKept') : undefined}
+          hint={
+            server?.hasSecret && authKind === server.auth.kind ? t('form.secretKept') : undefined
+          }
           type="password"
           value={secret}
           dir="ltr"

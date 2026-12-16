@@ -134,6 +134,11 @@ describe("Instagram inbound media", () => {
     expect(ig({ type: "share", payload: { url: "https://x" } })).toMatchObject({ type: "text", text: "[Shared post]" });
   });
 
+  it("★ a shared post sent as ig_post (Meta's shape now, 2026-12-15 dev) is a shared post with its media id and link", () => {
+    expect(ig({ type: "ig_post", payload: { ig_post_media_id: "18124787942605769", url: "https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=1" } })).toMatchObject({
+      type: "text", text: "[Shared post]", igContext: { kind: "post_share", mediaId: "18124787942605769", url: "https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=1" },
+    });
+  });
   it("keeps a story mention's link (it used to be dropped, leaving only \"[Story mention]\")", () => {
     expect(ig({ type: "story_mention", payload: { url: "https://lookaside.fbsbx.com/story/1" } })).toMatchObject({
       type: "text", text: "[Story mention]", storyMention: { url: "https://lookaside.fbsbx.com/story/1" },

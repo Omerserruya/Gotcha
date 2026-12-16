@@ -109,10 +109,85 @@ export interface RequesterIdentity {
    * every order or customer that shares its phone.
    */
   grantedOrders?: Set<string>;
+  /**
+   * The granted orders opened by their number and the phone or email used on them (order-pair-check, method
+   * "order_pair"): the customer proved they know the order, not who they are, so its personal details never reach
+   * the model (redactPairOrder). Keys as in grantedOrders.
+   */
+  pairOrders?: Set<string>;
+  /** The conversation's channel (upper case). */
+  channel?: string;
 }
 
 /** The channels whose sender id is a phone the channel itself proved. */
 export const PHONE_PROVING_CHANNELS = new Set(["WHATSAPP"]);
+/**
+ * The channels that prove who the customer is (2026-12-15, Support's audit): WhatsApp proves the phone, email
+ * proves the address the mail came from. Website chat, Instagram and Messenger prove neither; there an order is
+ * opened by the order-code verification, or not at all.
+ */
+export const IDENTITY_PROVING_CHANNELS = new Set(["WHATSAPP", "EMAIL"]);
+const EMAIL_SHAPE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** Nothing proves who this customer is: no phone, email, customer id or opened order. */
+export function hasNoIdentity(identity: RequesterIdentity): boolean {
+  return !identity.phoneSuffixes.size && !identity.emails.size && !identity.customerIds.size && !identity.grantedOrders?.size;
+}
+
+/**
+ * What the model is told when a customer's orders cannot be read because nothing proves who they are (2026-12-15,
+ * Support: on website chat it asked for a phone, then an email, both were thrown away, and it handed over;
+ * phone_email_or_customer_id_required 37, 23 and 16 times on three stores). A typed phone or email never finds
+ * orders by itself. With verification on, the order number is the one thing to ask for (a code follows). With it off
+ * (Omer, 2026-12-15): the order number AND the phone or email used on that order, in one question; the system checks
+ * the pair when the customer writes it (order-pair-check), and the model never looks the order up itself.
+ */
+export function noIdentityReason(verificationOn: boolean): string {
+  return verificationOn
+    ? "no_customer_identity: this chat cannot prove who the customer is, so their orders cannot be found by phone, email or name, and a phone number or email they type cannot be used. " +
+        "Ask only for the order number: a verification code then goes to the contact details stored on that order. Never ask for a phone number or an email address."
+    : "no_customer_identity: this chat cannot prove who the customer is, so an order is opened only by its number together with the phone number or email used on that order. " +
+        "Ask for both in one question: the order number, and the phone number or email the order was placed with. The system checks them when the customer writes them; do not look the order up yourself. " +
+        "Do not hand over for this: only if the customer asks for a person.";
+}
+
+/**
+ * On a channel that proves no identity with order verification off, every refusal of an order says the one thing
+ * that opens it (the ask in noIdentityReason(false)), not "offer a code or a person" (2026-12-15, Omer). Null
+ * elsewhere: the refusal's own words stand.
+ */
+export async function pairAskFor(identity: RequesterIdentity, tenantId: string, conversationId: string): Promise<string | null> {
+  if (!identity.channel || IDENTITY_PROVING_CHANNELS.has(identity.channel)) return null;
+  return (await orderVerificationOn(tenantId, conversationId)) ? null : noIdentityReason(false);
+}
+
+/** Order verification on for this conversation's employee (the same setting the v3 order gate reads). */
+export async function orderVerificationOn(tenantId: string, conversationId: string): Promise<boolean> {
+  try {
+    // The conversation's employee is assignedAiAgentId (2026-12-15: "aiAgentId" is no field; the read threw, the catch
+    // said off, and a verification-on chat was told to hand the order to the team).
+    const conv = await (prisma as any).conversation.findFirst({ where: { id: conversationId, tenantId }, select: { assignedAiAgentId: true } });
+    if (!conv?.assignedAiAgentId) return false;
+    const agent = await (prisma as any).aIAgent.findFirst({ where: { id: conv.assignedAiAgentId, tenantId }, select: { interactiveMessages: true } });
+    return (agent?.interactiveMessages as any)?.orderVerification?.enabled === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A phone number given as an order number (2026-12-15, Support: the model passed the customer's 10-digit mobile as
+ * order_id). Phone-shaped: a + or 00 prefix, a national number starting with 0 (9 or 10 digits), or 972 then 8 or 9
+ * digits, with or without dashes and spaces. A store's own long order ids (Shopify's 13 digits) are none of these.
+ */
+export function phoneShapedOrderRef(v: unknown): boolean {
+  const raw = String(v ?? "").trim();
+  if (!raw) return false;
+  if (/^\+/.test(raw) && /^\+[\d\s\-()]{7,}$/.test(raw)) return true;
+  const digits = raw.replace(/[\s\-().]/g, "");
+  if (!/^\d+$/.test(digits)) return false;
+  return /^00\d{8,15}$/.test(digits) || /^0\d{8,9}$/.test(digits) || /^972\d{8,9}$/.test(digits);
+}
 
 /** An order's grant key: provider plus its number or id, without "#" or spaces. */
 export function orderGrantKey(provider: string, ref: unknown): string | null {
@@ -135,6 +210,48 @@ function orderRefsOf(obj: Record<string, any>): string[] {
 function grantedOrder(identity: RequesterIdentity, provider: string, obj: Record<string, any>): boolean {
   if (!identity.grantedOrders?.size) return false;
   return orderRefsOf(obj).some((r) => { const k = orderGrantKey(provider, r); return !!k && identity.grantedOrders!.has(k); });
+}
+
+/** The pair-check method (order-pair-check.service PAIR_METHOD; kept here so the guard needs no import of it). */
+export const ORDER_PAIR_METHOD = "order_pair";
+
+/**
+ * Keys never shown of an order opened by a pair (2026-12-15, Omer: "never reveal the address or any other personal
+ * detail"): addresses, names, phones, emails, the customer record, notes, IPs and browser data, free meta data.
+ * Status, dates, totals, items, shipping method and tracking stay.
+ */
+const PAIR_HIDDEN_KEY = /^(billing|shipping|billing_address|shipping_address|customer|default_address|addresses|destination|origin_address|client_details|browser_ip|customer_ip_address|customer_user_agent|note|note_attributes|customer_note|meta_data|_links)$|(^|_)(email|phone|first_name|last_name|full_name|company|address[12]?|city|zip|postcode|province|province_code|country_code|latitude|longitude)$/i;
+
+export function stripPersonal(v: unknown, depth = 0): unknown {
+  if (depth > 6 || v == null || typeof v !== "object") return v;
+  if (Array.isArray(v)) return v.map((x) => stripPersonal(x, depth + 1));
+  const out: Record<string, unknown> = {};
+  for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+    if (PAIR_HIDDEN_KEY.test(k)) continue;
+    out[k] = stripPersonal(x, depth + 1);
+  }
+  return out;
+}
+
+function pairOrderOf(identity: RequesterIdentity, provider: string, obj: Record<string, any>): boolean {
+  if (!identity.pairOrders?.size) return false;
+  return orderRefsOf(obj).some((r) => { const k = orderGrantKey(provider, r); return !!k && identity.pairOrders!.has(k); });
+}
+
+/** Owned by what the channel proves (phone, email, customer id), not only by a grant. */
+function provenOwner(identity: RequesterIdentity, obj: Record<string, any>, provider: string): boolean {
+  const bare: RequesterIdentity = { ...identity, grantedOrders: new Set() };
+  return provider === "woocommerce" ? wooOwnerMatches(bare, obj) : ownerMatches(bare, obj, provider);
+}
+
+/**
+ * An order (or a list of them) the customer opened by a pair, without its personal details; anything else as it was.
+ * Applied after the owner check, so only what the requester may see at all gets here.
+ */
+export function redactPairOrder(identity: RequesterIdentity, result: unknown, provider: string): unknown {
+  if (!identity.pairOrders?.size || result == null || typeof result !== "object") return result;
+  const one = (o: unknown) => (o && typeof o === "object" && !Array.isArray(o) && pairOrderOf(identity, provider, o as any) && !provenOwner(identity, o as any, provider) ? stripPersonal(o) : o);
+  return Array.isArray(result) ? result.map(one) : one(result);
 }
 
 export function phoneSuffix(v: unknown): string | null {
@@ -166,6 +283,7 @@ export async function resolveRequesterIdentity(
     select: { customerExternalId: true, channel: true },
   });
   if (!conv) return null;
+  const channel = String(conv.channel ?? "").toUpperCase();
   const senderIsPhone = PHONE_PROVING_CHANNELS.has(String(conv.channel ?? "").toUpperCase());
   const identity: RequesterIdentity = {
     phoneSuffixes: new Set(),
@@ -175,9 +293,14 @@ export async function resolveRequesterIdentity(
     channelSenderId: conv.customerExternalId ?? null,
     senderIsPhone,
     grantedOrders: new Set(),
+    pairOrders: new Set(),
+    channel,
   };
   const senderSuffix = senderIsPhone ? phoneSuffix(conv.customerExternalId) : null;
   if (senderSuffix) identity.phoneSuffixes.add(senderSuffix);
+  // An email conversation's sender is the address the mail came from: proven like a WhatsApp number (2026-12-15).
+  const sender = String(conv.customerExternalId ?? "").trim().toLowerCase();
+  if (String(conv.channel ?? "").toUpperCase() === "EMAIL" && EMAIL_SHAPE.test(sender)) identity.emails.add(sender);
 
   const contact = conv.customerExternalId
     ? await (prisma as any).contact.findFirst({
@@ -212,12 +335,13 @@ export async function resolveRequesterIdentity(
         verifiedAt: { not: null },
         expiresAt: { gt: new Date() },
       },
-      select: { targetCustomerId: true, targetPhone: true, targetEmail: true, scope: true },
+      select: { targetCustomerId: true, targetPhone: true, targetEmail: true, scope: true, method: true },
     });
     for (const g of grants) {
       // An order-scoped grant opens its order, and nothing that shares its phone or email.
       if (typeof g.scope === "string" && g.scope.startsWith("order:")) {
         identity.grantedOrders!.add(g.scope.slice("order:".length));
+        if (g.method === ORDER_PAIR_METHOD) identity.pairOrders!.add(g.scope.slice("order:".length));
         continue;
       }
       if (g.targetCustomerId) identity.customerIds.add(String(g.targetCustomerId));
@@ -299,6 +423,26 @@ export function deriveSelfSelector(identity: RequesterIdentity): Record<string, 
   if (identity.emails.size === 1) return { email: [...identity.emails][0] };
   return null;
 }
+
+/**
+ * The selectors as the model meant them (2026-12-16, AMITTA: find_delayed_order came with the sender's phone plus
+ * email:"" and customer_id:"", the "" was judged as an email the customer does not own, and 7 of 7 lookups were
+ * refused): each trimmed, and a blank one dropped as if never passed.
+ */
+export function withoutBlankSelectors(args: Record<string, any>): Record<string, any> {
+  if (!args || typeof args !== "object") return args;
+  const out: Record<string, any> = { ...args };
+  for (const k of ["phone", "email", "customer_id"]) {
+    const v = out[k];
+    if (v == null || typeof v === "object") continue;
+    const t = String(v).trim();
+    if (t) out[k] = t; else delete out[k];
+  }
+  return out;
+}
+
+/** Shopify tools that find the customer's own orders by phone, email or customer id. */
+export const SHOPIFY_ORDERS_BY_CUSTOMER = new Set(["find_delayed_order", "get_customer_orders", "find_latest_order"]);
 
 /**
  * A Woo order lookup the model made without a phone, email or customer id:
@@ -412,9 +556,40 @@ function wooOwnerMatches(identity: RequesterIdentity, obj: Record<string, any>):
   return phones.some((p) => ownsPhone(identity, p)) || emails.some((e) => ownsEmail(identity, e));
 }
 
-/** For a WRITE: the order must positively match the requester (no owner fields is not enough). */
+/**
+ * For a WRITE: the order must positively match the requester (no owner fields is not enough). An order opened by a
+ * pair (number + phone or email) is opened for reading only: it never makes a write the requester's.
+ */
 export function wooOrderOwned(identity: RequesterIdentity, order: unknown): boolean {
-  return !!order && typeof order === "object" && !Array.isArray(order) && wooOwnerMatches(identity, order as Record<string, any>);
+  if (!order || typeof order !== "object" || Array.isArray(order)) return false;
+  const pair = identity.pairOrders;
+  const forWrite: RequesterIdentity = pair?.size
+    ? { ...identity, grantedOrders: new Set([...(identity.grantedOrders ?? [])].filter((k) => !pair.has(k))) }
+    : identity;
+  return wooOwnerMatches(forWrite, order as Record<string, any>);
+}
+
+/** What an order opened by a pair may be asked: its status, payment, shipping and tracking, items, refunds and returns. */
+export const PAIR_READ_TOOLS = new Set([
+  "shopify.get_order", "shopify.order_lookup", "shopify.get_order_items", "shopify.get_financial_status", "shopify.check_payment_status",
+  "shopify.get_fulfillment_status", "shopify.get_shipment_status", "shopify.track_shipment", "shopify.get_tracking_number",
+  "shopify.get_tracking_url", "shopify.get_fulfillment_events", "shopify.check_delivery_eta", "shopify.check_pickup_point",
+  "shopify.get_refund_status", "shopify.check_refund", "shopify.check_return_status", "shopify.get_returns", "shopify.get_return_reason",
+  "woocommerce.get_order", "woocommerce.list_refunds", "woocommerce.get_shipment_tracking",
+  "konimbo.get_order",
+]);
+
+/**
+ * A customer whose only access is orders opened by a pair asks for anything else of an order or a customer (a change,
+ * an invoice, a note, a customer record): refused before the store is asked (2026-12-15). Null when allowed.
+ */
+export function pairOnlyRefusal(identity: RequesterIdentity, slug: string, toolName: string): string | null {
+  if (!identity.pairOrders?.size) return null;
+  const otherGrants = [...(identity.grantedOrders ?? [])].some((k) => !identity.pairOrders!.has(k));
+  if (identity.phoneSuffixes.size || identity.emails.size || identity.customerIds.size || otherGrants) return null;
+  if (PAIR_READ_TOOLS.has(`${slug}.${toolName}`)) return null;
+  return "order_read_only: this order was opened by its number and the phone or email on it, for its status, shipping and tracking, and items only. " +
+    "Nothing can be changed or sent from this chat, and no other details of it or of the customer can be read. Say so; hand over only if the customer asks for a person.";
 }
 
 function wooLooksCustomerScoped(obj: Record<string, any>): boolean {

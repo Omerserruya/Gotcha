@@ -7,6 +7,7 @@ import type {
   NormalizedInboundMessage,
   NormalizedStatusUpdate,
   NormalizedCommentEvent,
+  NormalizedOutboundEcho,
   ChannelCredentials,
   IgContextRef,
 } from "./types";
@@ -50,7 +51,7 @@ export const instagramInboundAdapter: InboundAdapter = {
           .map((c: any) => c.value)),
       ];
       for (const event of events) {
-        // Skip echo messages
+        // An echo is the business's own message (extractOutboundEchoes), never the customer's.
         if (event.message?.is_echo) continue;
 
         const senderId = event.sender?.id;
@@ -117,15 +118,17 @@ export const instagramInboundAdapter: InboundAdapter = {
     // IG account, not the linked FB Page. Fall back to entry.id when no
     // messaging[] is present.
     for (const entry of body.entry || []) {
+      // On an echo the business is the SENDER (its message to the customer, 2026-12-15).
       for (const event of entry.messaging || []) {
-        if (event.recipient?.id) return event.recipient.id;
+        const id = event.message?.is_echo ? event.sender?.id : event.recipient?.id;
+        if (id) return String(id);
       }
       // Instagram-Login DMs arrive as changes[] with field "messages"; the
-      // business account is value.recipient.id.
+      // business account is value.recipient.id (value.sender.id on an echo).
       for (const ch of entry.changes || []) {
-        if (ch.field === "messages" && ch.value?.recipient?.id) {
-          return String(ch.value.recipient.id);
-        }
+        if (ch.field !== "messages" || !ch.value) continue;
+        const id = ch.value.message?.is_echo ? ch.value.sender?.id : ch.value.recipient?.id;
+        if (id) return String(id);
       }
       const hasComments = (entry.changes || []).some(
         (c: any) => c.field === "comments",
@@ -133,6 +136,37 @@ export const instagramInboundAdapter: InboundAdapter = {
       if (hasComments && entry.id) return String(entry.id);
     }
     return null;
+  },
+
+  /**
+   * The business's own messages, mirrored back by Meta (is_echo, 2026-12-15, Omer): an answer from the Instagram app
+   * on the owner's phone takes the conversation over like a reply from our inbox (outbound-echo.service). Our own API
+   * sends are echoed too; the worker tells them apart (mid, app id, and the send it is waiting for).
+   */
+  extractOutboundEchoes(body: any): NormalizedOutboundEcho[] {
+    const out: NormalizedOutboundEcho[] = [];
+    for (const entry of body.entry || []) {
+      const events = [
+        ...(entry.messaging || []),
+        ...((entry.changes || []).filter((c: any) => c.field === "messages" && c.value).map((c: any) => c.value)),
+      ];
+      for (const event of events) {
+        const m = event.message;
+        if (!m?.is_echo || !m.mid || !event.recipient?.id) continue;
+        const ts = typeof event.timestamp === "string" ? new Date(Number(event.timestamp) * 1000) : new Date(event.timestamp);
+        const contents = metaMessageContents(m, extractInstagramContent, instagramAttachmentContent);
+        contents.forEach((content, i) => out.push({
+          externalMessageId: attachmentMessageId(m.mid, i),
+          channel: "INSTAGRAM",
+          customerExternalId: String(event.recipient.id),
+          businessExternalId: event.sender?.id ? String(event.sender.id) : undefined,
+          timestamp: ts,
+          content,
+          ...(m.app_id ? { appId: String(m.app_id) } : {}),
+        }));
+      }
+    }
+    return out;
   },
 
   extractCommentEvents(body: any): NormalizedCommentEvent[] {
@@ -238,12 +272,15 @@ function instagramAttachmentContent(attachment: any): NormalizedInboundMessage["
         };
       // A post the customer shared: its link and caption when Meta gives them (B1.1). The caption goes inside the
       // placeholder, like a reel's, so it is read as the post's words, never as the customer's.
-      case "share": {
+      // "ig_post" is how Meta sends a shared post now (2026-12-15, dev: {ig_post_media_id, url}, no caption): before
+      // this case it became "[ig_post attachment]" with no picture, and nothing matched it.
+      case "share":
+      case "ig_post": {
         const caption = cleanCaption(attachment.payload?.title);
         return {
           type: "text",
           text: caption ? `[Shared post: "${caption}"]` : "[Shared post]",
-          igContext: igRef("post_share", { mediaId: attachment.payload?.id ?? attachment.payload?.media_id, url: attachment.payload?.url, caption }),
+          igContext: igRef("post_share", { mediaId: attachment.payload?.ig_post_media_id ?? attachment.payload?.id ?? attachment.payload?.media_id, url: attachment.payload?.url, caption }),
         };
       }
       // A reel the customer shared (2026-11-29, prod One Of A Kind: "[ig_reel attachment]", asked about twice): its own

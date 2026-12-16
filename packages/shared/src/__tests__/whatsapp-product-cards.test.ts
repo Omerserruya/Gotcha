@@ -30,10 +30,10 @@ describe("★ the WhatsApp card", () => {
     expect(whatsappCtaUrl(c, false)).not.toHaveProperty("header");
     expect(whatsappCardText(c)).toBe("*מכנסי נטה 1*\n₪120 · במלאי\nhttps://shop.example/p/1/");
   });
-  it("at most 3; a card with no https page or no title is dropped; no image means no header; no line means the title", () => {
+  it("at most 2 (Omer 12-15); a card with no https page or no title is dropped; no image means no header; no line means the title", () => {
     const out = whatsappCards([card(1, { url: "http://x/" }), card(2, { title: "" }), card(3, { imageUrl: null, button: null }), card(4), card(5), card(6)]);
-    expect(MAX_WHATSAPP_CARDS).toBe(3);
-    expect(out.map((c) => c.title)).toEqual(["מכנסי נטה 3", "מכנסי נטה 4", "מכנסי נטה 5"]);
+    expect(MAX_WHATSAPP_CARDS).toBe(2);
+    expect(out.map((c) => c.title)).toEqual(["מכנסי נטה 3", "מכנסי נטה 4"]);
     expect(whatsappCtaUrl(out[0])).not.toHaveProperty("header");
     expect(out[0].button).toBe("מכנסי נטה 3");
   });
@@ -43,7 +43,7 @@ describe("★ WhatsAppAdapter.sendProductCards", () => {
   it("one interactive cta_url message per card, to the person; the first id back", async () => {
     const id = await WhatsAppAdapter.sendProductCards!(creds, "pn1", "972500000000", [card(1), card(2), card(3), card(4)] as any);
     expect(id).toBe("wamid.1");
-    expect(H.posts).toHaveLength(3);
+    expect(H.posts).toHaveLength(2);
     expect(H.posts[0]).toMatchObject({ messaging_product: "whatsapp", to: "972500000000", type: "interactive", interactive: { type: "cta_url" } });
   });
   it("a refused image goes again without it; a refused cta_url goes as text with the link; never a throw", async () => {

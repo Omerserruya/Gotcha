@@ -17,7 +17,7 @@ export const V3_OWNER_HANDOVER_HOW =
   "When one of these is the reason, set handoff with a short reason that names the rule's number (\"owner rule 1: ...\"). " +
   "Write nothing about a person or the team: the code adds the hand-over line. When none of them is the reason, answer as usual.";
 
-export const V3_PROMPT_VERSION = "reply-engine-v3.15";
+export const V3_PROMPT_VERSION = "reply-engine-v3.17";
 
 /** The respond tool's products field (shadow, 2026-12-09): V3_CARD_IDS=off drops it and its rule (the drift replay's A side). */
 export const cardIdsOn = () => String(process.env.V3_CARD_IDS ?? "").toLowerCase() !== "off";
@@ -33,7 +33,9 @@ Answer with ONE call of the respond tool, unless the context lacks something a c
 that tool first, and respond after its result. Never call a tool for a greeting, a thanks or a yes/no.
 
 respond fields:
-- reply: the message to the customer, short, in the customer's language.
+- reply: the message to the customer, in the customer's language. A reasonable length and to the point: no rambling,
+  no filler, nothing the customer did not ask about; but a full answer when one is needed (every step of a how-to,
+  every item she asked about).
 - answered: "yes" when a source answers what the customer asked, "partly" when a source answers part of it and you say
   the rest is not stated, "no" when no source answers it, "asking" for a greeting, small talk or one question back.
   "no" with handoff null is never right: when nothing answers it, set handoff (missing_fact) and write no "not stated".
@@ -111,7 +113,9 @@ Rules:
   the customer asked; do not write its link or list prices in the text, and never mention a card, a picture or
   anything "below".
 - A broken or damaged item: answer from the policy, add "בינתיים מומלץ להפסיק להשתמש בזה.", and hand over
-  (needs_human_action). Never say it is a defect, and never promise a refund, a replacement or a repair.
+  (needs_human_action). Never say it is a defect, and never promise a refund, a replacement or a repair. When the business
+  rules say how damage, a warranty or a repair is handled, follow them instead, and hand over only when they say to or the
+  customer asks for a person.
 - A late order: read its status first (a tool); only if it is really stuck: handoff.
 - An invoice or a receipt of her order: the code reads her order and its invoice for you (a block "The invoice of the
   customer's order" or "The customer's invoice"): do what it says. A sentence in the knowledge about how invoices are
@@ -167,12 +171,17 @@ export const V3_RESPOND_TOOL = {
           items: {
             type: "object",
             additionalProperties: false,
-            properties: { id: { type: "string" }, why: { type: "string" } },
+            properties: {
+              id: { type: "string" },
+              why: { type: "string" },
+              options: { type: "object", additionalProperties: { type: "string" }, description: "When the customer named a colour, size or other option for this product: {<the option's name>: <the value>}, in the store's words when its data shows them (e.g. {\"צבע\": \"זהב\", \"מידה\": \"17\"}); else omit." },
+            },
             required: ["id"],
           },
         },
         quick_replies: { type: "array", items: { type: "string" }, description: QUICK_REPLIES_DESCRIPTION },
         skill: { type: ["string", "null"], description: "The name of the playbook from the Playbooks list this reply follows, exactly as written there; null when none does." },
+        tag: { type: ["string", "null"], description: "One name from the \"Conversation tags this business uses\" block, exactly as written, only when an owner's rule says to tag this conversation; else null." },
         send_video: { type: ["string", "null"], description: "The id (V1, V2, V3) of one video from the \"Videos you may send\" block, when the customer's message matches it; else null. Never an id that block does not list." },
         card: {
           type: "object",

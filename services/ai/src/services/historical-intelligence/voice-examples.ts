@@ -204,6 +204,12 @@ export function voiceWithoutExamples(voice: string | null | undefined): string |
 
 // ── Length (2026-11-24, Alea proof: the bot 12 words, the business 5) ──
 
+/** The voice without its length line (2026-12-15): v3 gives no word-count target, only "a reasonable length". */
+export function voiceWithoutLength(voice: string | null | undefined): string | null {
+  if (voice == null) return null;
+  return String(voice).split("\n").filter((l) => !/^\s*- Reply length:/.test(l)).join("\n");
+}
+
 /** The voice's length line, from the people's median reply length. */
 export function voiceLengthLine(medianWords: number): string | null {
   const n = Math.round(Number(medianWords) || 0);

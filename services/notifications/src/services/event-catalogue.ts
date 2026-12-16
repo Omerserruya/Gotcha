@@ -159,6 +159,16 @@ export const EVENT_CATALOGUE: CatalogueEntry[] = [
       "rejected - not continuous monitoring, and not 'the provider is down'.",
   },
   {
+    key: "integration.alert",
+    label: "A connected system needs attention (reconnect, usage limit, or failing calls)",
+    group: "operations",
+    emitted: true,
+    emitters: [E("services/ai/src/services/connectors/integration-alert.ts", "tryEmit")],
+    caveat:
+      "Once per connection and kind per day, when it starts: rejected access, a used-up usage limit, or most " +
+      "calls failing in the last 6 hours. Refused calls never count.",
+  },
+  {
     key: "member.joined_by_domain",
     label: "A new user joined through your email domain",
     group: "operations",

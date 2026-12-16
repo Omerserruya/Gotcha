@@ -32,7 +32,7 @@ import {
 } from "@chatcenter/shared";
 import { safeFetchBuffer } from "@chatcenter/shared/src/lib/safe-fetch";
 import { checkWidgetImage, WIDGET_IMAGE_LIMITS, type WidgetImageSlot } from "@chatcenter/shared/src/lib/widget-image";
-import { generateResponse, getDefaultModel } from "./ai.service";
+import { generateResponse, getOnboardingScanModel } from "./ai.service";
 import { ensureWebchat, putWidget } from "./website-widget.service";
 import { withoutWideDashes } from "../lib/wide-dash";
 
@@ -237,7 +237,8 @@ const defaultFetchStoredLogo: NonNullable<PrefillDeps["fetchStoredLogo"]> = asyn
 const defaultModel: NonNullable<PrefillDeps["model"]> = async ({ tenantId, messages }) => {
   const r = await generateResponse({
     tenantId,
-    model: getDefaultModel(),
+    // The scan's tier (2026-12-15): the widget is part of what the onboarding scan produces.
+    model: getOnboardingScanModel(),
     temperature: 0.2,
     maxTokens: 1200,
     responseFormat: { type: "json_object" },

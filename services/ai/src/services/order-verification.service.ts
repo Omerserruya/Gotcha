@@ -257,7 +257,7 @@ function notFoundReason(reason: string): boolean {
   return /not[_\s-]?found|404|invalid.*order|no such|does not exist/i.test(reason);
 }
 
-async function liveReadOrder(tenantId: string, provider: OrderProvider, ref: string): Promise<Record<string, any> | null | "error"> {
+export async function liveReadOrder(tenantId: string, provider: OrderProvider, ref: string): Promise<Record<string, any> | null | "error"> {
   const clean = String(ref).replace(/^#/, "").trim();
   if (provider === "monday") return readMondayOrderOwner(tenantId, clean);
   const tries: Array<{ tool: string; args: Record<string, unknown> }> = provider === "woocommerce"

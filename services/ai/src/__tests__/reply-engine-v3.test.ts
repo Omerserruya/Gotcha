@@ -207,15 +207,17 @@ describe("tools, budget, side effects", () => {
 });
 
 describe("★ the first dev turns (2026-11-23)", () => {
-  it("#1 a model call past its ceiling is a hand-over, never an abort (the reply was dropped as superseded)", async () => {
+  it("#1 a model call past its ceiling, twice (one retry since 2026-12-15): a hand-over, never an abort (the reply was dropped as superseded)", async () => {
     process.env.ENGINE_V3_CALL_TIMEOUT_MS = "1000";
+    process.env.ENGINE_V3_RETRY_TIMEOUT_MS = "1000";
     try {
       const slow = vi.fn((p: any) => new Promise((_, rej) => p.signal.addEventListener("abort", () => rej(Object.assign(new Error("Request was aborted."), { name: "APIUserAbortError" })))));
       const r = await runV3Turn(say("יש לכם משלוח חינם? ומה זמני המשלוח?"), deps([], { generate: slow }));
       expect(r.reply).toBe(HAND);
       expect(r.trace.overBudget).toBe(true);
       expect(r.handoff?.reason).toMatch(/ran past 1000 ms/);
-    } finally { delete process.env.ENGINE_V3_CALL_TIMEOUT_MS; }
+      expect(slow).toHaveBeenCalledTimes(2);
+    } finally { delete process.env.ENGINE_V3_CALL_TIMEOUT_MS; delete process.env.ENGINE_V3_RETRY_TIMEOUT_MS; }
   });
   it("#2 a slash form is a re-ask reason; twice on a greeting: the fixed short line", async () => {
     const long = "היי! איך אפשר לעזור היום? אם יש לך שאלה על משלוח, הזמנה, החזר או כל דבר אחר, ספר/י לי ואנסה לעזור מיד.";
@@ -356,8 +358,31 @@ describe("P6: the edge cases in code, before the model", () => {
     const r = await runV3Turn(say("לצוות - שימו לב שהשליח השאיר את החבילה אצל השכנה. תודה."), deps([]));
     expect(r.reply).toBe(`תודה על העדכון. ${HAND}`);
   });
-  it("a damaged item: the answer, the stop-use line, a person", async () => {
+  it("a damaged delivery: the answer and a person, no stop-use line (2026-12-15, Support's audit: a cracked tray, a cut rug)", async () => {
     const r = await runV3Turn(say("המשטח הגיע שבור"), deps([respond({ reply: "מצטערים לשמוע. יש אחריות לשנה על המוצר." })]));
+    expect(r.reply).toBe(`מצטערים לשמוע. יש אחריות לשנה על המוצר. ${HAND}`);
+    expect(r.handoff).not.toBeNull();
+    expect((r.trace as any).damaged).toBe(true);
+  });
+  it("★ the business's rules explain warranty or repair: the answer under them, no forced hand-over (Pandora demo 12-15)", async () => {
+    const e = await import("../services/reply-engine/v3/engine");
+    expect([e.rulesCoverDamage("צמיד שנשבר: להסביר את האחריות"), e.harmBeyondBreak(["הסוגר של הצמיד שלי נשבר אחרי חודשיים, מה עושים?"]), e.harmBeyondBreak(["הצמיד נשבר וחתך לי את היד"])]).toEqual([true, false, true]);
+    H.agent = { customInstructions: "צמיד שנשבר: להסביר את האחריות (שנתיים על פגמי ייצור) ואת תהליך התיקון בחנות, ולהעביר לנציג רק אם הלקוחה מבקשת." };
+    const r = await runV3Turn(say("הסוגר של הצמיד שלי נשבר אחרי חודשיים, מה עושים?"), deps([respond({ reply: "מצטערים לשמוע. על הצמיד יש אחריות לשנתיים על פגמי ייצור, ואפשר להביא אותו לתיקון בחנות." })]));
+    expect(r.handoff).toBeNull();
+    expect(r.reply).toBe("מצטערים לשמוע. על הצמיד יש אחריות לשנתיים על פגמי ייצור, ואפשר להביא אותו לתיקון בחנות.");
+    expect((r.trace as any).damagedByRules).toBe(true);
+  });
+  it("rules that cover damage: the model's own hand-over stands; harm is a person's whatever the rules say", async () => {
+    H.agent = { customInstructions: "על כל מוצר פגום: להסביר את האחריות ואת התיקון." };
+    const asked = await runV3Turn(say("הסוגר נשבר, אני רוצה לדבר עם נציג"), deps([respond({ reply: "", claims: [], handoff: { reason: "customer_asked" } } as any)]));
+    expect(asked.handoff).not.toBeNull();
+    const harm = await runV3Turn(say("המכשיר התחמם מאוד ויצא ממנו עשן"), deps([respond({ reply: "מצטערים לשמוע. יש אחריות לשנה על המוצר." })]));
+    expect(harm.handoff).not.toBeNull();
+    expect((harm.trace as any).damaged).toBe(true);
+  });
+  it("★ harm or a risk in use: the answer, the stop-use line, a person", async () => {
+    const r = await runV3Turn(say("המכשיר התחמם מאוד ויצא ממנו עשן"), deps([respond({ reply: "מצטערים לשמוע. יש אחריות לשנה על המוצר." })]));
     expect(r.reply).toBe(`מצטערים לשמוע. יש אחריות לשנה על המוצר. בינתיים מומלץ להפסיק להשתמש בזה. ${HAND}`);
   });
 });
@@ -1124,6 +1149,21 @@ describe("★ the replay of b5c26559 (2026-11-24): the re-ask of what she gave, 
     d.knowledge = vi.fn(async () => "### Source 1: קטלוג\nתמי 4: סמובי אלכסה. מידות 35×28 ס״מ.");
     return { d, turn };
   };
+  it("★ WhatsApp sends at most 2 cards (Omer 12-15): three named, two carded, the third's own link in the text", async () => {
+    const CATU = CAT.map((p) => ({ ...p, url: `https://smoovee-ltd.com/product/${p.ref}/` }));
+    const staged: any[] = [];
+    const turn = { provider: "woocommerce", storeUrl: "https://smoovee-ltd.com", carouselSize: 2, staged, sendShopifyProducts: vi.fn(async ({ products }: any) => { staged.push({ messageType: "woo_product", body: "x", metadata: { commerce: { products } } }); return { ok: true }; }) };
+    H.conv = { channel: "WHATSAPP" };
+    const said = "יש שלוש אפשרויות: סמובי אלכסה - משטח הזזה 35*28 ס\"מ, סמובי אדם - משטח הזזה 50*30 ס\"מ וסמובי אריאל - משטח הזזה 45*30 ס\"מ.";
+    const d = deps([respond({ reply: said, claims: [] })], { productTurn: vi.fn(async () => turn), storeHosts: vi.fn(async () => new Set(["smoovee-ltd.com"])), catalogue: vi.fn(() => CATU) });
+    d.adapter = vi.fn(async () => ({ ok: true, result: [] }));
+    d.knowledge = vi.fn(async () => "### Source 1: קטלוג\n" + CAT.map((p) => p.title).join("\n"));
+    const r = await runV3Turn(say("איזה משטחים יש לכם?"), d);
+    expect((turn.sendShopifyProducts.mock.calls[0] as any)[0].products).toHaveLength(2);
+    expect((r.trace as any).cardsOverLimit).toMatchObject({ cap: 2 });
+    expect(r.reply).toContain("https://smoovee-ltd.com/product/803/");
+    expect(r.reply).not.toContain("https://smoovee-ltd.com/product/801/");
+  });
   it("★ the search did not return it and the process holds no catalogue: one bounded read, and the card", async () => {
     const readCatalogue = vi.fn(async () => CAT);
     const { d, turn } = widget(readCatalogue);
@@ -1488,11 +1528,12 @@ describe("★ the customer's language (2026-11-25, live-build replay, Tehila: \"
     const r = await runV3Turn(say("תודה"), deps([respond({ reply: "You're welcome!" })]));
     expect(r.reply).toBe("בשמחה!");
   });
-  it("a real answer in the wrong language is never sent: a hand-over", async () => {
-    // No claim in it, so only the language stops it.
+  it("a real answer in the wrong language: rewritten once; when that fails it goes as it is, never a hand-over (2026-12-15, Supervisor)", async () => {
+    // No claim in it, so only the language stops it. The rewrite gets no answer here.
     const r = await runV3Turn(say("אפשר לשאול משהו על ההזמנה?"), deps([respond({ reply: "Sure, go ahead and ask.", claims: [] })], { knowledge: vi.fn(async () => "") }));
-    expect(r.reply).toBe(HAND);
-    expect((r.trace as any).wrongScript).toBe(true);
+    expect(r.reply).toBe("Sure, go ahead and ask.");
+    expect(r.handoff).toBeNull();
+    expect((r.trace as any).lang_rewrite_failed).toBe(true);
   });
   it("a Hebrew reply with English product names is Hebrew; a stray letter of the other script is dropped", async () => {
     expect(wrongScript("יש לנו Velvet Matte Lipstick ו-Glossy Lip Oil", "he")).toBe(false);
@@ -1879,7 +1920,7 @@ describe("★ nightly 26.11", () => {
     H.history = [{ direction: "OUTBOUND", body: "אפשר לכתוב את השאלה?", senderName: "AI Bot", createdAt: at }, { direction: "INBOUND", body: "כן", createdAt: at }];
     const d = deps([respond({ reply: "אפשר לכתוב את השאלה כאן?" }), respond({ reply: "בטח, על מה רצית לשאול?" })], { knowledge: vi.fn(async () => "") });
     const r = await runV3Turn({ ...IN, incomingMessage: "כן" }, d);
-    expect(r.reply).toBe("בטח, על מה רצית לשאול?");
+    expect(r.reply).toBe("בטח, על מה רציתם לשאול?"); // an unknown address: the plural (Supervisor 12-15)
   });
 });
 
@@ -2542,7 +2583,7 @@ describe("★ NE'A web chat 29.11 (c1390ca9...): a link only from the data, read
     expect(statesUndeclared(why, `הנה הקישור: ${REAL}`)).toBe(false);
     expect(statesUndeclared(why, "בשמחה!")).toBe(false);
   });
-  it("★ the prod turn: the composed link is asked again, the data's link goes out readable on web chat, with its card", async () => {
+  it("★ the prod turn: the composed link is replaced by the data's link in code (2026-12-15, P0; once a re-ask), readable on web chat, with its card", async () => {
     H.conv = { channel: "WEBCHAT" };
     H.state = { ...H.state, facts: { "_v3.focus": BLUSH.name }, offeredItems: [{ ref: "5101", title: BLUSH.name }] };
     const staged: any[] = [];
@@ -2550,8 +2591,8 @@ describe("★ NE'A web chat 29.11 (c1390ca9...): a link only from the data, read
     const d = deps([respond({ reply: `בשמחה! הנה הקישור לסומק: ${FAKE}` }), respond({ reply: `בשמחה! הנה הקישור לסומק: ${REAL}` })], { productTurn: vi.fn(async () => turn), storeHosts: vi.fn(async () => HOSTS) });
     d.adapter = vi.fn(async (o: any) => (o.toolFunctionName === "woocommerce.get_product" ? { ok: true, result: BLUSH } : { ok: true, result: [] }));
     const r = await runV3Turn(say("אפשר קישור"), d);
-    expect(d.generate).toHaveBeenCalledTimes(2);
-    expect(JSON.stringify((d.generate.mock.calls[1] as any)[0].messages)).toMatch(/never composed/);
+    expect(d.generate).toHaveBeenCalledTimes(1);
+    expect((r.trace as any).linkReplaced).toBe(1);
     expect(r.reply).toBe(`בשמחה! הנה הקישור לסומק: ${REAL}`);
     expect(r.reply).not.toMatch(/%D7/i);
     expect((turn.sendShopifyProducts.mock.calls[0] as any)?.[0].products).toEqual([{ productId: "5101" }]);
@@ -3228,9 +3269,34 @@ describe("★ which store product is in her picture: a fixed note, only when the
     const sendShopifyProducts = vi.fn(async () => ({ ok: true }));
     (d as any).productTurn = vi.fn(async () => ({ sendShopifyProducts }));
     const r = await runV3Turn({ ...IN, incomingMessage: "יש את זה?" }, d);
-    expect(r.reply).toBe("לאיזה מהם התכוונת?\n• שמלת לילך שחורה\n• שמלת ארינה שחורה");
+    expect(r.reply).toBe("לאיזה מהם התכוונתם?\n• שמלת לילך שחורה\n• שמלת ארינה שחורה");
     expect((r.trace as any).mediumNamesAdded).toEqual(["2793", "2557"]);
     expect((sendShopifyProducts.mock.calls[0] as any)[0].products).toEqual([{ productId: "2793" }, { productId: "2557" }]);
+  });
+  it("★ a sure match the reply names: its card only, not its whole family (Omer's retest db62c082: 1 named, 4 carded)", async () => {
+    const FAM = [["1047", "חולצת ואלרי פסים בז'/אפור"], ["1112", "חולצת ואלרי פסים שמנת/שחור"], ["1084", "חולצת ואלרי פסים חאקי/שמנת"], ["1023", "חולצת ואלרי פסים חום/כחול"]].map(([ref, title]) => ({ ref, title, url: null, handle: null }));
+    const said = "כן, זו חולצת ואלרי פסים בז׳/אפור. הקישור אליה מופיע בכרטיס.";
+    const d = photoTurn({ match: vi.fn(async () => result("high", [["1047", "חולצת ואלרי פסים בז'/אפור"]])) }, said);
+    const sendShopifyProducts = vi.fn(async () => ({ ok: true }));
+    (d as any).productTurn = vi.fn(async () => ({ sendShopifyProducts }));
+    (d as any).catalogue = vi.fn(() => FAM);
+    await runV3Turn({ ...IN, incomingMessage: "יש קישור לחולצה?" }, d);
+    expect(cardsOf(sendShopifyProducts)).toEqual(["1047"]);
+  });
+  it("★ a picture of her own in the turn: the product in play from earlier turns is not the focus (P0 4f6fac07)", async () => {
+    H.state = { ...H.state, facts: { "_v3.focus": "ג'קט בומבר דאלי חום כהה" }, offeredItems: [{ ref: "2849", title: "ג'קט בומבר דאלי חום כהה", at: new Date().toISOString() }] };
+    const d = photoTurn({ match: vi.fn(async () => result("high", [["1047", "חולצת ואלרי פסים בז'/אפור"]])) }, "זו חולצת ואלרי פסים בז׳/אפור.");
+    const r = await runV3Turn({ ...IN, incomingMessage: "ויש קישור לחולצה הזו?" }, d);
+    expect((r.trace as any).inPlay).toBeNull();
+  });
+  it("★ look-alikes: the cards are exactly the options the text names (Supervisor 12-15, dev …9b8: 2 named, 4 carded)", async () => {
+    const said = "החולצה נראית כמו אחת מאלה: חולצת ואלרי פסים בז׳/אפור או חולצת ואלרי פסים שמנת/שחור. איזו מהן?";
+    const d = photoTurn({ match: vi.fn(async () => result("medium", [["1047", "חולצת ואלרי פסים בז׳/אפור"], ["1112", "חולצת ואלרי פסים שמנת/שחור"], ["1084", "חולצת ואלרי פסים חאקי/שמנת"]])) }, said);
+    const sendShopifyProducts = vi.fn(async () => ({ ok: true }));
+    (d as any).productTurn = vi.fn(async () => ({ sendShopifyProducts }));
+    const r = await runV3Turn({ ...IN, incomingMessage: "מה הקישור לחולצה?" }, d);
+    expect(r.reply).toBe(said);
+    expect(cardsOf(sendShopifyProducts)).toEqual(["1047", "1112"]);
   });
   it("medium answered by name: the text stays as written, the cards still come", async () => {
     const said = "זו שמלת לילך שחורה או שמלת ארינה שחורה?";
@@ -3314,7 +3380,7 @@ describe("★ which store product is in her picture: a fixed note, only when the
     const r = await runV3Turn({ ...IN, incomingMessage: "" }, d);
     expect(d.generate).toHaveBeenCalledTimes(2);
     expect(JSON.stringify((d.generate.mock.calls[1] as any)[0].messages.at(-1))).toContain("ask her for the item's name or a link");
-    expect(r.reply).toBe("בתמונה נראה סט שחור של טופ ספורט וטייץ. איך קוראים לפריט, או שיש לך קישור אליו?");
+    expect(r.reply).toBe("בתמונה נראה סט שחור של טופ ספורט וטייץ. איך קוראים לפריט, או שיש לכם קישור אליו?"); // her address unknown: the plural (12-15)
     expect((r.trace as any).pictureAskRound).toEqual({ ok: true });
   });
   it("not found, a reply that already asks: no round", async () => {
@@ -4617,7 +4683,7 @@ describe("★ hand-over mode \"none\" (2026-12-09, Omer: the owner turned off \"
   it("★ a gate's hand-over (damaged item): the answer and the stop-use line stay, the person goes", async () => {
     const r = await runV3Turn(say("המשטח הגיע שבור"), off([respond({ reply: "מצטערים לשמוע. יש אחריות לשנה על המוצר." })]));
     expect(r.handoff).toBeNull();
-    expect(r.reply).toBe(`מצטערים לשמוע. יש אחריות לשנה על המוצר. בינתיים מומלץ להפסיק להשתמש בזה.\n${NONE}`);    expect(r.ownerAlert).toBe("damaged_item");
+    expect(r.reply).toBe(`מצטערים לשמוע. יש אחריות לשנה על המוצר.\n${NONE}`);    expect(r.ownerAlert).toBe("damaged_item");
   });
   it("noPersonAlertOf: a person or a call, a damaged item; any other suppressed hand-over is not alerted", async () => {
     const { noPersonAlertOf } = await import("../services/reply-engine/v3/engine");
@@ -4691,5 +4757,468 @@ describe("★ an owner_rule hand-over is the business's decision (2026-12-14, GO
     const r = await runV3Turn(say("האם המוצרים עמידים?"), d);
     expect(r.handoff).toBeNull();
     expect((r.trace as any).ownerRuleHandoffKept).toBeUndefined();
+  });
+});
+
+describe("★ P0 2026-12-15 (dev, Omer's video story reply): a composed link and a video's match wait", () => {
+  const FAKE = "https://demo-store.example/product/גקט-אלורי-בז";
+  afterEach(() => { delete process.env.VISUAL_MATCH_WAIT_MS; delete process.env.VISUAL_MATCH_VIDEO_WAIT_MS; delete process.env.MESSAGING_CARDS; });
+  it("★ a composed link twice: its sentence goes and the rest is sent, never a hand-over for the link", async () => {
+    const draft = `בסטורי רואים ג׳קט קצר בצבע בז׳ עם כיסים. הנה הקישור: ${FAKE}`;
+    const d = deps([respond({ reply: draft }), respond({ reply: draft }, "r2")], { knowledge: vi.fn(async () => "") });
+    const r = await runV3Turn(say("מה הקישור לגקט??"), d);
+    expect(r.handoff).toBeNull();
+    expect(String(r.reply)).not.toContain("demo-store.example");
+    expect(String(r.reply)).toContain("ג׳קט קצר בצבע בז׳");
+  });
+  it("★ the rest has a style fault too (salvage gives nothing): the link's sentence goes and the rest is sent", async () => {
+    const draft = `בסטורי רואים את הג׳קט הקצר בצבע בז׳. איזו אפשרות מתאימה לך? הנה הקישור: ${FAKE}`;
+    const d = deps([respond({ reply: draft }), respond({ reply: draft }, "r2")], { knowledge: vi.fn(async () => "") });
+    const r = await runV3Turn(say("מה הקישור לגקט??"), d);
+    expect(r.handoff).toBeNull();
+    expect(String(r.reply)).not.toContain("demo-store.example");
+    expect(String(r.reply)).toContain("הג׳קט הקצר");
+    expect((r.trace as any).linkDropped).toBe(true);
+  });
+  it("a reply that is only the composed link still hands over", async () => {
+    const draft = `הנה הקישור: ${FAKE}`;
+    const d = deps([respond({ reply: draft }), respond({ reply: draft }, "r2")], { knowledge: vi.fn(async () => "") });
+    const r = await runV3Turn(say("מה הקישור לגקט??"), d);
+    expect(r.handoff).not.toBeNull();
+    expect(String(r.reply)).not.toContain("demo-store.example");
+  });
+  it("★ a video story: the match that lands after the photo wait but inside the video wait is used", async () => {
+    process.env.MESSAGING_CARDS = "on";
+    process.env.VISUAL_MATCH_WAIT_MS = "150";
+    process.env.VISUAL_MATCH_VIDEO_WAIT_MS = "900";
+    H.stores = [];
+    const MP4 = "/api/uploads/a8302484-de95-4e9d-bb74-a604dfdf6055.mp4";
+    const video = vi.fn(() => new Promise((res) => setTimeout(() => res({ status: "ok", cached: false, described: null, transcript: null, match: { confidence: "medium", products: [{ productId: "2849", title: "ג'קט בומבר דאלי חום כהה" }, { productId: "2889", title: "ג'קט לונה חום כהה" }], reason: "" } }), 400)));
+    const d = deps([respond({ reply: "בסטורי יש ג׳קטים בגוון חום כהה." })], { knowledge: vi.fn(async () => ""), businessLanguage: async () => "he", images: vi.fn(async () => ({ parts: [], attached: [], failed: [] })) as any, visual: { video, confirmed: async () => [] } } as any);
+    H.history = [{ id: "s1", direction: "INBOUND", body: "היי מה הקישור לגקט??", messageType: "text", mediaUrl: null, metadata: { igContext: { kind: "story_reply", mediaId: "17938897911147462", mediaType: "video", mediaUrl: MP4 } }, createdAt: new Date() }];
+    const r = await runV3Turn({ ...IN, incomingMessage: "היי מה הקישור לגקט??" } as any, d);
+    expect(video).toHaveBeenCalledTimes(1);
+    expect((r.trace as any).visualMatch).toMatchObject({ confidence: "medium", products: ["2849", "2889"] });
+  });
+});
+
+describe("★ C 2026-12-15 (Support's audit): a style or gate failure is never the hand-over by itself", () => {
+  afterEach(() => { delete process.env.ENGINE_V3_CALL_TIMEOUT_MS; delete process.env.ENGINE_V3_RETRY_TIMEOUT_MS; });
+  it("★ the first model call stalls: tried once more, and its answer goes", async () => {
+    process.env.ENGINE_V3_CALL_TIMEOUT_MS = "1000";
+    process.env.ENGINE_V3_RETRY_TIMEOUT_MS = "1000";
+    const ok = respond({ reply: "כן, אפשר לאסוף מהחנות בתיאום מראש." });
+    const generate = vi.fn()
+      .mockImplementationOnce(({ signal }: any) => new Promise((_res, rej) => signal.addEventListener("abort", () => rej(new Error("aborted")))))
+      .mockImplementationOnce(async () => ok);
+    const d = deps([], { generate });
+    const r = await runV3Turn(say("היי אפשר להגיע לאיסוף עצמי?"), d);
+    expect(generate).toHaveBeenCalledTimes(2);
+    expect((r.trace as any).callRetried).toBe(true);
+    expect(r.handoff).toBeNull();
+    expect(r.reply).toContain("לאסוף");
+  });
+  it("two stalls: the hand-over, as before", async () => {
+    process.env.ENGINE_V3_CALL_TIMEOUT_MS = "1000";
+    process.env.ENGINE_V3_RETRY_TIMEOUT_MS = "1000";
+    const hang = ({ signal }: any) => new Promise((_res, rej) => signal.addEventListener("abort", () => rej(new Error("aborted"))));
+    const generate = vi.fn().mockImplementation(hang);
+    const r = await runV3Turn(say("היי אפשר להגיע לאיסוף עצמי?"), deps([], { generate }));
+    expect(generate).toHaveBeenCalledTimes(2);
+    expect(r.handoff).not.toBeNull();
+    expect((r.trace as any).handoffWhy).toMatch(/ran past 1000 ms/);
+  });
+  it("★ an English question answered in Hebrew: rewritten once in English, never the hand-over line", async () => {
+    const d = deps([respond({ reply: "כן, יש לנו משטח הזזה." }), respond({ reply: "Yes, we have the sliding board." }, "r2")]);
+    const r = await runV3Turn(say("do you have a sliding board?"), d);
+    expect((r.trace as any).languageRewritten).toBe(true);
+    expect(r.handoff).toBeNull();
+    expect(r.reply).toBe("Yes, we have the sliding board.");
+  });
+  it("the rewrite is still in the wrong language: the draft goes as it is, counted (lang_rewrite_failed), never a hand-over", async () => {
+    const d = deps([respond({ reply: "כן, יש לנו משטח הזזה." }), respond({ reply: "כן, יש לנו." }, "r2")]);
+    const r = await runV3Turn(say("do you have a sliding board?"), d);
+    expect((r.trace as any).languageRewritten).toBe(false);
+    expect((r.trace as any).lang_rewrite_failed).toBe(true);
+    expect(r.handoff).toBeNull();
+    expect(r.reply).toBe("כן, יש לנו משטח הזזה.");
+  });
+  it("★ \"כן\" answered with an ask for a detail the card holds, twice: the draft goes, not the small-talk line or a hand-over", async () => {
+    H.state = { ...H.state, facts: { "מספר הזמנה": "97837" } };
+    const draft = "מעולה. מה מספר ההזמנה?";
+    const d = deps([respond({ reply: draft }), respond({ reply: draft }, "r2")]);
+    const r = await runV3Turn(say("כן"), d);
+    expect(r.handoff).toBeNull();
+    expect(r.reply).toBe(draft);
+  });
+});
+
+describe("★ B 2026-12-15 (Support's audit): part answered, the rest to the team, no hand-over", () => {
+  afterEach(() => { delete process.env.ENGINE_V3_TEAM_ASK; });
+  const partDraft = { reply: "הבסיס של המשטח עשוי פרספקס.", claims: [{ kind: "fact", value: "בסיס : פרספקס", sourceId: "K1" }], handoff: "missing_fact: the price of shipping to Eilat" };
+  it("★ a checked part and a missing fact: the part, the approved line, teamAsk; no hand-over", async () => {
+    const d = deps([respond(partDraft), respond(partDraft, "r2")]);
+    const r = await runV3Turn(say("ממה עשוי הבסיס וכמה עולה משלוח לאילת?"), d);
+    expect(r.handoff).toBeNull();
+    expect(r.reply).toContain("פרספקס");
+    expect(r.reply).toContain("על שאר השאלה נענה לכם כאן בהקדם.");
+    expect(r.reply).not.toContain("מעבירים אותך");
+    expect(r.teamAsk).toEqual({ question: "the price of shipping to Eilat" });
+  });
+  it("no claim that checked out (only a promise to check): the hand-over, as before", async () => {
+    const d = deps([respond({ reply: "תודה, בודקת את זה לפי הפרטים שמסרת.", claims: [], handoff: "missing_fact: the delivery status" })]);
+    const r = await runV3Turn(say("איפה המשלוח שלי?"), d);
+    expect(r.teamAsk).toBeUndefined();
+    expect(r.handoff).not.toBeNull();
+  });
+  it("a person asked for, or an action: never a team question", async () => {
+    const d = deps([respond({ ...partDraft, handoff: "person_requested: wants a person" })]);
+    const r = await runV3Turn(say("ממה עשוי הבסיס? ואני רוצה לדבר עם נציג"), d);
+    expect(r.teamAsk).toBeUndefined();
+    expect(r.handoff).not.toBeNull();
+  });
+  it("switched off: the hand-over, as before", async () => {
+    process.env.ENGINE_V3_TEAM_ASK = "off";
+    const d = deps([respond(partDraft), respond(partDraft, "r2")]);
+    const r = await runV3Turn(say("ממה עשוי הבסיס וכמה עולה משלוח לאילת?"), d);
+    expect(r.teamAsk).toBeUndefined();
+    expect(r.handoff).not.toBeNull();
+  });
+});
+
+describe("★ Omer's dev retest 2026-12-15 (5f911a6e, 37ad7734): look-alikes as options; no product link beside its card", () => {
+  beforeEach(() => { process.env.MESSAGING_CARDS = "on"; delete process.env.MESSAGING_CARDS_TENANTS; });
+  afterEach(() => { delete process.env.MESSAGING_CARDS; });
+  const MP4 = "/api/uploads/a8302484-de95-4e9d-bb74-a604dfdf6055.mp4";
+  const LUNA = "ג'קט לונה חום כהה", DALI = "ג'קט בומבר דאלי חום כהה";
+  const storyTurn = (replies: string[]) => {
+    H.stores = [];
+    const video = vi.fn(async () => ({ status: "ok", cached: true, described: null, transcript: null, match: { confidence: "medium", products: [{ productId: "2889", title: LUNA }, { productId: "2849", title: DALI }], reason: "" } }));
+    const d = deps(replies.map((reply, i) => respond({ reply, claims: [] }, i ? `r${i + 1}` : undefined)), { knowledge: vi.fn(async () => ""), businessLanguage: async () => "he", images: vi.fn(async () => ({ parts: [], attached: [], failed: [] })) as any, visual: { video, confirmed: async () => [] } } as any);
+    H.history = [{ id: "s1", direction: "INBOUND", body: "הי מה הקישור לגקטטט המהמם?❤️❤️", messageType: "text", mediaUrl: null, metadata: { igContext: { kind: "story_reply", mediaId: "17938897911147462", mediaType: "video", mediaUrl: MP4 } }, createdAt: new Date() }];
+    return d;
+  };
+  const ctx = (d: any) => JSON.stringify((d.generate.mock.calls[0] as any[])[0].messages);
+  it("★ the note: options named, never one singled out even for 'the link'; the link is on the card", async () => {
+    const d = storyTurn(["נראה שזה אחד משני אלה: ג׳קט לונה חום כהה או ג׳קט בומבר דאלי חום כהה ❤️ הקישורים בכרטיסים."]);
+    await runV3Turn({ ...IN, incomingMessage: "הי מה הקישור לגקטטט המהמם?❤️❤️" } as any, d);
+    expect(ctx(d)).toContain("not even when the customer asks for");
+    expect(ctx(d)).toContain("never write a product link in the text");
+  });
+  it("★ turn 5f911a6e's shape (both named): sent as it is, one call", async () => {
+    const d = storyTurn([`הג׳קטים המהממים הם ג׳קט לונה חום כהה וג׳קט בומבר דאלי חום כהה ❤️`]);
+    const r = await runV3Turn({ ...IN, incomingMessage: "הי מה הקישור לגקטטט המהמם?❤️❤️" } as any, d);
+    expect(d.generate).toHaveBeenCalledTimes(1);
+    expect(r.reply).toContain("לונה");
+    expect(r.reply).toContain("דאלי");
+  });
+  it("★ turn 37ad7734's shape (one singled out): asked again, and the draft that names both goes", async () => {
+    const d = storyTurn([`הנה הקישור לג׳קט בומבר דאלי חום כהה ❤️`, `נראה שזה אחד משני אלה: ג׳קט לונה חום כהה או ג׳קט בומבר דאלי חום כהה ❤️`]);
+    const r = await runV3Turn({ ...IN, incomingMessage: "הי מה הקישור לגקטטט המהמם?❤️❤️" } as any, d);
+    expect(d.generate).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify((d.generate.mock.calls[1] as any)[0].messages.at(-1))).toContain("look-alike products");
+    expect(r.reply).toContain("לונה");
+    expect(r.reply).toContain("דאלי");
+    expect(r.handoff).toBeNull();
+  });
+});
+
+describe("★ withoutCardLinks (2026-12-15): a product's link goes from the text when its card goes", () => {
+  const ENC = "https://demo-store.example/product/%d7%9e%d7%a2%d7%99%d7%9c-%d7%93%d7%90%d7%9c%d7%99/";
+  const card = { messageType: "woo_product_carousel", metadata: { commerce: { products: [{ productId: "2849", permalink: `${ENC}?utm_source=gotcha&utm_medium=instagram` }] } } };
+  it("the carded product's link, any encoding or tracking, with its colon", async () => {
+    const { withoutCardLinks } = await import("../services/reply-engine/v3/engine");
+    const r = withoutCardLinks("הנה הקישור לג׳קט בומבר דאלי: https://demo-store.example/product/%D7%9E%D7%A2%D7%99%D7%9C-%D7%93%D7%90%D7%9C%D7%99/ ❤️", [card]);
+    expect(r.dropped).toBe(1);
+    expect(r.text).toBe("הנה הקישור לג׳קט בומבר דאלי ❤️");
+    expect(withoutCardLinks("ראי כאן: https://demo-store.example/product/מעיל-דאלי", [card]).dropped).toBe(1);
+  });
+  it("another link stays; no product card, nothing changes", async () => {
+    const { withoutCardLinks } = await import("../services/reply-engine/v3/engine");
+    expect(withoutCardLinks("מדיניות: https://demo-store.example/returns", [card])).toEqual({ text: "מדיניות: https://demo-store.example/returns", dropped: 0 });
+    expect(withoutCardLinks(`הנה: ${ENC}`, [{ messageType: "video", metadata: { link: ENC } }]).dropped).toBe(0);
+  });
+});
+
+describe("★ late-match 2026-12-15: a late match asks for one follow-up; the follow-up sends the match once", () => {
+  beforeEach(() => { process.env.MESSAGING_CARDS = "on"; delete process.env.MESSAGING_CARDS_TENANTS; });
+  afterEach(() => { delete process.env.MESSAGING_CARDS; delete process.env.ENGINE_V3_LATE_MATCH; delete process.env.VISUAL_MATCH_WAIT_MS; delete process.env.VISUAL_MATCH_VIDEO_WAIT_MS; });
+  const MP4 = "/api/uploads/a8302484-de95-4e9d-bb74-a604dfdf6055.mp4";
+  const story = (video: any, replies: string[]) => {
+    H.stores = [];
+    const d = deps(replies.map((reply, i) => respond({ reply, claims: [] }, i ? `r${i + 1}` : undefined)), { knowledge: vi.fn(async () => ""), businessLanguage: async () => "he", images: vi.fn(async () => ({ parts: [], attached: [], failed: [] })) as any, visual: { video, confirmed: async () => [] } } as any);
+    H.history = [{ id: "s1", direction: "INBOUND", body: "יש את זה?", messageType: "text", mediaUrl: null, metadata: { igContext: { kind: "story_reply", mediaId: "m77", mediaType: "video", mediaUrl: MP4 } }, createdAt: new Date() }];
+    return d;
+  };
+  const late = () => vi.fn(() => new Promise(() => {}));
+  const found = (titles: string[]) => vi.fn(async () => ({ status: "ok", cached: true, described: null, transcript: null, match: { confidence: "medium", products: titles.map((title, i) => ({ productId: `p${i}`, title })), reason: "" } }));
+  it("★ late, answered, switch on for the tenant: result.lateMatch with the picture's message", async () => {
+    process.env.ENGINE_V3_LATE_MATCH = "t1"; process.env.VISUAL_MATCH_WAIT_MS = "50"; process.env.VISUAL_MATCH_VIDEO_WAIT_MS = "50";
+    const r = await runV3Turn({ ...IN, incomingMessage: "יש את זה?" } as any, story(late(), ["בסטורי רואים ג׳קט חום. איך קוראים לפריט?"]));
+    expect((r.trace as any).visualMatch).toMatchObject({ late: true });
+    expect(r.lateMatch).toEqual({ pictureMessageId: "s1", cacheKey: "ig:m77" });
+  });
+  it("switch off, or a match in time: no lateMatch", async () => {
+    process.env.VISUAL_MATCH_WAIT_MS = "50"; process.env.VISUAL_MATCH_VIDEO_WAIT_MS = "50";
+    expect((await runV3Turn({ ...IN, incomingMessage: "יש את זה?" } as any, story(late(), ["בסטורי רואים ג׳קט חום."]))).lateMatch).toBeUndefined();
+    process.env.ENGINE_V3_LATE_MATCH = "on";
+    expect((await runV3Turn({ ...IN, incomingMessage: "יש את זה?" } as any, story(found(["ג'קט לונה"]), ["אולי זה ג׳קט לונה."]))).lateMatch).toBeUndefined();
+  });
+  it("★ the follow-up: the match is there, the note asks for one short line, no new lateMatch", async () => {
+    process.env.ENGINE_V3_LATE_MATCH = "on";
+    const d = story(found(["ג'קט לונה חום כהה", "ג'קט בומבר דאלי חום כהה"]), ["מצאתי: נראה שזה ג׳קט לונה חום כהה או ג׳קט בומבר דאלי חום כהה."]);
+    const r = await runV3Turn({ ...IN, incomingMessage: "יש את זה?", lateFollowUp: { pictureMessageId: "s1", sentBodies: ["בסטורי רואים ג׳קט חום."] } } as any, d);
+    expect(JSON.stringify((d.generate.mock.calls[0] as any)[0].messages)).toContain("The store's photo check has now finished");
+    expect(r.reply).toContain("לונה");
+    expect(r.lateMatch).toBeUndefined();
+  });
+  it("★ P0 0b9623da: a new picture still being matched is the focus: no product card from earlier goes with the checking reply", async () => {
+    process.env.ENGINE_V3_LATE_MATCH = "on"; process.env.VISUAL_MATCH_WAIT_MS = "50"; process.env.VISUAL_MATCH_VIDEO_WAIT_MS = "50";
+    const d = story(late(), ["x"]);
+    d.generate = vi.fn(async () => respond({ reply: "רואים חולצת פסים בהירה. אנחנו בודקים אותה עכשיו.", claims: [], products: ["2849"] } as any)) as any;
+    const send = vi.fn(async () => ({ ok: true }));
+    d.productTurn = vi.fn(async () => ({ staged: [], sendShopifyProducts: send })) as any;
+    const r = await runV3Turn({ ...IN, incomingMessage: "מה הקישור לחולצה?" } as any, d);
+    expect(r.structuredMessages ?? []).toHaveLength(0);
+    expect(send).not.toHaveBeenCalled();
+    expect((r.trace as any).cardIds?.why).toBe("picture_pending");
+    expect(r.lateMatch).toEqual({ pictureMessageId: "s1", cacheKey: "ig:m77" });
+  });
+  it("★ P0 cf72710c: a turn later, the story is found among her last messages even when the reply and its card came between", async () => {
+    process.env.VISUAL_MATCH_WAIT_MS = "50"; process.env.VISUAL_MATCH_VIDEO_WAIT_MS = "50";
+    const d = story(found(["חולצת ואלרי פסים בז'/אפור", "חולצת ואלרי פסים חאקי/שמנת"]), ["זו נראית כמו חולצת ואלרי פסים בז'/אפור או חולצת ואלרי פסים חאקי/שמנת."]);
+    H.history = [
+      { ...H.history[0], createdAt: new Date(Date.now() - 60_000) },
+      { id: "o1", direction: "OUTBOUND", body: "רואים חולצת פסים. אנחנו בודקים אותה עכשיו.", messageType: "text", metadata: { source: "ai_bot" }, createdAt: new Date(Date.now() - 50_000) },
+      { id: "o2", direction: "OUTBOUND", body: "ג'קט - 230 ILS", messageType: "woo_product", metadata: { source: "ai_bot" }, createdAt: new Date(Date.now() - 50_000) },
+      { id: "i2", direction: "INBOUND", body: "[Shared post]", messageType: "text", metadata: null, createdAt: new Date(Date.now() - 5_000) },
+      { id: "i3", direction: "INBOUND", body: "מה הקישור לחולצה?", messageType: "text", metadata: null, createdAt: new Date() },
+    ];
+    const r = await runV3Turn({ ...IN, incomingMessage: "מה הקישור לחולצה?" } as any, d);
+    expect((r.trace as any).visualMatch).toMatchObject({ confidence: "medium" });
+  });
+  it("★ Omer's checking line: a description or anything else becomes \"שנייה, כבר מוצאים לכם את זה\"", async () => {
+    process.env.ENGINE_V3_LATE_MATCH = "on"; process.env.VISUAL_MATCH_WAIT_MS = "50"; process.env.VISUAL_MATCH_VIDEO_WAIT_MS = "50";
+    const r = await runV3Turn({ ...IN, incomingMessage: "יש את זה?" } as any, story(late(), ["בתמונה רואים חולצת פסים בהירה. אנחנו בודקים אותה עכשיו."]));
+    expect(r.reply).toBe("שנייה, כבר מוצאים לכם את זה");
+    expect((r.trace as any).checkingLineFixed).toBe(true);
+    expect(r.lateMatch).toEqual({ pictureMessageId: "s1", cacheKey: "ig:m77" });
+  });
+  it("★ P0 16:14 b1b5ebbb: the follow-up names a product an earlier reply named: sent, not \"said again\", never a hand-over", async () => {
+    process.env.ENGINE_V3_LATE_MATCH = "on";
+    const d = story(found(["חולצת ואלרי פסים בז'/אפור", "חולצת ואלרי פסים חאקי/שמנת"]), ["החולצה נראית כמו אחת משתיים: חולצת ואלרי פסים בז'/אפור או חולצת ואלרי פסים חאקי/שמנת."]);
+    H.history = [...H.history, { id: "o0", direction: "OUTBOUND", body: "החולצה נראית כמו אחת משתיים: חולצת ואלרי פסים בז'/אפור או חולצת ואלרי פסים חאקי/שמנת.", messageType: "text", metadata: { source: "ai_bot" }, createdAt: new Date(Date.now() - 600_000) }];
+    const r = await runV3Turn({ ...IN, incomingMessage: "יש את זה?", lateFollowUp: { pictureMessageId: "s1", sentBodies: ["שנייה, כבר מוצאים לכם את החולצה הזאת"] } } as any, d);
+    expect(r.handoff).toBeNull();
+    expect(r.reply).toContain("חולצת ואלרי פסים בז'/אפור");
+  });
+  it("★ the follow-up is never silent: a draft that hands over becomes the products by name (a match) or the fixed ask (none)", async () => {
+    process.env.ENGINE_V3_LATE_MATCH = "on"; process.env.VISUAL_MATCH_WAIT_MS = "50"; process.env.VISUAL_MATCH_VIDEO_WAIT_MS = "50";
+    const give = (video: any) => { const d = story(video, ["x"]); d.generate = vi.fn(async () => respond({ reply: "", claims: [], handoff: { reason: "missing_fact", question: "איזו חולצה?" } } as any)) as any; return d; };
+    const m = await runV3Turn({ ...IN, incomingMessage: "יש את זה?", lateFollowUp: { pictureMessageId: "s1", sentBodies: ["שנייה, כבר מוצאים לכם את זה"] } } as any, give(found(["ג'קט לונה חום כהה", "ג'קט בומבר דאלי חום כהה"])));
+    expect(m.handoff).toBeNull();
+    expect(m.reply).toBe("• ג'קט לונה חום כהה\n• ג'קט בומבר דאלי חום כהה");
+    expect((m.trace as any).lateKeptFromHandoff).toMatchObject({ with: "names" });
+    const n = await runV3Turn({ ...IN, incomingMessage: "יש את זה?", lateFollowUp: { pictureMessageId: "s1", sentBodies: ["שנייה, כבר מוצאים לכם את זה"] } } as any, give(late()));
+    expect(n.handoff).toBeNull();
+    expect(n.reply).toBe("לא הצלחנו לזהות בוודאות מהתמונה. אפשר לשלוח לנו את שם הפריט או קישור אליו?");
+  });
+  it("★ voice (Supervisor 12-15): look-alikes open with no yes, a past singular you becomes plural, and our voice stays \"we\"", async () => {
+    process.env.ENGINE_V3_LATE_MATCH = "on";
+    const d = story(found(["ג'קט לונה חום כהה", "ג'קט בומבר דאלי חום כהה"]), ["כן, בתמונה זה נראה כמו ג'קט לונה חום כהה או ג'קט בומבר דאלי חום כהה. איזה מהם התכוונת?"]);
+    const r = await runV3Turn({ ...IN, incomingMessage: "יש את זה?", lateFollowUp: { pictureMessageId: "s1", sentBodies: ["בסטורי רואים ג׳קט חום. אנחנו בודקים את זה עכשיו."] } } as any, d);
+    expect(String(r.reply).startsWith("בתמונה זה נראה כמו")).toBe(true);
+    expect(r.reply).toContain("איזה מהם התכוונתם?");
+    expect((r.trace as any).voiceFixed).toBe(true);
+    expect(JSON.stringify((d.generate.mock.calls[0] as any)[0].messages)).toContain("Do not open with a yes");
+  });
+  it("★ voice: the none follow-up after a \"we\" reply says \"לא הצלחנו\"; after an \"I\" reply it keeps \"לא הצלחתי\"", async () => {
+    process.env.ENGINE_V3_LATE_MATCH = "on"; process.env.VISUAL_MATCH_WAIT_MS = "50"; process.env.VISUAL_MATCH_VIDEO_WAIT_MS = "50";
+    const line = "לא הצלחתי לזהות בוודאות מהתמונה. אפשר לשלוח את שם הפריט או קישור אליו?";
+    const we = await runV3Turn({ ...IN, incomingMessage: "יש את זה?", lateFollowUp: { pictureMessageId: "s1", sentBodies: ["בתמונה רואים מכונית אדומה. אנחנו בודקים את התמונה עכשיו."] } } as any, story(late(), [line]));
+    expect(we.reply).toContain("לא הצלחנו לזהות");
+    const i = await runV3Turn({ ...IN, incomingMessage: "יש את זה?", lateFollowUp: { pictureMessageId: "s1", sentBodies: ["בתמונה רואים מכונית אדומה. אני בודקת את זה עכשיו."] } } as any, story(late(), [line]));
+    expect(i.reply).toContain("לא הצלחתי לזהות");
+  });
+  it("★ the follow-up, no result yet or a none: ONE line that asks for the name or a link (the check is closed), no product, no link", async () => {
+    process.env.ENGINE_V3_LATE_MATCH = "on"; process.env.VISUAL_MATCH_WAIT_MS = "50"; process.env.VISUAL_MATCH_VIDEO_WAIT_MS = "50";
+    const none = vi.fn(async () => ({ status: "ok", cached: true, described: null, transcript: null, match: { confidence: "none", products: [], reason: "None of the candidates is the same jacket." } }));
+    for (const video of [late(), none]) {
+      const d = story(video, ["לא הצלחתי לזהות בוודאות את הפריט מהתמונה. איך קוראים לו, או שיש לך קישור אליו?"]);
+      const r = await runV3Turn({ ...IN, incomingMessage: "יש את זה?", lateFollowUp: { pictureMessageId: "s1", sentBodies: ["בסטורי רואים ג׳קט חום, אני בודקת את זה עכשיו."] } } as any, d);
+      const ctx = JSON.stringify((d.generate.mock.calls[0] as any)[0].messages);
+      expect(ctx).toContain("finished without a sure match");
+      expect(ctx).not.toContain("The store's photo check has now finished");
+      expect(r.reply).toContain("קישור");
+      expect(r.handoff).toBeNull();
+      expect(r.lateMatch).toBeUndefined();
+    }
+  });
+  it("the follow-up, a product already named since: LateMatchNothing, no model call", async () => {
+    process.env.ENGINE_V3_LATE_MATCH = "on";
+    const { LateMatchNothing } = await import("../services/reply-engine/v3/engine");
+    const d2 = story(found(["ג'קט לונה חום כהה"]), ["x"]);
+    await expect(runV3Turn({ ...IN, incomingMessage: "יש את זה?", lateFollowUp: { pictureMessageId: "s1", sentBodies: ["זה ג'קט לונה חום כהה"] } } as any, d2)).rejects.toBeInstanceOf(LateMatchNothing);
+    expect(d2.generate).not.toHaveBeenCalled();
+  });
+  it("★ switch on and the match still running: the first reply says it is checking now, never asks for the name; its promise is not re-asked", async () => {
+    process.env.ENGINE_V3_LATE_MATCH = "t1"; process.env.VISUAL_MATCH_WAIT_MS = "50"; process.env.VISUAL_MATCH_VIDEO_WAIT_MS = "50";
+    const d = story(late(), ["שנייה, כבר מוצאים לכם את הג׳קט הזה"]);
+    const r = await runV3Turn({ ...IN, incomingMessage: "יש את זה?" } as any, d);
+    const ctx = JSON.stringify((d.generate.mock.calls[0] as any)[0].messages);
+    expect(ctx).toContain("the store's photo check is still running");
+    expect(ctx).toContain("do not ask for the item's name or a link");
+    expect(ctx).toContain("שנייה, כבר מוצאים לכם את {item}");
+    expect(ctx).not.toContain("ask the customer for the product's name or a link");
+    expect(d.generate).toHaveBeenCalledTimes(1);
+    expect(r.handoff).toBeNull();
+    expect(r.reply).toBe("שנייה, כבר מוצאים לכם את הג׳קט הזה");
+    expect((r.trace as any).checkingLineFixed).toBeUndefined();
+    expect(r.lateMatch).toEqual({ pictureMessageId: "s1", cacheKey: "ig:m77" });
+  });
+  it("switch off: exactly today's late note (asks for the name or a link), and no lateMatch", async () => {
+    process.env.VISUAL_MATCH_WAIT_MS = "50"; process.env.VISUAL_MATCH_VIDEO_WAIT_MS = "50";
+    const d = story(late(), ["בסטורי רואים ג׳קט חום. איך קוראים לפריט, או שיש לך קישור?"]);
+    const r = await runV3Turn({ ...IN, incomingMessage: "יש את זה?" } as any, d);
+    const ctx = JSON.stringify((d.generate.mock.calls[0] as any)[0].messages);
+    expect(ctx).toContain("the store's photo check did not finish in time");
+    expect(ctx).not.toContain("still running");
+    expect(r.lateMatch).toBeUndefined();
+  });
+});
+describe("voice fixes (Supervisor 12-15)", () => {
+  it("withoutYesOpening, pluralPastYou, ourVoicePlural, speaksAsI", async () => {
+    const e = await import("../services/reply-engine/v3/engine");
+    expect(e.withoutYesOpening("כן, זה נראה כמו X או Y.")).toBe("זה נראה כמו X או Y.");
+    expect(e.withoutYesOpening("כן זה נראה כמו X.")).toBe("זה נראה כמו X.");
+    expect(e.withoutYesOpening("כנראה שזה X.")).toBe("כנראה שזה X.");
+    expect(e.withoutYesOpening("Yes, it looks like X.")).toBe("it looks like X.");
+    expect(e.pluralPastYou("איזה מהם התכוונת? ומה חיפשת?")).toBe("איזה מהם התכוונתם? ומה חיפשתם?");
+    expect(e.pluralPastYou("התכוונתי לזה")).toBe("התכוונתי לזה");
+    expect(e.pluralYouInQuestion("הקישור בכרטיס. איזו מהן נראית לך?")).toBe("הקישור בכרטיס. איזו מהן נראית לכם?");
+    expect(e.pluralYouInQuestion("שלחתי לך את הקישור. מה דעתך?")).toBe("שלחתי לך את הקישור. מה דעתך?");
+    expect(e.pluralYouInQuestion("זה מתאים לך? ומה שלך?")).toBe("זה מתאים לכם? ומה שלך?");
+    expect(e.ourVoicePlural("לא הצלחתי לזהות, ובדקתי שוב.")).toBe("לא הצלחנו לזהות, ובדקנו שוב.");
+    expect(e.speaksAsI(["אני בודקת את זה עכשיו."])).toBe(true);
+    expect(e.speaksAsI(["אנחנו בודקים את זה עכשיו."])).toBe(false);
+    expect(e.speaksAsI(["בתמונה רואים ז׳קט."])).toBe(false);
+  });
+});
+describe("★ P0 12-15: a blank wait var is the default, not 0 ms", () => {
+  it("VISUAL_MATCH_WAIT_MS= and VISUAL_MATCH_VIDEO_WAIT_MS= (blank) keep 15 s and 22 s; a number still wins", async () => {
+    const v = await import("../services/reply-engine/v3/visual-note");
+    expect(v.visualMatchWaitMs({ VISUAL_MATCH_WAIT_MS: "" } as any)).toBe(15000);
+    expect(v.visualMatchWaitMs({ VISUAL_MATCH_WAIT_MS: "  " } as any)).toBe(15000);
+    expect(v.visualVideoWaitMs({ VISUAL_MATCH_WAIT_MS: "", VISUAL_MATCH_VIDEO_WAIT_MS: "" } as any)).toBe(22000);
+    expect(v.visualMatchWaitMs({ VISUAL_MATCH_WAIT_MS: "1500" } as any)).toBe(1500);
+    expect(v.visualMatchWaitMs({ VISUAL_MATCH_WAIT_MS: "0" } as any)).toBe(0);
+    expect(v.visualMatchWaitMs({ VISUAL_MATCH_WAIT_MS: "abc" } as any)).toBe(15000);
+  });
+});
+
+describe("★ a variant option beats a material word in the title (2026-12-15, dev demo2 cab59a)", () => {
+  const ME = JSON.stringify({ id: 1425, name: "צמיד פנדורה ME קישורים כסף סטרלינג", variants: [{ title: "17 ס\"מ / זהב", inStock: true }, { title: "17 ס\"מ / זהב ורוד", inStock: true }, { title: "17 ס\"מ / כסף", inStock: true }] });
+  const VARS = JSON.stringify({ product_variations: [{ option: "17 ס\"מ / זהב", stock_status: "instock" }] });
+  it("deniedOptions: the denied option is in the product's options", async () => {
+    const e = await import("../services/reply-engine/v3/engine");
+    expect(e.deniedOptions("צמיד ה-ME קישורים מופיע בכסף סטרלינג, ולא מופיע בזהב.", [ME])).toEqual(["זהב"]);
+    expect(e.deniedOptions("הוא לא מגיע בזהב ורוד", [ME])).toEqual(["זהב ורוד"]);
+    expect(e.deniedOptions("לא מופיע בזהב", [VARS])).toEqual(["זהב"]);
+    expect(e.deniedOptions("It is not available in gold", [JSON.stringify({ attributes: [{ name: "Color", options: ["Silver", "gold"] }] })])).toEqual(["gold"]);
+    // Not an option of what was read: left alone.
+    expect(e.deniedOptions("לא מופיע בשחור", [ME])).toEqual([]);
+    expect(e.deniedOptions("יש אותו גם בזהב במידה 17", [ME])).toEqual([]);
+  });
+  it("a draft that denies an option the read has is asked again; the corrected draft goes", async () => {
+    const d = deps([respond({ reply: "צמיד ה-ME קישורים מופיע בכסף סטרלינג, ולא מופיע בזהב.", claims: [] }), respond({ reply: "כן, צמיד ה-ME קישורים קיים גם בזהב במידה 17.", claims: [] }, "r2")],
+      { adapter: vi.fn(async () => ({ ok: true, result: [JSON.parse(ME)] })) } as any);
+    const r = await runV3Turn({ ...IN, incomingMessage: "יש את צמיד ME קישורים גם בזהב? במידה 17" }, d);
+    expect(r.reply).toBe("כן, צמיד ה-ME קישורים קיים גם בזהב במידה 17.");
+  });
+});
+
+describe("★ web chat cards are the products the text names by their own words (Supervisor 2026-12-15, demo2)", () => {
+  const T = ["צמיד פנדורה ME קישורים כסף סטרלינג", "צמיד טניס כסף סטרלינג נוצץ", "תליון כסף סטרלינג עיגול עם לב", "תליון ציפוי זהב 14K דבורה עם זרקונים",
+    "תליון כסף סטרלינג חמסה", "צמיד ציפוי זהב 14K שרשרת עם פלטה לחריטה", "צארמ כסף סטרלינג אות B", "צארמ כסף סטרלינג אות A", "צארמ כסף סטרלינג אות M", "צארמ כסף סטרלינג אות S",
+    "צמיד מומנטס כסף סטרלינג סוגר לב עץ משפחה", "צמיד מומנטס כסף סטרלינג סוגר הילה נוצץ", "צמיד שרשרת כסף סטרלינג פפיון ורוד", "דיסני, צארמ כסף סטרלינג סטיץ' עם ורד",
+    "תליון כסף סטרלינג מדליון מנעול", "תליון כסף סטרלינג לב לחריטה", "שרשרת כסף סטרלינג תליון הילה עגולה נוצצת", "שרשרת כסף סטרלינג חמישה לבבות נוצצים", "צארמ כסף סטרלינג לב נוצץ", "צארמ כסף סטרלינג לב ורוד"];
+  const names = async (text: string) => { const e = await import("../services/reply-engine/v3/engine"); return T.filter((t) => e.namesByOwnWords(text, t, T)); };
+  it("the real turns: only what the text names", async () => {
+    expect(await names("יש צמיד טניס מכסף סטרלינג, ואפשר לשלב איתו תליון לב עם זרקונים או חמסה. איזה תליון יותר מתאים לך?")).toEqual(["צמיד טניס כסף סטרלינג נוצץ", "תליון כסף סטרלינג חמסה"]);
+    expect(await names("לחברה ליום הולדת, צ'ארם הוא מתנה קטנה ומדויקת: סטיץ' עם ורד, לב מכסף או צ'ארם Family. יש לה כבר צמיד פנדורה?")).toEqual(["דיסני, צארמ כסף סטרלינג סטיץ' עם ורד"]);
+    expect(await names("משלוח עד הבית מגיע תוך עד 2 ימי עסקים. אם זו שרשרת עם חריטה, המשלוח יכול לקחת עד 5 ימי עסקים. רוצה שאציג לך שרשראות שמתאימות כמתנת יום הולדת?")).toEqual([]);
+    expect(await names("ליום הולדת אפשר לבחור שרשרת עם תליון לב או אות ✨ תרצי שאציג לך כמה אפשרויות?")).toEqual([]);
+    expect(await names("לא. לפני מקלחת או כניסה לים כדאי להוריד את הצמיד.")).toEqual([]);
+    expect(await names("יש כמה אפשרויות מכסף סטרלינג: צמיד מומנטס עם סוגר לב ועץ משפחה, צמיד עם פפיון ורוד, או צמיד טניס משובץ.")).toEqual(["צמיד טניס כסף סטרלינג נוצץ", "צמיד מומנטס כסף סטרלינג סוגר לב עץ משפחה", "צמיד שרשרת כסף סטרלינג פפיון ורוד"]);
+    expect(await names("כן, צמיד ME קישורים קיים גם בזהב ובמידה 17 ס״מ.")).toEqual(["צמיד פנדורה ME קישורים כסף סטרלינג"]);
+    expect(await names("גם תליון מדליון מנעול או תליון לב לחריטה עולים 299 ש״ח כל אחד.")).toEqual(["תליון כסף סטרלינג מדליון מנעול", "תליון כסף סטרלינג לב לחריטה"]);
+  });
+  it("an offer turn carries no card: the engine drops the product the text does not name", async () => {
+    const d = deps([respond({ reply: "משלוח עד הבית מגיע תוך עד 2 ימי עסקים, אבל אין התחייבות שיגיע עד שישי. רוצה שאציג לך שרשראות?", claims: [] })]);
+    const sendShopifyProducts = vi.fn(async () => ({ ok: true }));
+    (d as any).productTurn = vi.fn(async () => ({ sendShopifyProducts }));
+    (d as any).catalogue = vi.fn(() => T.map((title, n) => ({ ref: String(100 + n), title, url: null, handle: null })));
+    const r = await runV3Turn({ ...IN, incomingMessage: "אם אני מזמינה עכשיו שרשרת, זה יגיע עד שישי?" }, d);
+    expect(sendShopifyProducts).not.toHaveBeenCalled();
+    expect(r.reply).toContain("שאציג");
+  });
+});
+
+describe("★ a named product's colour or size: never \"not stated\" while its options are read (2026-12-15, demo2 18:50)", () => {
+  const LINE = 'woocommerce.list_products ok PRODUCT_1: "צמיד פנדורה ME קישורים כסף סטרלינג" | ILS 399 | in stock | within budget | store text: «מידה: 16 ס"מ, 17 ס"מ, 18 ס"מ, 19 ס"מ, 20 ס"מ, 21 ס"מ · צבע: זהב, זהב ורוד, כסף · צמיד מכסף סטרלינג בקישורים רחבים.»';
+  it("the option lists come from the search's store text and from a product JSON", async () => {
+    const e = await import("../services/reply-engine/v3/engine");
+    const l = e.productOptionLists([LINE]);
+    expect(l).toEqual([{ title: "צמיד פנדורה ME קישורים כסף סטרלינג", options: [{ name: "מידה", values: ["16 ס\"מ", "17 ס\"מ", "18 ס\"מ", "19 ס\"מ", "20 ס\"מ", "21 ס\"מ"] }, { name: "צבע", values: ["זהב", "זהב ורוד", "כסף"] }] }]);
+    const j = e.productOptionLists([JSON.stringify({ id: 1425, name: "X bracelet", attributes: [{ name: "Color", options: ["Gold", "Silver"] }] })]);
+    expect(j[0].options[0]).toEqual({ name: "Color", values: ["Gold", "Silver"] });
+    expect(e.deniedOptions("הוא לא מופיע בזהב", [LINE])).toEqual(["זהב"]);
+    const hit = e.askedOptionsOf("יש את צמיד ME קישורים גם בזהב? במידה 17", l, []);
+    expect(hit?.asked).toEqual(["17 ס\"מ", "זהב"]);
+    expect(e.optionsLine(l[0], "he")).toBe("צמיד פנדורה ME קישורים כסף סטרלינג קיים באפשרויות האלה: מידה: 16 ס\"מ, 17 ס\"מ, 18 ס\"מ, 19 ס\"מ, 20 ס\"מ, 21 ס\"מ; צבע: זהב, זהב ורוד, כסף.");
+  });
+  const turn = (drafts: string[]) => {
+    const d = deps(drafts.map((reply, n) => respond({ reply, claims: [] }, `r${n + 1}`)), { adapter: vi.fn(async () => ({ ok: true, result: [{ id: 1425, name: "צמיד פנדורה ME קישורים כסף סטרלינג", attributes: [{ name: "מידה", options: ["16 ס\"מ", "17 ס\"מ"] }, { name: "צבע", options: ["זהב", "זהב ורוד", "כסף"] }] }] })) } as any);
+    return runV3Turn({ ...IN, incomingMessage: "יש את צמיד ME קישורים גם בזהב? במידה 17" }, d);
+  };
+  it("a \"not stated\" draft is asked again with the list; the answer from it goes", async () => {
+    const r = await turn(["לא מצוין אם צמיד ה-ME קישורים קיים בזהב.", "כן, צמיד ה-ME קישורים קיים גם בזהב ובמידה 17."]);
+    expect(r.handoff).toBeNull();
+    expect(r.reply).toBe("כן, צמיד ה-ME קישורים קיים גם בזהב ובמידה 17.");
+  });
+  it("still \"not stated\" after the re-ask: the options from the read, never a hand-over", async () => {
+    const r = await turn(["לא מצוין אם צמיד ה-ME קישורים קיים בזהב.", "לא מצוין אם הוא קיים בזהב."]);
+    expect(r.handoff, JSON.stringify({ h: r.handoff, w: (r.trace as any).handoffWhy, o: (r.trace as any).optionsFromRead, c: (r.trace as any).claims })).toBeNull();
+    expect(r.reply).toBe("צמיד פנדורה ME קישורים כסף סטרלינג קיים באפשרויות האלה: מידה: 16 ס\"מ, 17 ס\"מ; צבע: זהב, זהב ורוד, כסף.");
+    expect((r.trace as any).optionsFromRead).toMatchObject({ asked: ["17 ס\"מ", "זהב"] });
+  });
+});
+
+describe("\"we don't have it\" only on a search that ran (AMITTA prod 12-14 09:42)", () => {
+  const REAL = "לצילום הייתי בוחרת ב״צ׳ארם מצלמה חריטה״, לחתולים ״צ׳ארם I Love My Cat״ או למוזיקה ״צ׳ארם מוזיקה״. לא מצאתי בחיפוש צ׳ארם שמתאים במיוחד למזל שור, לים או לחורף.";
+  const ASK = "אני אוהבת צילום, חתולים, מוזיקה, ים, חורף ומזל שור. איזה צ׳ארמים יש לכם?";
+  const records = (states: string[]) => vi.fn(async (_env: any, calls: any[]) => calls.map((c, i) => ({ callId: c.id, tool: c.function.name, args: {}, decision: "allow", content: states[i] === "unknown" ? "{\"ok\":false,\"reason\":\"rate_limited\"}" : "PRODUCT_1: \"צ׳ארם מוזיקה\"", ms: 5, outcome: states[i] === "unknown" ? "error" : "ok", searchState: states[i] })));
+  const searches = (n: number) => ({ content: "", toolCalls: Array.from({ length: n }, (_, i) => ({ id: `s${i}`, type: "function", function: { name: "woocommerce.list_products", arguments: JSON.stringify({ query: ["Taurus", "ocean", "winter"][i] ?? "cat" }) } })), usage: { input_tokens: 100, output_tokens: 10, total_tokens: 110, cached_tokens: 0 } });
+
+  it("★ a throttled search: the claim is asked again, and the answer without it goes", async () => {
+    const d = deps([searches(3), respond({ reply: REAL }), respond({ reply: "לצילום הייתי בוחרת ב״צ׳ארם מצלמה חריטה״, לחתולים ״צ׳ארם I Love My Cat״ או למוזיקה ״צ׳ארם מוזיקה״." }, "r2")], { runTools: records(["unknown", "miss", "empty"]) });
+    const r = await runV3Turn(say(ASK), d);
+    expect(r.trace.reasked).toBe(true);
+    expect(JSON.stringify(r.trace)).toMatch(/says the store does not have/);
+    expect(r.reply).not.toMatch(/לא מצאתי/);
+    expect(r.trace.handoffWhy).toBeNull();
+  });
+  it("★ asked again and said again: that sentence goes, the rest is sent", async () => {
+    const d = deps([searches(3), respond({ reply: REAL }), respond({ reply: REAL }, "r2"), respond({ reply: REAL }, "r3")], { runTools: records(["unknown", "miss", "empty"]) });
+    const r = await runV3Turn(say(ASK), d);
+    expect(r.reply).toContain("צ׳ארם מוזיקה");
+    expect(r.reply).not.toMatch(/לא מצאתי/);
+    expect(r.trace.handoffWhy).toBeNull();
+  });
+  it("★ every search ran and found results, none of the kind: the claim may stand", async () => {
+    const d = deps([searches(2), respond({ reply: REAL })], { runTools: records(["miss", "hit"]) });
+    const r = await runV3Turn(say(ASK), d);
+    expect(r.reply).toMatch(/לא מצאתי/);
+    expect(r.trace.reasked).toBe(false);
   });
 });

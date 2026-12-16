@@ -32,6 +32,7 @@ vi.mock("@chatcenter/shared", async (orig) => ({
 }));
 vi.mock("../services/connectors/integration-framework", () => ({ executeAdapterTool: vi.fn() }));
 
+import { withoutBlankSelectors, SHOPIFY_ORDERS_BY_CUSTOMER } from "../services/connectors/customer-access-guard";
 import { resolveRequesterIdentity, checkResultAllowed, deriveSelfSelector, withOwnOrderSelectors, orderGrantScope } from "../services/connectors/customer-access-guard";
 import { deliverOrderCode, storedDestinations, type OrderVerifyDeps } from "../services/order-verification.service";
 
@@ -143,5 +144,17 @@ describe("delivery: only the destination stored on the order", () => {
   it("stored destinations: Woo billing/shipping, Shopify addresses and customer", () => {
     expect(storedDestinations("woocommerce", { billing: { phone: "", email: "" }, shipping: { phone: "0541112222" } })).toEqual({ phone: "0541112222", email: null });
     expect(storedDestinations("shopify", { shipping_address: { phone: null }, billing_address: { phone: "+972541112222" }, customer: { email: "c@d.co" } })).toEqual({ phone: "+972541112222", email: "c@d.co" });
+  });
+});
+
+
+describe("★ withoutBlankSelectors (2026-12-16)", () => {
+  it("trims, drops blank phone/email/customer_id, keeps the rest", () => {
+    expect(withoutBlankSelectors({ phone: " +972501234567 ", email: "", customer_id: "  ", order_number: "2792" }))
+      .toEqual({ phone: "+972501234567", order_number: "2792" });
+    expect(withoutBlankSelectors({ email: "A@b.co" })).toEqual({ email: "A@b.co" });
+  });
+  it("Shopify's by-customer order lookups get the sender's own when none is left", () => {
+    expect([...SHOPIFY_ORDERS_BY_CUSTOMER].sort()).toEqual(["find_delayed_order", "find_latest_order", "get_customer_orders"]);
   });
 });
