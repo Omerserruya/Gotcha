@@ -9,7 +9,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 const H = vi.hoisted(() => ({ gen: vi.fn(async (_r: any): Promise<any> => ({ content: "Socks" })) }));
 vi.mock("../services/ai.service", () => ({ generateResponse: H.gen, getMicroModel: () => "micro" }));
 
-import { productQueryInEnglish, clearProductQueryCache } from "../services/query-translation.service";
+import { productQueryInEnglish, clearProductQueryCache, productQueryInScript } from "../services/query-translation.service";
 
 beforeEach(() => { clearProductQueryCache(); H.gen.mockClear(); H.gen.mockImplementation(async () => ({ content: "Socks" })); vi.spyOn(console, "warn").mockImplementation(() => undefined); });
 
@@ -51,5 +51,22 @@ describe("productQueryInEnglish", () => {
     H.gen.mockImplementation(async () => ({ content: "Socks" }));
     expect(await productQueryInEnglish("t1", "גרביים")).toBe("Socks");
     expect(H.gen).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("productQueryInScript (dev 12-16: \"sea\" gave null)", () => {
+  it("★ a two-letter Hebrew word passes: sea -> ים", async () => {
+    H.gen.mockImplementation(async () => ({ content: "ים" }));
+    expect(await productQueryInScript("t1", "sea", "hebrew")).toBe("ים");
+  });
+  it("Latin letters in the answer, or none of the store's script: null", async () => {
+    H.gen.mockImplementation(async () => ({ content: "sea" }));
+    expect(await productQueryInScript("t1", "sea x", "hebrew")).toBeNull();
+    H.gen.mockImplementation(async () => ({ content: "ים sea" }));
+    expect(await productQueryInScript("t1", "sea y", "hebrew")).toBeNull();
+  });
+  it("only a Latin query is translated", async () => {
+    expect(await productQueryInScript("t1", "אוהבת", "hebrew")).toBeNull();
+    expect(H.gen).not.toHaveBeenCalled();
   });
 });

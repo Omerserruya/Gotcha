@@ -172,7 +172,10 @@ export async function productQueryInScript(tenantId: string, query: string, to: 
       ],
     });
     const out = String(resp?.content ?? "").trim().replace(/^["'\s]+|["'.\s]+$/g, "");
-    if (!out || out.length > 60 || dominantScript(out) !== to) return null;
+    // Its letters in the store's script and none in Latin: a short word counts ("ים" for "sea" has two letters, below
+    // dominantScript's three, and was dropped on dev 12-16).
+    const inScript = to === "hebrew" ? /[\u0590-\u05FF]/ : /[\u0600-\u06FF]/;
+    if (!out || out.length > 60 || !inScript.test(out) || /[A-Za-z]/.test(out)) return null;
     if (storeQueryCache.size > 500) storeQueryCache.clear();
     storeQueryCache.set(key, { q: out, at: now });
     return out;
