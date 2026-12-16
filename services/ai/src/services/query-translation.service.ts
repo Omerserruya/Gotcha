@@ -164,14 +164,41 @@ export function cachedQueryInScript(tenantId: string, query: string, to: Script,
   const hit = storeQueryCache.get(storeKey(tenantId, to, String(query ?? "")));
   return hit && now - hit.at < STORE_QUERY_TTL_MS ? hit.q : null;
 }
+/**
+ * At most this many new translations per tenant per UTC day (Supervisor 12-16: a scraper or a spammy chat must not
+ * run up model calls). Per process; a cached word costs nothing and is never counted.
+ */
+export const STORE_QUERY_DAILY_CAP = 200;
+/** A word that gave no translation is not asked again for an hour. */
+const STORE_QUERY_MISS_TTL_MS = 60 * 60_000;
+const storeQueryMiss = new Map<string, number>();
+const storeQueryInFlight = new Map<string, Promise<string | null>>();
+const storeQueryDay = new Map<string, { day: string; n: number }>();
 /** For tests. */
-export function clearStoreQueryCache(): void { storeQueryCache.clear(); }
+export function clearStoreQueryCache(): void { storeQueryCache.clear(); storeQueryMiss.clear(); storeQueryInFlight.clear(); storeQueryDay.clear(); }
 export async function productQueryInScript(tenantId: string, query: string, to: Script, now = Date.now()): Promise<string | null> {
   const q = String(query ?? "").trim();
   if (!tenantId || !q || to === "latin" || dominantScript(q) !== "latin") return null;
   const key = storeKey(tenantId, to, q);
   const hit = storeQueryCache.get(key);
   if (hit && now - hit.at < STORE_QUERY_TTL_MS) return hit.q;
+  const missAt = storeQueryMiss.get(key);
+  if (missAt != null && now - missAt < STORE_QUERY_MISS_TTL_MS) return null;
+  // The same words missed on several turns at once: one call (Backend 12-16).
+  const running = storeQueryInFlight.get(key);
+  if (running) return running;
+  const day = new Date(now).toISOString().slice(0, 10);
+  const used = storeQueryDay.get(tenantId);
+  const n = used?.day === day ? used.n : 0;
+  if (n >= STORE_QUERY_DAILY_CAP) return null;
+  if (storeQueryDay.size > 5000) storeQueryDay.clear();
+  storeQueryDay.set(tenantId, { day, n: n + 1 });
+  const p = translateStoreQuery(tenantId, q, to, key, now).finally(() => storeQueryInFlight.delete(key));
+  storeQueryInFlight.set(key, p);
+  return p;
+}
+async function translateStoreQuery(tenantId: string, q: string, to: Script, key: string, now: number): Promise<string | null> {
+  const miss = () => { if (storeQueryMiss.size > 2000) storeQueryMiss.clear(); storeQueryMiss.set(key, now); return null; };
   try {
     const resp = await generateResponse({
       tenantId,
@@ -190,11 +217,12 @@ export async function productQueryInScript(tenantId: string, query: string, to: 
     // Its letters in the store's script and none in Latin: a short word counts ("ים" for "sea" has two letters, below
     // dominantScript's three, and was dropped on dev 12-16).
     const inScript = to === "hebrew" ? /[\u0590-\u05FF]/ : /[\u0600-\u06FF]/;
-    if (!out || out.length > 60 || !inScript.test(out) || /[A-Za-z]/.test(out)) return null;
+    if (!out || out.length > 60 || !inScript.test(out) || /[A-Za-z]/.test(out)) return miss();
     if (storeQueryCache.size > 500) storeQueryCache.clear();
     storeQueryCache.set(key, { q: out, at: now });
     return out;
   } catch (err: any) {
+    // A refusal or a timeout is not remembered as a miss: it may answer next time.
     console.warn(`[search] product query translation skipped: ${err?.name ?? ""} ${err?.message ?? err}`);
     return null;
   }
