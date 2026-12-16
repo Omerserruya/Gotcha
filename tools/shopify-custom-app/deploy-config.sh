@@ -2,7 +2,7 @@
 # Deploy the official GOTCHA Shopify app's configuration to a per-merchant custom distribution app
 # (2026-11-22, Omer, path A, step 3).
 #
-#   tools/shopify-custom-app/deploy-config.sh [--dry-run] [--no-app-proxy] [--without-scope <scope>]... <client_id> [app_name]
+#   tools/shopify-custom-app/deploy-config.sh [--dry-run] [--no-app-proxy] [--commerce-webhooks] [--without-scope <scope>]... <client_id> [app_name]
 #
 # Renders shopify-app/shopify.app.production.toml with this app's client_id (and an optional name) into
 # a temporary config next to it (the CLI reads configs from the app directory, and the theme app extension
@@ -23,6 +23,11 @@
 # for a protected scope yet ("Version couldn't be created. app_access. Validation errors: scopes: read_all_orders"):
 # request it in the app's API access page, then deploy again without this flag.
 #
+# --commerce-webhooks (2026-12-16, abandoned carts): adds checkouts/create, checkouts/update and orders/create to the
+# rendered config ONLY (the official app's TOML is untouched). Those topics carry protected customer data: request
+# Protected customer data access on the app (Dev Dashboard, Settings, Access requests) BEFORE deploying with this flag.
+# The routes are live in ai (services/ai/src/routes/shopify-webhooks.ts) and verify with the custom app's own secret.
+#
 # Auth: SHOPIFY_CLI_PARTNERS_TOKEN when it is set (a Partner Dashboard CLI token; NOT our
 # SHOPIFY_PARTNER_API_TOKEN); otherwise the CLI's saved session on this machine (a person who ran
 # `shopify auth login` once). Without either the CLI asks to log in.
@@ -35,13 +40,17 @@
 set -euo pipefail
 
 CLI_VERSION="3.89.0"
+# For the tests only: SHOPIFY_CLI_CMD replaces "npx --yes @shopify/cli@3.89.0".
+CLI_CMD="${SHOPIFY_CLI_CMD:-npx --yes @shopify/cli@${CLI_VERSION}}"
 DRY_RUN=0
 NO_PROXY=0
+COMMERCE_HOOKS=0
 WITHOUT_SCOPES=()
 while [[ "${1:-}" == --* ]]; do
   case "$1" in
     --dry-run) DRY_RUN=1 ;;
     --no-app-proxy) NO_PROXY=1 ;;
+    --commerce-webhooks) COMMERCE_HOOKS=1 ;;
     --without-scope)
       shift
       if [[ ! "${1:-}" =~ ^[a-z_]{3,80}$ ]]; then echo "--without-scope needs a scope name, got: ${1:-}" >&2; exit 2; fi
@@ -118,6 +127,31 @@ for SC in "${WITHOUT_SCOPES[@]}"; do
   fi
   echo "scope left out of this deploy (--without-scope): ${SC}"
 done
+if [[ "$COMMERCE_HOOKS" == "1" ]]; then
+  # The three subscriptions go right before [webhooks.privacy_compliance], inside the [webhooks] block, with the same
+  # host as the existing subscriptions.
+  HOOK_BASE="$(sed -n 's|^ *uri = "\(https://[^/]*/api/connectors/shopify/webhooks\)/app-uninstalled"$|\1|p' "$TARGET" | head -1)"
+  if [[ -z "$HOOK_BASE" ]] || ! grep -qE '^ *\[webhooks\.privacy_compliance\]' "$TARGET"; then
+    echo "rendering failed: no app-uninstalled subscription or privacy_compliance section to place the commerce webhooks by" >&2
+    exit 7
+  fi
+  if grep -qE 'topics = \[ *"(checkouts/create|checkouts/update|orders/create)"' "$TARGET"; then
+    echo "rendering failed: the config already subscribes a commerce topic" >&2
+    exit 7
+  fi
+  awk -v base="$HOOK_BASE" '
+    /^ *\[webhooks\.privacy_compliance\]/ && !done {
+      n = split("checkouts/create checkouts-create checkouts/update checkouts-update orders/create orders-create", a, " ")
+      for (i = 1; i < n; i += 2) printf "  [[webhooks.subscriptions]]\n  topics = [ \"%s\" ]\n  uri = \"%s/%s\"\n\n", a[i], base, a[i+1]
+      done = 1
+    }
+    { print }' "$TARGET" > "$TARGET.tmp" && mv "$TARGET.tmp" "$TARGET"
+  if [[ "$(grep -cE 'topics = \[ "(checkouts/create|checkouts/update|orders/create)" \]' "$TARGET")" != "3" ]]; then
+    echo "rendering failed: the commerce webhooks are not in $TARGET" >&2
+    exit 7
+  fi
+  echo "commerce webhooks in this deploy (--commerce-webhooks): checkouts/create, checkouts/update, orders/create -> ${HOOK_BASE}"
+fi
 if ! grep -q "^client_id = \"${CLIENT_ID}\"$" "$TARGET"; then
   echo "rendering failed: client_id not set in $TARGET" >&2
   exit 7
@@ -126,8 +160,8 @@ fi
 cd "$APP_DIR"
 if [[ "$DRY_RUN" == "1" ]]; then
   echo "dry run: rendered $TARGET (Node $NODE_VERSION); reading the app, nothing deployed"
-  npx --yes "@shopify/cli@${CLI_VERSION}" app info --config "$CONFIG_NAME"
+  $CLI_CMD app info --config "$CONFIG_NAME"
   exit 0
 fi
 echo "deploying the official config to client_id ${CLIENT_ID} (config ${CONFIG_NAME}, Node $NODE_VERSION)"
-npx --yes "@shopify/cli@${CLI_VERSION}" app deploy --config "$CONFIG_NAME" --force
+$CLI_CMD app deploy --config "$CONFIG_NAME" --force
