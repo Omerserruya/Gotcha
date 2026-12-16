@@ -76,6 +76,21 @@ export function isSiteChatActive(row: SiteChatRow): boolean {
   return false;
 }
 
+/**
+ * A web chat that never ran on a website: PENDING (the first real load flips it to CONNECTED) and never seen on a
+ * host. The onboarding scan makes one for every workspace, so it must not block a Shopify store's chat; turning
+ * the Shopify chat on switches it off (siteChatDraftsToRetire).
+ */
+export function isWebchatDraft(row: SiteChatRow): boolean {
+  return row.channel === "WEBCHAT" && row.connectionStatus === "PENDING" && !(row.platformMeta as any)?.webchatInstall?.lastHost;
+}
+
+/** The web chat drafts to switch off when `target` goes on: only for a Shopify chat (a Shopify workspace's rule). */
+export function siteChatDraftsToRetire(facts: SiteChatFacts, target: { channel: SiteChatChannel }): SiteChatRow[] {
+  if (target.channel !== "SHOPIFY_LIVE_CHAT") return [];
+  return facts.rows.filter((r) => r.isActive && isWebchatDraft(r));
+}
+
 function shopDomainOf(raw: unknown): string | null {
   return typeof raw === "string" && raw.trim() ? raw.trim().toLowerCase() : null;
 }
@@ -157,17 +172,25 @@ export function siteChatRefusalOf(
   if (target.channel === "WEBCHAT" && facts.shopify) {
     return { error: SITE_CHAT_SHOPIFY_APP_EMBED, code: SITE_CHAT_SHOPIFY_APP_EMBED, shopDomain: facts.shopDomain };
   }
-  const other = facts.rows.find((r) => r.id !== target.accountId && isSiteChatActive(r));
+  // A web chat draft never blocks the Shopify chat: it goes off with it (siteChatDraftsToRetire).
+  const other = facts.rows.find(
+    (r) => r.id !== target.accountId && isSiteChatActive(r) && !(target.channel === "SHOPIFY_LIVE_CHAT" && isWebchatDraft(r)),
+  );
   if (other) return { error: SITE_CHAT_IN_USE, code: SITE_CHAT_IN_USE, active: toSiteChat(other, facts) };
   return null;
 }
 
-/** Throws SiteChatRefusedError when `target` may not go on. */
+/**
+ * Throws SiteChatRefusedError when `target` may not go on. Otherwise returns the web chat drafts the caller switches
+ * off in the same write (siteChatDraftsToRetire).
+ */
 export async function assertSiteChatMayActivate(
   db: any,
   tenantId: string,
   target: { channel: SiteChatChannel; accountId?: string | null },
-): Promise<void> {
-  const refusal = siteChatRefusalOf(await readSiteChatFacts(db, tenantId), target);
+): Promise<SiteChatRow[]> {
+  const facts = await readSiteChatFacts(db, tenantId);
+  const refusal = siteChatRefusalOf(facts, target);
   if (refusal) throw new SiteChatRefusedError(refusal);
+  return siteChatDraftsToRetire(facts, target);
 }

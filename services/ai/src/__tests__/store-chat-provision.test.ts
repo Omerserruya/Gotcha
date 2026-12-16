@@ -53,6 +53,10 @@ const matches = (row: any, where: any): boolean => {
       if (!(row.verifiedDomains ?? []).includes((v as any).array_contains)) return false;
       continue;
     }
+    if (v && typeof v === "object" && Array.isArray((v as any).in)) {
+      if (!(v as any).in.includes(row[k])) return false;
+      continue;
+    }
     if (row[k] !== v) return false;
   }
   return true;
@@ -101,6 +105,8 @@ vi.mock("@chatcenter/shared", async (importOriginal) => {
         update: vi.fn(async ({ where, data }: any) => Object.assign(H.channels.find((c) => c.id === where.id), data)),
       },
       tenantIntegration: {
+        // The site-chat rule's read (one site chat, 2026-12-16): no Shopify or Woo integration rows here.
+        findMany: vi.fn(async () => []),
         findFirst: vi.fn(async ({ where }: any) =>
           H.integrations.find(
             (r) => r.tenantId === where.tenantId && r.status !== where.status?.not && r.shopDomain === where.config?.equals,
@@ -196,6 +202,33 @@ describe("a connected store gets its chat", () => {
     const out = await provisionStoreChat({ tenantId: NEW, shopDomain: SHOP });
     expect(out.ok).toBe(true);
     expect(H.channels.find((c) => c.id === "c-mine").platformMeta.shopifyLiveChat.enabled).toBe(false);
+  });
+});
+
+describe("★ one site chat (2026-12-16): the connect and the web chat", () => {
+  const webchat = (status: string, lastHost: string | null) =>
+    H.channels.push({
+      id: "w-1", tenantId: NEW, channel: "WEBCHAT", externalId: "widget_1", isActive: true, connectionStatus: status,
+      platformMeta: lastHost ? { webchatInstall: { lastHost } } : null, createdAt: new Date(), updatedAt: new Date(),
+    });
+
+  it("the onboarding scan's web chat draft (never on a site) does not block: the store's chat goes on, the draft off", async () => {
+    webchat("PENDING", null);
+    const out = await provisionStoreChat({ tenantId: NEW, shopDomain: SHOP });
+    expect(out.ok).toBe(true);
+    const ch = H.channels.find((c) => c.id === H.installs[0].channelAccountId);
+    expect(ch).toMatchObject({ isActive: true, connectionStatus: "CONNECTED" });
+    expect(H.channels.find((c) => c.id === "w-1")).toMatchObject({ isActive: false, connectionStatus: "DISCONNECTED" });
+  });
+
+  it("a web chat live on a site: the shop still connects, its chat stays off (the owner switches in Settings)", async () => {
+    webchat("CONNECTED", "shop.example");
+    const out = await provisionStoreChat({ tenantId: NEW, shopDomain: SHOP });
+    expect(out.ok).toBe(true);
+    expect(H.installs[0]).toMatchObject({ status: "ACTIVE", tenantId: NEW });
+    const ch = H.channels.find((c) => c.id === H.installs[0].channelAccountId);
+    expect(ch).toMatchObject({ isActive: false });
+    expect(H.channels.find((c) => c.id === "w-1")).toMatchObject({ isActive: true, connectionStatus: "CONNECTED" });
   });
 });
 
