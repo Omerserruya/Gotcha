@@ -422,8 +422,8 @@ async function runOne(env: RunnerEnv, call: ModelToolCall): Promise<ToolRunRecor
 
   let outcome: Awaited<ReturnType<typeof exec>> | typeof TIMEOUT;
   let retried = false;
-  const attempt = async () => {
-    try { return await withClock(exec, timeoutMs); } catch (err: any) { return { thrown: err } as const; }
+  const attempt = async (ms = timeoutMs) => {
+    try { return await withClock(exec, ms); } catch (err: any) { return { thrown: err } as const; }
   };
   let first: any = await attempt();
   // A read that threw or came back errored is retried once (a write never is).
@@ -501,11 +501,18 @@ async function runOne(env: RunnerEnv, call: ModelToolCall): Promise<ToolRunRecor
       const titles = envlp.status === "ok" ? (envlp.candidates as any[]).map((c) => String(c?.title ?? "")).join(" ") : "";
       // A title with letters of a script besides Latin marks the store's ("צ׳ארם Summer" is a Hebrew store's title).
       const storeScript: Script | null = /[\u0590-\u05FF]/.test(titles) ? "hebrew" : /[\u0600-\u06FF]/.test(titles) ? "arabic" : !titles && env.locale === "he" ? "hebrew" : null;
-      const tq = storeScript ? await deps.translate(env.tenantId, q0, storeScript).catch(() => null) : null;
-      if (tq) {
+      // Inside what is left of this call's bound, never past it (a cold translation took 4.3 s on dev 12-16, the
+      // search bound is 3 s): the translation gets what is left less the search's floor, and keeps running to fill
+      // its cache for the next turn when it is late; the search in the store's script gets the rest.
+      const left = () => timeoutMs - (Date.now() - t0);
+      const room = left() - TRANSLATED_SEARCH_FLOOR_MS;
+      const tq = storeScript && room > 0
+        ? await Promise.race([deps.translate(env.tenantId, q0, storeScript).catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), room).unref?.())])
+        : null;
+      if (tq && left() >= TRANSLATED_SEARCH_FLOOR_MS) {
         const before = args;
         args = { ...args, query: tq };
-        const again: any = await attempt();
+        const again: any = await attempt(left());
         const second = again !== TIMEOUT && !("thrown" in again) && again.decision === "allow"
           ? await deps.ground({ tenantId: env.tenantId, conversationId: env.conversationId, toolName: tool, rawContent: again.r.content }).catch(() => null)
           : null;
@@ -603,6 +610,8 @@ export function outcomeOf(decision: string, content: string, resultCount?: numbe
   return "ok";
 }
 
+/** The least time a search in the store's script is started with. */
+export const TRANSLATED_SEARCH_FLOOR_MS = 700;
 /** At most this many product searches of one round run at once (AMITTA 12-14: ten at once were throttled). */
 export const SEARCH_CONCURRENCY = 3;
 /** The longest a throttled read waits for its retry-after before its one retry. */
