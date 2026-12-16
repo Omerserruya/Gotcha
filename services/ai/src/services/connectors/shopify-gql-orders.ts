@@ -221,11 +221,46 @@ function mapAddress(a: any): any {
  * different ideas about what an order is would be how a field quietly stops
  * reaching the model.
  */
+/**
+ * REST's `shipment_status` was the CARRIER's word (in_transit, out_for_delivery, delivered...). GraphQL's
+ * Fulfillment.displayStatus mixes those with the store's own steps: FULFILLED and MARKED_AS_FULFILLED mean the
+ * store sent it, nothing about delivery (2026-12-16, AMITTA #2792: "fulfilled" right after shipping, and the AI said
+ * it had been delivered). Only the carrier's states pass; the store's steps are null.
+ */
+const CARRIER_STATES = new Set(["in_transit", "out_for_delivery", "attempted_delivery", "delivered", "failure", "not_delivered", "ready_for_pickup", "picked_up"]);
+export function carrierShipmentStatus(v: unknown): string | null {
+  const s = v == null ? "" : String(v).toLowerCase();
+  return CARRIER_STATES.has(s) ? s : null;
+}
+
+/**
+ * The order's state in plain words for the model, from the same keys as the commerce panel's chips
+ * (commerce-context.service): payment, fulfilment, then what the carrier says. "Delivered" only when the carrier
+ * says so; fulfilled alone is shipped from the store, delivery unknown.
+ */
+export function orderStatusLabel(order: { cancelled_at?: unknown; financial_status?: unknown; fulfillment_status?: unknown; fulfillments?: Array<{ shipment_status?: unknown }> }): string {
+  if (order.cancelled_at) return "cancelled";
+  const pay = String(order.financial_status ?? "");
+  const payWords = pay === "paid" ? "paid" : pay === "refunded" ? "refunded" : pay === "partially_refunded" ? "partly refunded" : pay === "pending" || !pay ? "payment pending" : pay.replace(/_/g, " ");
+  const carrier = (order.fulfillments ?? []).map((f) => f?.shipment_status).find(Boolean) as string | undefined;
+  const ff = String(order.fulfillment_status ?? "");
+  let ship: string;
+  if (carrier === "delivered") ship = "delivered (the carrier confirmed delivery)";
+  else if (carrier === "out_for_delivery") ship = "shipped, out for delivery (carrier)";
+  else if (carrier === "in_transit" || carrier === "picked_up") ship = "shipped, on its way (carrier)";
+  else if (carrier === "ready_for_pickup") ship = "shipped, waiting at a pickup point (carrier)";
+  else if (carrier === "attempted_delivery" || carrier === "failure" || carrier === "not_delivered") ship = `shipped, delivery problem reported by the carrier (${carrier.replace(/_/g, " ")})`;
+  else if (ff === "fulfilled") ship = "shipped from the store; delivery not confirmed (no carrier update). Never say it was delivered";
+  else if (ff === "partial") ship = "partly shipped from the store; delivery not confirmed";
+  else ship = "not shipped yet";
+  return `${payWords}; ${ship}`;
+}
+
 export function mapOrder(o: any): any | null {
   if (!o) return null;
   const id = o.legacyResourceId == null ? null : Number(o.legacyResourceId);
   const name = o.name ?? null;
-  return {
+  const out: any = {
     id,
     name,
     // REST carried the bare number alongside the display name ("#1006" / 1006).
@@ -279,7 +314,7 @@ export function mapOrder(o: any): any | null {
     fulfillments: (o.fulfillments || []).map((f: any) => ({
       id: f.legacyResourceId == null ? null : Number(f.legacyResourceId),
       status: f.status ? String(f.status).toLowerCase() : null,
-      shipment_status: f.displayStatus ? String(f.displayStatus).toLowerCase() : null,
+      shipment_status: carrierShipmentStatus(f.displayStatus),
       tracking_company: f.trackingInfo?.[0]?.company ?? null,
       tracking_number: f.trackingInfo?.[0]?.number ?? null,
       tracking_url: f.trackingInfo?.[0]?.url ?? null,
@@ -313,6 +348,8 @@ export function mapOrder(o: any): any | null {
         type: d.value?.percentage != null ? "percentage" : "fixed_amount",
       })),
   };
+  out.status_label = orderStatusLabel(out);
+  return out;
 }
 
 /**

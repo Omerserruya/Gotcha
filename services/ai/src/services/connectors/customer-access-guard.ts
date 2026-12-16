@@ -301,6 +301,26 @@ export function deriveSelfSelector(identity: RequesterIdentity): Record<string, 
 }
 
 /**
+ * The selectors as the model meant them (2026-12-16, AMITTA: find_delayed_order came with the sender's phone plus
+ * email:"" and customer_id:"", the "" was judged as an email the customer does not own, and 7 of 7 lookups were
+ * refused): each trimmed, and a blank one dropped as if never passed.
+ */
+export function withoutBlankSelectors(args: Record<string, any>): Record<string, any> {
+  if (!args || typeof args !== "object") return args;
+  const out: Record<string, any> = { ...args };
+  for (const k of ["phone", "email", "customer_id"]) {
+    const v = out[k];
+    if (v == null || typeof v === "object") continue;
+    const t = String(v).trim();
+    if (t) out[k] = t; else delete out[k];
+  }
+  return out;
+}
+
+/** Shopify tools that find the customer's own orders by phone, email or customer id. */
+export const SHOPIFY_ORDERS_BY_CUSTOMER = new Set(["find_delayed_order", "get_customer_orders", "find_latest_order"]);
+
+/**
  * A Woo order lookup the model made without a phone, email or customer id:
  * filled with the requester's own proven phone (the channel sender) and their
  * one stored email. Anything the model did pass is left for checkArgsAllowed

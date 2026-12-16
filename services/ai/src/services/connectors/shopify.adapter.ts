@@ -515,8 +515,9 @@ const TOOLS: ToolDefinition[] = [
     "Customer asks about picking up in store.", P.orderSel),
   t("check_refund", "READ", "LOW", "Check refund status for an order (alias of get_refund_status).",
     "Customer asks about their refund.", P.orderSel),
-  t("check_return_status", "READ", "LOW", "Check return status for an order (degrades to refunds + graceful note).",
-    "Customer asks about their return.", P.orderSel),
+  // Called with {} on AMITTA (2026-12-16): the order is required, in the description and at dispatch.
+  withOrderTarget(t("check_return_status", "READ", "LOW", "Check return status for an order (degrades to refunds + graceful note).",
+    "Customer asks about their return.", P.orderSel)),
   t("issue_compensation_coupon", "WRITE", "HIGH", "Issue a compensation coupon and tag the customer 'compensation'.",
     "You're compensating a customer for an issue, with approval.",
     { ...P.customerSel, code: { type: "string" }, percentage: { type: "number" }, ends_at_iso: { type: "string" } }, ["code", "percentage"],
@@ -1279,6 +1280,7 @@ const ShopifyAdapter: ProviderAdapter = {
           order_id: o.id,
           name: o.name,
           fulfillment_status: o.fulfillment_status,
+          status_label: o.status_label ?? null,
           fulfillments: o.fulfillments || [],
           fulfillment_orders: fos.orders.map((f: any) => ({
             id: f.id,
@@ -1456,7 +1458,7 @@ const ShopifyAdapter: ProviderAdapter = {
           tracking_url: f.tracking_url || (f.tracking_urls && f.tracking_urls[0]) || null,
         }));
         return {
-          order_id: o.id, name: o.name, fulfillment_status: o.fulfillment_status, shipments: fs,
+          order_id: o.id, name: o.name, fulfillment_status: o.fulfillment_status, status_label: o.status_label ?? null, shipments: fs,
           ...(await shipmentVisibility(ctx, o, fs.length)),
         };
       }
@@ -2388,7 +2390,7 @@ async function resolveOrder(ctx: Ctx, args: Record<string, any>): Promise<any | 
 
   switch (ident.kind) {
     case "missing":
-      throw new Error("order_id_or_name_required");
+      throw new Error("order_id_or_name_required: no order was named. Ask the customer for the order number as it appears in the order confirmation, then call again with it; never call this without one.");
     case "malformed":
       throw new Error(`order_identifier_invalid: ${ident.detail ?? "unrecognised"}`);
 

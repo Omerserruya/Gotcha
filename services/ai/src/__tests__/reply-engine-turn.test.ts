@@ -14,6 +14,7 @@ const h = vi.hoisted(() => ({
   scopeSeen: [] as Array<string | null>,
   dispatched: [] as any[],
   submitted: [] as any[],
+  submittedIds: [] as string[],
   upserts: [] as any[],
   audits: [] as any[],
   staged: [] as any[],
@@ -181,7 +182,7 @@ vi.mock("../services/tool-surface-adapters", () => ({
 }));
 vi.mock("../services/orchestrator", () => ({
   getActionOrchestrator: () => ({
-    submit: async (p: any, exec: () => Promise<any>) => { h.submitted.push(p.tool); return { status: "completed", result: await exec(), attempts: 1 }; },
+    submit: async (p: any, exec: () => Promise<any>) => { h.submitted.push(p.tool); h.submittedIds.push(p.id); return { status: "completed", result: await exec(), attempts: 1 }; },
   }),
 }));
 
@@ -203,7 +204,7 @@ const handedOver = (r: any) => {
 };
 
 beforeEach(() => {
-  for (const k of ["responses", "calls", "scopeSeen", "dispatched", "submitted", "upserts", "audits", "staged", "teamQuestions", "historyQueries", "settingReads", "retrieveCalls"] as const) (h as any)[k].length = 0;
+  for (const k of ["responses", "calls", "scopeSeen", "dispatched", "submitted", "submittedIds", "upserts", "audits", "staged", "teamQuestions", "historyQueries", "settingReads", "retrieveCalls"] as const) (h as any)[k].length = 0;
   h.offerClose = false;
   h.channel = "WEBCHAT";
   h.idleRow = null;
@@ -353,6 +354,9 @@ describe("one v2 turn, live", () => {
     expect(rec).toMatchObject({ retried: true, outcome: "ok", resultCount: 1 });
     const audit = h.audits.find((a) => a.data.action === "ai.bot_turn");
     expect(audit.data.metadata.toolCalls[0]).toMatchObject({ tool: "woocommerce.list_products", outcome: "ok", resultCount: 1, retried: true });
+    // One request row for the call: the retry reuses its id (2026-12-16, AMITTA: two rows per retried read).
+    expect(h.submitted).toEqual(["woocommerce.list_products", "woocommerce.list_products"]);
+    expect(new Set(h.submittedIds).size).toBe(1);
   });
 
   it("Gate 3 fails twice on a PRODUCT turn: the turn's own products, never a handoff", async () => {

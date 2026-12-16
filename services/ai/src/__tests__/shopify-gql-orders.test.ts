@@ -4,6 +4,8 @@ import {
   mapFinancialStatus,
   mapFulfillmentStatus,
   buildOrderQuery,
+  carrierShipmentStatus,
+  orderStatusLabel,
 } from "../services/connectors/shopify-gql-orders";
 
 /**
@@ -214,5 +216,33 @@ describe("search query building", () => {
   it("combines every filter REST took as a separate parameter", () => {
     expect(buildOrderQuery({ limit: 5, status: "open", email: "a@b.com", financialStatus: "paid", fulfillmentStatus: "unshipped" }))
       .toBe('status:open AND email:"a@b.com" AND financial_status:"paid" AND fulfillment_status:"unshipped"');
+  });
+});
+
+
+describe("★ shipment status is the carrier's word only (2026-12-16, AMITTA #2792)", () => {
+  const withShip = (displayStatus: string, displayFulfillmentStatus = "FULFILLED") =>
+    mapOrder({ ...node, cancelledAt: null, displayFinancialStatus: "PAID", displayFulfillmentStatus, fulfillments: [{ ...node.fulfillments[0], displayStatus }] });
+  it("FULFILLED right after shipping (the #2792 shape): no shipment status, and the label never says delivered", () => {
+    const o = withShip("FULFILLED");
+    expect(o.fulfillments[0].shipment_status).toBeNull();
+    expect(o.status_label).toBe("paid; shipped from the store; delivery not confirmed (no carrier update). Never say it was delivered");
+    expect(o.status_label).not.toMatch(/delivered \(the carrier/);
+  });
+  it("the store's own steps are never a shipment status", () => {
+    for (const s of ["FULFILLED", "MARKED_AS_FULFILLED", "LABEL_PRINTED", "LABEL_PURCHASED", "LABEL_VOIDED", "CONFIRMED", "SUBMITTED", "CANCELED", "", null]) {
+      expect(carrierShipmentStatus(s)).toBeNull();
+    }
+  });
+  it("DELIVERED from the carrier is delivered; in transit is on its way", () => {
+    expect(withShip("DELIVERED").status_label).toBe("paid; delivered (the carrier confirmed delivery)");
+    expect(withShip("IN_TRANSIT").fulfillments[0].shipment_status).toBe("in_transit");
+    expect(withShip("IN_TRANSIT").status_label).toBe("paid; shipped, on its way (carrier)");
+    expect(withShip("OUT_FOR_DELIVERY").status_label).toBe("paid; shipped, out for delivery (carrier)");
+  });
+  it("not shipped, partly shipped, cancelled", () => {
+    expect(orderStatusLabel({ financial_status: "paid", fulfillment_status: null, fulfillments: [] })).toBe("paid; not shipped yet");
+    expect(orderStatusLabel({ financial_status: "pending", fulfillment_status: "partial", fulfillments: [] })).toBe("payment pending; partly shipped from the store; delivery not confirmed");
+    expect(orderStatusLabel({ cancelled_at: "2026-12-01", financial_status: "refunded" })).toBe("cancelled");
   });
 });
