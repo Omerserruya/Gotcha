@@ -136,7 +136,7 @@
     margin-block-start: 2px;
   }
 
-  @media (max-width: 640px) {
+  @media (width <= 640px) {
     .quotaAlerts {
       padding-inline: 16px;
     }

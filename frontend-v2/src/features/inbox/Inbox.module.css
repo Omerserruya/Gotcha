@@ -1989,10 +1989,8 @@
     color: var(--alert-text);
     font-size: var(--font-size-meta);
     font-weight: var(--font-weight-semibold);
-  }
 
-  /* Physical left: the row moves right, so the strip shows at its left edge. */
-  .rowDeleteBehind {
+    /* Physical left: the row moves right, so the strip shows at its left edge. */
     justify-content: flex-start;
     direction: ltr;
   }
