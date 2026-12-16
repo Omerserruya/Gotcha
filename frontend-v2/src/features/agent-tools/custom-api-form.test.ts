@@ -58,7 +58,10 @@ describe('★★ the custom API builder sends only what the route accepts', () =
   });
 
   it('an edit carries the stored slug, never one made from a new name', () => {
-    const checked = checkDraft({ ...draftOf(customTool()), name: 'Renamed' }, { isNew: false, hasSecrets: true });
+    const checked = checkDraft(
+      { ...draftOf(customTool()), name: 'Renamed' },
+      { isNew: false, hasSecrets: true },
+    );
     expect(checked.ok && checked.input.slug).toBe('lookup_order');
   });
 

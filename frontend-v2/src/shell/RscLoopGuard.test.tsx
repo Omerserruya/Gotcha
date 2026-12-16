@@ -20,7 +20,9 @@ import { RscLoopGuard } from './RscLoopGuard';
 let report: ((names: string[]) => void) | null = null;
 
 class FakeObserver {
-  constructor(private readonly callback: (list: { getEntries: () => { name: string }[] }) => void) {}
+  constructor(
+    private readonly callback: (list: { getEntries: () => { name: string }[] }) => void,
+  ) {}
   observe() {
     report = (names) => this.callback({ getEntries: () => names.map((name) => ({ name })) });
   }
@@ -47,7 +49,10 @@ afterEach(() => {
 
 const show = (locale: 'en' | 'he' = 'en') =>
   render(
-    <NextIntlClientProvider locale={locale} messages={{ common: locale === 'en' ? common : commonHe }}>
+    <NextIntlClientProvider
+      locale={locale}
+      messages={{ common: locale === 'en' ? common : commonHe }}
+    >
       <RscLoopGuard>
         <p data-testid="shell">the shell</p>
       </RscLoopGuard>

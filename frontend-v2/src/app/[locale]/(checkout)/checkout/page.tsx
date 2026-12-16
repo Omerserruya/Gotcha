@@ -66,7 +66,8 @@ export default async function Page({
     always the case for a self sign-up the card sweep closed: it owes a card,
     not a checkout. Its way back is the card screen on payment-required.
   */
-  if (mine.kind === 'cardRequired') redirect({ href: checkoutPagePath('payment-required'), locale });
+  if (mine.kind === 'cardRequired')
+    redirect({ href: checkoutPagePath('payment-required'), locale });
   return <CheckoutUnavailable workspaces={await readOtherWorkspaces()} />;
 }
 

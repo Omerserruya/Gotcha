@@ -296,12 +296,7 @@ export function LineRouting({
             {saved.text}
           </p>
         ) : null}
-        <button
-          type="submit"
-          className={styles.save}
-          disabled={isPending}
-          data-testid="line-save"
-        >
+        <button type="submit" className={styles.save} disabled={isPending} data-testid="line-save">
           {isPending ? t('saving') : t('save')}
         </button>
       </footer>
@@ -361,7 +356,11 @@ function Modes({
   readonly name: string;
   readonly value: string;
   readonly onChange: (v: string) => void;
-  readonly options: readonly { readonly value: string; readonly title: string; readonly hint: string }[];
+  readonly options: readonly {
+    readonly value: string;
+    readonly title: string;
+    readonly hint: string;
+  }[];
 }) {
   return (
     <div className={styles.modes} role="radiogroup">
@@ -449,7 +448,9 @@ function MemberPhone({
   return (
     <div className={styles.phone} data-testid="member-phone">
       <label className={styles.label} htmlFor={id}>
-        {member.id === meId ? t('agentPhone.labelYou') : t('agentPhone.label', { name: nameOf(member) })}
+        {member.id === meId
+          ? t('agentPhone.labelYou')
+          : t('agentPhone.label', { name: nameOf(member) })}
       </label>
       <span className={styles.hint}>{t('agentPhone.hint')}</span>
       <span className={styles.phoneRow}>

@@ -21,7 +21,10 @@ import { logger } from '@/observability/logger';
 /** The workspace's MCP servers, each with its tools. */
 export async function loadMcpServers(): Promise<readonly McpServer[] | null> {
   try {
-    return await serverApi().get({ endpoint: mcpServerEndpoints.list(), payload: mcpServerListSchema });
+    return await serverApi().get({
+      endpoint: mcpServerEndpoints.list(),
+      payload: mcpServerListSchema,
+    });
   } catch (cause) {
     logger.warn('agent_tools.mcp_servers_failed', { cause });
     return null;

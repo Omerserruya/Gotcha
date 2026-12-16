@@ -56,14 +56,28 @@ describe('★★ custom API tools', () => {
     render(
       wrap(
         <CustomApiTools
-          tools={[customTool(), customTool({ id: 'cat_2', slug: 'cancel', name: 'Cancel', method: 'POST', category: 'DELETE', isActive: false })]}
+          tools={[
+            customTool(),
+            customTool({
+              id: 'cat_2',
+              slug: 'cancel',
+              name: 'Cancel',
+              method: 'POST',
+              category: 'DELETE',
+              isActive: false,
+            }),
+          ]}
         />,
       ),
     );
     const row = screen.getByTestId('custom-tool-lookup_order');
     expect(row).toHaveTextContent('GET api.shop-example.co.il');
-    expect(screen.getByTestId('custom-risk-lookup_order')).toHaveTextContent(capEn.ownTools.risk.read);
-    expect(screen.getByTestId('custom-risk-cancel')).toHaveTextContent(capEn.ownTools.risk.irreversible);
+    expect(screen.getByTestId('custom-risk-lookup_order')).toHaveTextContent(
+      capEn.ownTools.risk.read,
+    );
+    expect(screen.getByTestId('custom-risk-cancel')).toHaveTextContent(
+      capEn.ownTools.risk.irreversible,
+    );
     expect(screen.getByTestId('custom-off-cancel')).toHaveTextContent(c.off);
     expect(screen.queryByTestId('custom-off-lookup_order')).toBeNull();
   });
@@ -84,7 +98,10 @@ describe('★★ custom API tools', () => {
     expect(screen.getByTestId('custom-bearer')).toHaveValue('');
     expect(screen.getByText(capEn.ownTools.form.secretKept)).toBeInTheDocument();
     await act(async () => fireEvent.click(screen.getByTestId('custom-save')));
-    expect(actions.saveCustomApiTool).toHaveBeenCalledWith('cat_1', expect.objectContaining({ slug: 'lookup_order' }));
+    expect(actions.saveCustomApiTool).toHaveBeenCalledWith(
+      'cat_1',
+      expect.objectContaining({ slug: 'lookup_order' }),
+    );
     expect(router.refresh).toHaveBeenCalled();
   });
 
@@ -93,20 +110,29 @@ describe('★★ custom API tools', () => {
     render(wrap(<CustomApiTools tools={[customTool()]} />));
     fireEvent.click(screen.getByTestId('custom-edit-lookup_order'));
     await act(async () => fireEvent.click(screen.getByTestId('custom-save')));
-    expect(screen.getByTestId('custom-refusal')).toHaveTextContent(capEn.ownTools.refusal.slug_taken);
+    expect(screen.getByTestId('custom-refusal')).toHaveTextContent(
+      capEn.ownTools.refusal.slug_taken,
+    );
   });
 
   it('★★ a test says it is real, refuses bad JSON, and shows status, time and response', async () => {
     actions.testCustomApiTool.mockResolvedValue({
       ok: true,
-      test: { ok: true, result: { status: 'shipped' }, reason: null, meta: { status: 200, durationMs: 81.4 } },
+      test: {
+        ok: true,
+        result: { status: 'shipped' },
+        reason: null,
+        meta: { status: 200, durationMs: 81.4 },
+      },
     });
     render(wrap(<CustomApiTools tools={[customTool({ method: 'POST', category: 'WRITE' })]} />));
     fireEvent.click(screen.getByTestId('custom-test-lookup_order'));
     expect(screen.getByTestId('custom-test-panel-lookup_order')).toHaveTextContent(
       c.test.realWrite.replace('{method}', 'POST'),
     );
-    fireEvent.change(screen.getByTestId('custom-test-args-lookup_order'), { target: { value: '[1]' } });
+    fireEvent.change(screen.getByTestId('custom-test-args-lookup_order'), {
+      target: { value: '[1]' },
+    });
     await act(async () => fireEvent.click(screen.getByTestId('custom-test-run-lookup_order')));
     expect(actions.testCustomApiTool).not.toHaveBeenCalled();
     expect(screen.getByText(c.test.badArgs)).toBeInTheDocument();
@@ -172,7 +198,9 @@ describe('★★ GOTCHA’s queue', () => {
     const approve = screen.getByTestId('queue-approve-srv_1');
     fireEvent.click(within(approve).getByRole('button', { name: q.approve }));
     expect(actions.decideMcpServer).not.toHaveBeenCalled();
-    await act(async () => fireEvent.click(within(approve).getByRole('button', { name: q.approveYes })));
+    await act(async () =>
+      fireEvent.click(within(approve).getByRole('button', { name: q.approveYes })),
+    );
     expect(actions.decideMcpServer).toHaveBeenCalledWith('srv_1', 'approve', '');
   });
 
@@ -186,7 +214,11 @@ describe('★★ GOTCHA’s queue', () => {
       target: { value: 'The address is private' },
     });
     await act(async () => fireEvent.click(yes));
-    expect(actions.decideMcpServer).toHaveBeenCalledWith('srv_1', 'reject', 'The address is private');
+    expect(actions.decideMcpServer).toHaveBeenCalledWith(
+      'srv_1',
+      'reject',
+      'The address is private',
+    );
   });
 
   it('Hebrew renders its own words', () => {

@@ -134,7 +134,8 @@ export function CustomApiEditor({
   const keeps = !isNew && tool.hasSecrets;
   const set = <K extends keyof CustomApiDraft>(key: K, value: CustomApiDraft[K]) =>
     setDraft((before) => ({ ...before, [key]: value }));
-  const err = (problem: DraftProblem) => (problems.includes(problem) ? t(`problem.${problem}`) : undefined);
+  const err = (problem: DraftProblem) =>
+    problems.includes(problem) ? t(`problem.${problem}`) : undefined;
 
   function save() {
     const checked = checkDraft(draft, { isNew, hasSecrets: tool?.hasSecrets ?? false });
@@ -230,7 +231,11 @@ export function CustomApiEditor({
           />
           <span className={styles.riskPreview} data-testid="custom-risk-preview">
             <RiskBadge
-              risk={customApiRisk({ category: draft.category, method: draft.method, riskLevel: draft.riskLevel })}
+              risk={customApiRisk({
+                category: draft.category,
+                method: draft.method,
+                riskLevel: draft.riskLevel,
+              })}
               testid="custom-risk"
             />
           </span>
@@ -293,7 +298,9 @@ export function CustomApiEditor({
                 onChange={(event) =>
                   set(
                     'headers',
-                    draft.headers.map((h, i) => (i === index ? { ...h, key: event.target.value } : h)),
+                    draft.headers.map((h, i) =>
+                      i === index ? { ...h, key: event.target.value } : h,
+                    ),
                   )
                 }
                 data-testid={`custom-header-key-${index}`}
@@ -306,7 +313,9 @@ export function CustomApiEditor({
                 onChange={(event) =>
                   set(
                     'headers',
-                    draft.headers.map((h, i) => (i === index ? { ...h, value: event.target.value } : h)),
+                    draft.headers.map((h, i) =>
+                      i === index ? { ...h, value: event.target.value } : h,
+                    ),
                   )
                 }
                 data-testid={`custom-header-value-${index}`}
@@ -314,7 +323,12 @@ export function CustomApiEditor({
               <Button
                 size="sm"
                 variant="ghost"
-                onClick={() => set('headers', draft.headers.filter((_, i) => i !== index))}
+                onClick={() =>
+                  set(
+                    'headers',
+                    draft.headers.filter((_, i) => i !== index),
+                  )
+                }
               >
                 {t('field.headerRemove')}
               </Button>
@@ -472,7 +486,13 @@ export function CustomApiEditor({
         <Button size="sm" onClick={onDone} disabled={isPending}>
           {tr('form.cancel')}
         </Button>
-        <Button size="sm" variant="primary" type="submit" disabled={isPending} data-testid="custom-save">
+        <Button
+          size="sm"
+          variant="primary"
+          type="submit"
+          disabled={isPending}
+          data-testid="custom-save"
+        >
           {isNew ? t('add') : tr('form.save')}
         </Button>
       </span>

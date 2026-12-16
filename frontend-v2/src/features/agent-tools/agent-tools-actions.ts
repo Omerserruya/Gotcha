@@ -23,14 +23,10 @@ import { logger } from '@/observability/logger';
  * a custom API test fires the request at the business's own API. Mocked in
  * every test. The ★ secrets travel one way: in a body, never back.
  */
-export type ToolsRefusal =
-  | McpRefusal
-  | 'slug_taken'
-  | 'invalid'
-  | 'forbidden'
-  | 'failed';
+export type ToolsRefusal = McpRefusal | 'slug_taken' | 'invalid' | 'forbidden' | 'failed';
 
-export type ToolsWrite = { readonly ok: true } | { readonly ok: false; readonly reason: ToolsRefusal };
+export type ToolsWrite =
+  { readonly ok: true } | { readonly ok: false; readonly reason: ToolsRefusal };
 
 /** After `signInIfSignedOut` in the catch: a 401 never reaches here. */
 function refusalOf(cause: unknown, event: string): ToolsWrite & { ok: false } {
@@ -81,7 +77,11 @@ function mcpBody(input: McpServerInput, authChanged: boolean) {
     input.authKind === 'bearer'
       ? { kind: 'bearer', ...(secret ? { token: secret } : {}) }
       : input.authKind === 'header'
-        ? { kind: 'header', headerName: (input.headerName ?? '').trim(), ...(secret ? { headerValue: secret } : {}) }
+        ? {
+            kind: 'header',
+            headerName: (input.headerName ?? '').trim(),
+            ...(secret ? { headerValue: secret } : {}),
+          }
         : { kind: 'none' };
   return {
     name: input.name.trim(),
@@ -93,7 +93,11 @@ function mcpBody(input: McpServerInput, authChanged: boolean) {
 /** Send a new server to GOTCHA's queue. */
 export async function sendMcpServer(input: McpServerInput): Promise<ToolsWrite> {
   return write('agent_tools.mcp_send_failed', () =>
-    serverApi().post({ endpoint: mcpServerEndpoints.list(), body: mcpBody(input, true), payload: z.unknown() }),
+    serverApi().post({
+      endpoint: mcpServerEndpoints.list(),
+      body: mcpBody(input, true),
+      payload: z.unknown(),
+    }),
   );
 }
 

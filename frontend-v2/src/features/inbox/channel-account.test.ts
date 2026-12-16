@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-import { channelAccountName, conversationRowSchema, conversationRowsSchema } from '@/api/contracts/inbox';
+import {
+  channelAccountName,
+  conversationRowSchema,
+  conversationRowsSchema,
+} from '@/api/contracts/inbox';
 
 /**
  * ★★ Which number a conversation is on (Omer, 2026-11-16): two WhatsApp
@@ -14,7 +18,8 @@ const row = (over: Record<string, unknown> = {}) => ({
   lastMessageAt: '2026-11-16T08:00:00.000Z',
   ...over,
 });
-const named = (over: Record<string, unknown>) => channelAccountName(conversationRowSchema.parse(row(over)));
+const named = (over: Record<string, unknown>) =>
+  channelAccountName(conversationRowSchema.parse(row(over)));
 /** Backend c39f5c95's shape: always sent; `multipleOfChannel` says whether to show it. */
 const account = (displayName: unknown, multipleOfChannel: unknown = true) => ({
   channelAccount: { id: 'ch1', channel: 'WHATSAPP', displayName, multipleOfChannel },
@@ -28,7 +33,9 @@ describe('★★ channelAccountName', () => {
 
   it('★★ one of the channel, or the platform could not count: no tag, whatever the name', () => {
     expect(named(account('Gotcha', false))).toBeNull();
-    expect(named({ channelAccount: { id: 'ch1', channel: 'WHATSAPP', displayName: 'Gotcha' } })).toBeNull();
+    expect(
+      named({ channelAccount: { id: 'ch1', channel: 'WHATSAPP', displayName: 'Gotcha' } }),
+    ).toBeNull();
     expect(named(account('Gotcha', 'yes'))).toBeNull();
     expect(named(account('Gotcha', 1))).toBeNull();
   });

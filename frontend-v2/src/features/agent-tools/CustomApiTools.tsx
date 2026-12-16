@@ -28,7 +28,13 @@ const SHOWN = 2000;
  * business's own API for real - a POST there may create an order. A line of
  * its own under the row, never squeezed beside the row's buttons.
  */
-function TestPanel({ tool, onClose }: { readonly tool: CustomApiTool; readonly onClose: () => void }) {
+function TestPanel({
+  tool,
+  onClose,
+}: {
+  readonly tool: CustomApiTool;
+  readonly onClose: () => void;
+}) {
   const t = useTranslations('capabilities.ownTools.custom.test');
   const tr = useTranslations('capabilities.ownTools');
   const id = useId();
@@ -36,7 +42,9 @@ function TestPanel({ tool, onClose }: { readonly tool: CustomApiTool; readonly o
   const [badArgs, setBadArgs] = useState(false);
   const [isPending, startTransition] = useTransition();
   const [outcome, setOutcome] = useState<
-    { readonly ok: true; readonly test: CustomApiTest } | { readonly ok: false; readonly reason: ToolsRefusal } | null
+    | { readonly ok: true; readonly test: CustomApiTest }
+    | { readonly ok: false; readonly reason: ToolsRefusal }
+    | null
   >(null);
 
   function run() {
@@ -58,11 +66,13 @@ function TestPanel({ tool, onClose }: { readonly tool: CustomApiTool; readonly o
     });
   }
 
-  const shown = outcome?.ok ? JSON.stringify(outcome.test.result ?? null, null, 2) ?? '' : '';
+  const shown = outcome?.ok ? (JSON.stringify(outcome.test.result ?? null, null, 2) ?? '') : '';
   return (
     <div className={styles.test} data-testid={`custom-test-panel-${tool.slug}`}>
       <p className={styles.note}>
-        {tool.method === 'GET' ? t('realRead', { method: tool.method }) : t('realWrite', { method: tool.method })}
+        {tool.method === 'GET'
+          ? t('realRead', { method: tool.method })
+          : t('realWrite', { method: tool.method })}
       </p>
       <label className={styles.label} htmlFor={id}>
         {t('args')}
@@ -158,7 +168,12 @@ export function CustomApiTools({ tools }: { readonly tools: readonly CustomApiTo
           <span className={styles.sub}>{t('line')}</span>
         </span>
         {editing === null ? (
-          <Button size="sm" variant="primary" onClick={() => setEditing('new')} data-testid="custom-add">
+          <Button
+            size="sm"
+            variant="primary"
+            onClick={() => setEditing('new')}
+            data-testid="custom-add"
+          >
             {t('add')}
           </Button>
         ) : null}
@@ -205,7 +220,11 @@ export function CustomApiTools({ tools }: { readonly tools: readonly CustomApiTo
                   </span>
                 </span>
                 <span className={styles.rowActions}>
-                  <Button size="sm" onClick={() => setEditing(tool.id)} data-testid={`custom-edit-${tool.slug}`}>
+                  <Button
+                    size="sm"
+                    onClick={() => setEditing(tool.id)}
+                    data-testid={`custom-edit-${tool.slug}`}
+                  >
                     {tr('mcp.edit')}
                   </Button>
                   <Button
@@ -227,7 +246,9 @@ export function CustomApiTools({ tools }: { readonly tools: readonly CustomApiTo
                     testid={`custom-delete-${tool.slug}`}
                   />
                 </span>
-                {testing === tool.id ? <TestPanel tool={tool} onClose={() => setTesting(null)} /> : null}
+                {testing === tool.id ? (
+                  <TestPanel tool={tool} onClose={() => setTesting(null)} />
+                ) : null}
               </li>
             ),
           )}
