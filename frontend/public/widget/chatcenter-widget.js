@@ -132,6 +132,10 @@
             loadScript(manifest.chat, function () { return typeof window.__gotchaShopifyChatApp === "function"; }),
           ]).then(function () {
             if (typeof window.__gotchaSiteMount !== "function" || typeof window.__gotchaShopifyChatApp !== "function") return;
+            // One site chat (2026-12-16): the first GOTCHA chat to mount on a page owns it (the Shopify app embed
+            // claims "shopify"); this one stays silent rather than draw a second bubble.
+            if (window.__gotchaSiteChat && window.__gotchaSiteChat !== "webchat") return;
+            window.__gotchaSiteChat = "webchat";
             window.__gotchaSiteMount({ api: API, widgetId: WIDGET_ID, data: data });
           });
         });
