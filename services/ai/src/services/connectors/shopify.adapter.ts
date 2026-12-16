@@ -1279,6 +1279,7 @@ const ShopifyAdapter: ProviderAdapter = {
           order_id: o.id,
           name: o.name,
           fulfillment_status: o.fulfillment_status,
+          status_label: o.status_label ?? null,
           fulfillments: o.fulfillments || [],
           fulfillment_orders: fos.orders.map((f: any) => ({
             id: f.id,
@@ -1456,7 +1457,7 @@ const ShopifyAdapter: ProviderAdapter = {
           tracking_url: f.tracking_url || (f.tracking_urls && f.tracking_urls[0]) || null,
         }));
         return {
-          order_id: o.id, name: o.name, fulfillment_status: o.fulfillment_status, shipments: fs,
+          order_id: o.id, name: o.name, fulfillment_status: o.fulfillment_status, status_label: o.status_label ?? null, shipments: fs,
           ...(await shipmentVisibility(ctx, o, fs.length)),
         };
       }
