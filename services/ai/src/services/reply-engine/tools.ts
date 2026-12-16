@@ -25,7 +25,7 @@ import { getActionOrchestrator, type ExecutionResult } from "../orchestrator";
 import { TurnOutcomeLedger } from "../turn-outcome-ledger";
 import { redactCardDetailsInArgs } from "../card-details-guard";
 import { isProductSearchTool, groundProductSearchResult } from "../discovery-integration.service";
-import { productQueryInScript, dominantScript, type Script } from "../query-translation.service";
+import { productQueryInScript, cachedQueryInScript, dominantScript, type Script } from "../query-translation.service";
 import { buildKeyedModelSummary, type ProductSearchEnvelope } from "../product-search.service";
 import { retrieveRelevantChunks, buildKnowledgeContext, lexicalKnowledge, mergeKnowledge, knowledgeLimit } from "../knowledge.service";
 import type { ToolRunRecord, ToolGateDecision, StateLane } from "./contract";
@@ -90,6 +90,8 @@ export interface RunnerDeps {
   knowledge: (tenantId: string, query: string, aiAgentId: string) => Promise<string>;
   /** A Latin product query in the store's script (query-translation.service productQueryInScript). */
   translate?: (tenantId: string, query: string, to: Script) => Promise<string | null>;
+  /** Its cached result, with no model call. */
+  translated?: (tenantId: string, query: string, to: Script) => string | null;
   /** Waits (a throttle's retry-after); a test passes its own. */
   sleep?: (ms: number) => Promise<void>;
 }
@@ -311,6 +313,7 @@ async function runOne(env: RunnerEnv, call: ModelToolCall): Promise<ToolRunRecor
     ground: groundProductSearchResult,
     knowledge: defaultKnowledge,
     translate: productQueryInScript,
+    translated: cachedQueryInScript,
     sleep: (ms: number) => new Promise((r) => setTimeout(r, ms)),
     ...env.deps,
   };
@@ -440,9 +443,14 @@ async function runOne(env: RunnerEnv, call: ModelToolCall): Promise<ToolRunRecor
   // Throttled by the store (2026-12-15, AMITTA prod 12-14 09:42: ten searches at once, "rate_limited:shopify:
   // retry_after_ms=545"): once more after its retry-after (at most RATE_LIMIT_WAIT_MAX_MS).
   if (isRead && first !== TIMEOUT && !("thrown" in first) && rateLimitedMs(first.r?.content) != null) {
-    await deps.sleep!(Math.min(RATE_LIMIT_WAIT_MAX_MS, Math.max(100, rateLimitedMs(first.r?.content)!)));
-    retried = true;
-    first = await attempt();
+    const wait = Math.min(RATE_LIMIT_WAIT_MAX_MS, Math.max(100, rateLimitedMs(first.r?.content)!));
+    // Inside the call's bound (dev seam 12-16: the retry got a whole new bound and the call ran 4.8 s on a 3.5 s one).
+    const after = timeoutMs - (Date.now() - t0) - wait;
+    if (after >= TRANSLATED_SEARCH_FLOOR_MS) {
+      await deps.sleep!(wait);
+      retried = true;
+      first = await attempt(after);
+    }
   }
   // Still throttled: the search did not run. Nothing was found or ruled out (never "no results").
   if (isRead && first !== TIMEOUT && !("thrown" in first) && rateLimitedMs(first.r?.content) != null) {
@@ -505,14 +513,15 @@ async function runOne(env: RunnerEnv, call: ModelToolCall): Promise<ToolRunRecor
       const titles = envlp.status === "ok" ? (envlp.candidates as any[]).map((c) => String(c?.title ?? "")).join(" ") : "";
       // A title with letters of a script besides Latin marks the store's ("צ׳ארם Summer" is a Hebrew store's title).
       const storeScript: Script | null = /[\u0590-\u05FF]/.test(titles) ? "hebrew" : /[\u0600-\u06FF]/.test(titles) ? "arabic" : !titles && env.locale === "he" ? "hebrew" : null;
-      // Inside what is left of this call's bound, never past it (a cold translation took 4.3 s on dev 12-16, the
-      // search bound is 3 s): the translation gets what is left less the search's floor, and keeps running to fill
-      // its cache for the next turn when it is late; the search in the store's script gets the rest.
+      // The turn never waits on the model for it (dev seam 12-16: a cold translation took 4.3 to 6 s against a 3.5 s
+      // search bound, so waiting cost every empty search 2.8 s and gave nothing): a translation already made is used
+      // now; otherwise it is made in the background, for the next time the store is searched for those words.
       const left = () => timeoutMs - (Date.now() - t0);
-      const room = left() - TRANSLATED_SEARCH_FLOOR_MS;
-      const tq = storeScript && room > 0
-        ? await Promise.race([deps.translate(env.tenantId, q0, storeScript).catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), room).unref?.())])
-        : null;
+      let tq: string | null = null;
+      if (storeScript) {
+        try { tq = deps.translated?.(env.tenantId, q0, storeScript) ?? null; } catch { tq = null; }
+        if (!tq) void deps.translate(env.tenantId, q0, storeScript).catch(() => null);
+      }
       if (tq && left() >= TRANSLATED_SEARCH_FLOOR_MS) {
         const before = args;
         args = { ...args, query: tq };

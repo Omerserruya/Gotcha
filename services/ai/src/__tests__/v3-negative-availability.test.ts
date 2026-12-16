@@ -26,7 +26,7 @@ const env = (dispatch: (q: string) => Promise<string>, extra: any = {}): any => 
   deps: {
     evaluate: async () => ({ decision: "ALLOW" }), ground,
     dispatch: async (c: any) => ({ toolCallId: c.id, content: await dispatch(JSON.parse(c.function.arguments).query) }),
-    sleep: async () => {}, translate: async () => null, ...extra,
+    sleep: async () => {}, translate: async () => null, translated: () => null, ...extra,
   },
 });
 
@@ -66,6 +66,7 @@ describe("the search runner", () => {
   it("★ throttled: once more after its retry-after; throttled again: unknown, never \"no results\"", async () => {
     let n = 0, waited = 0;
     const once = env(async () => (n++ === 0 ? JSON.stringify({ ok: false, failure: "refused", reason: "rate_limited:shopify:retry_after_ms=545" }) : ok(["צ׳ארם אונייה בים"])), { sleep: async (ms: number) => { waited = ms; } });
+    once.toolTimeoutMs = 3000;
     const [a]: any[] = await runToolRound(once, [call("a", "אוהבת")] as any);
     expect(waited).toBe(545);
     expect(a.retried).toBe(true);
@@ -90,10 +91,10 @@ describe("the search runner", () => {
     expect(c.searchState).toBe("hit");
     expect(titledBy([{ title: "צ׳ארם Summer" }], "winter")).toBe(false);
   });
-  it("★ an English query on a Hebrew store that hit nothing of it: once more in Hebrew (winter, Taurus, ocean)", async () => {
+  it("★ an English query on a Hebrew store that hit nothing of it: once more in Hebrew (winter, Taurus, ocean), from the cache", async () => {
     const asked: string[] = [];
     const tr: Record<string, string> = { winter: "חורף", Taurus: "שור", ocean: "ים" };
-    const e = env(async (q) => { asked.push(q); return ok(CATALOGUE[q] ?? []); }, { translate: async (_t: string, q: string, to: string) => (to === "hebrew" ? tr[q] ?? null : null) });
+    const e = env(async (q) => { asked.push(q); return ok(CATALOGUE[q] ?? []); }, { translated: (_t: string, q: string, to: string) => (to === "hebrew" ? tr[q] ?? null : null) });
     e.toolTimeoutMs = 3000;
     const recs: any[] = await runToolRound(e, [call("w", "winter"), call("t", "Taurus"), call("o", "ocean"), call("c", "cat")] as any);
     expect(recs.map((r) => r.translatedQuery ?? null)).toEqual(["חורף", "שור", "ים", null]);
@@ -104,25 +105,35 @@ describe("the search runner", () => {
     expect(asked.filter((q) => q === "cat")).toHaveLength(1);
   });
   it("★ the translation refused or failed: the first result stands", async () => {
-    const e = env(async (q) => ok(CATALOGUE[q] ?? []), { translate: async () => { throw new Error("no credits"); } });
+    const e = env(async (q) => ok(CATALOGUE[q] ?? []), { translate: async () => { throw new Error("no credits"); }, translated: () => { throw new Error("broken"); } });
     const [w]: any[] = await runToolRound(e, [call("w", "winter")] as any);
     expect(w.translatedQuery).toBeUndefined();
     expect(w.searchState).toBe("miss");
   });
-  it("★ the translation and its search stay inside the call's bound (a cold translation took 4.3 s on dev)", async () => {
-    const e = env(async (q) => ok(CATALOGUE[q] ?? []), { translate: () => new Promise((r) => setTimeout(() => r("חורף"), 4300)) });
-    e.toolTimeoutMs = 1500;
+  it("★ not cached: the turn never waits on the model; the translation is made in the background (dev seam 12-16: 2.8 s per empty search)", async () => {
+    let started = 0;
+    const e = env(async (q) => ok(CATALOGUE[q] ?? []), { translate: () => { started++; return new Promise((r) => setTimeout(() => r("חורף"), 4300)); } });
+    e.toolTimeoutMs = 3500;
     const t = Date.now();
     const [w]: any[] = await runToolRound(e, [call("w", "winter")] as any);
-    expect(Date.now() - t).toBeLessThan(1500 + 200);
+    expect(Date.now() - t).toBeLessThan(200);
+    expect(started).toBe(1);
     expect(w.translatedQuery).toBeUndefined();
     expect(w.searchState).toBe("miss");
   });
-  it("★ no room left for a search after the first: no translation at all", async () => {
-    let asked = 0;
-    const e = env(async (q) => { await new Promise((r) => setTimeout(r, 1500 - TRANSLATED_SEARCH_FLOOR_MS + 50)); return ok(CATALOGUE[q] ?? []); }, { translate: async () => { asked++; return "חורף"; } });
+  it("★ cached, but no room left after the first search: no second search", async () => {
+    const asked: string[] = [];
+    const e = env(async (q) => { asked.push(q); await new Promise((r) => setTimeout(r, 1500 - TRANSLATED_SEARCH_FLOOR_MS + 50)); return ok(CATALOGUE[q] ?? []); }, { translated: () => "חורף" });
     e.toolTimeoutMs = 1500;
     await runToolRound(e, [call("w", "winter")] as any);
-    expect(asked).toBe(0);
+    expect(asked).toEqual(["winter"]);
+  });
+  it("★ a throttle retry stays inside the call's bound (dev seam 12-16: 4.8 s on a 3.5 s bound)", async () => {
+    let n = 0;
+    const e = env(async () => { n++; return JSON.stringify({ ok: false, failure: "refused", reason: "rate_limited:shopify:retry_after_ms=1400" }); });
+    e.toolTimeoutMs = 1500;
+    const [r]: any[] = await runToolRound(e, [call("b", "אוהבת")] as any);
+    expect(n).toBe(1);
+    expect(r.searchState).toBe("unknown");
   });
 });

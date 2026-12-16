@@ -151,12 +151,27 @@ export async function productQueryInEnglish(tenantId: string, query: string, now
  * script, or the call was refused / failed / timed out (the first result stands). Metered as "product_query_translation".
  */
 const storeQueryCache = new Map<string, { q: string; at: number }>();
+/** A store's words do not change: a day. */
+const STORE_QUERY_TTL_MS = 24 * 60 * 60_000;
+/**
+ * Its own bound, longer than the search's: it runs in the background (the turn never waits on it), and an abort at
+ * 5 s left the cache empty on every turn (dev seam 12-16: 4 of 4 aborted, the micro model answered in 4.3 to 6 s).
+ */
+export const STORE_QUERY_TRANSLATION_TIMEOUT_MS = 15_000;
+const storeKey = (tenantId: string, to: Script, q: string) => `${tenantId}\u0000${to}\u0000${q.trim().toLowerCase()}`;
+/** The translation already made for this tenant, script and query, or null (no model call). */
+export function cachedQueryInScript(tenantId: string, query: string, to: Script, now = Date.now()): string | null {
+  const hit = storeQueryCache.get(storeKey(tenantId, to, String(query ?? "")));
+  return hit && now - hit.at < STORE_QUERY_TTL_MS ? hit.q : null;
+}
+/** For tests. */
+export function clearStoreQueryCache(): void { storeQueryCache.clear(); }
 export async function productQueryInScript(tenantId: string, query: string, to: Script, now = Date.now()): Promise<string | null> {
   const q = String(query ?? "").trim();
   if (!tenantId || !q || to === "latin" || dominantScript(q) !== "latin") return null;
-  const key = `${tenantId}\u0000${to}\u0000${q.toLowerCase()}`;
+  const key = storeKey(tenantId, to, q);
   const hit = storeQueryCache.get(key);
-  if (hit && now - hit.at < PRODUCT_QUERY_TTL_MS) return hit.q;
+  if (hit && now - hit.at < STORE_QUERY_TTL_MS) return hit.q;
   try {
     const resp = await generateResponse({
       tenantId,
@@ -164,7 +179,7 @@ export async function productQueryInScript(tenantId: string, query: string, to: 
       maxTokens: 40,
       temperature: 1,
       reasoningEffort: "minimal",
-      signal: AbortSignal.timeout(TRANSLATION_TIMEOUT_MS),
+      signal: AbortSignal.timeout(STORE_QUERY_TRANSLATION_TIMEOUT_MS),
       metadata: { type: "product_query_translation" },
       messages: [
         { role: "system", content: `Translate this shop search into the ${SCRIPT_NAME[to]} word(s) a product title in a ${SCRIPT_NAME[to]} store would use. Reply with one to three words only, no quotes, no explanation.` },
