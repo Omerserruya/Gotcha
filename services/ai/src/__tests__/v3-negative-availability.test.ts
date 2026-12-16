@@ -6,7 +6,7 @@
  */
 import { describe, it, expect } from "vitest";
 import { runToolRound, newTurnTools, rateLimitedMs, titledBy, SEARCH_CONCURRENCY, TRANSLATED_SEARCH_FLOOR_MS } from "../services/reply-engine/tools";
-import { saysNotCarried, notCarriedBacked, withoutNotCarried } from "../services/reply-engine/v3/engine";
+import { saysNotCarried, unbackedNotCarried, withoutNotCarried } from "../services/reply-engine/v3/engine";
 
 const REAL_REPLY = "הכסף שאת כבר הולכת איתו נשמע לי הכי נכון לך, ואפשר לשלב בו גם צ׳ארמים בזהב. לצילום הייתי בוחרת ב״צ׳ארם מצלמה חריטה״, לחתולים ״צ׳ארם I Love My Cat״, לכלבים ״צ׳ארם I Love My Dog״, ולטיולים ״צ׳ארם כפול Travel חריטה״ או למוזיקה ״צ׳ארם מוזיקה״. לא מצאתי בחיפוש צ׳ארם שמתאים במיוחד למזל שור, לים או לחורף.";
 const CATALOGUE: Record<string, string[]> = {
@@ -39,16 +39,40 @@ describe("the 12-14 reply", () => {
     expect(saysNotCarried("יש לנו את צ׳ארם I Love My Cat בכסף.")).toBe(false);
     expect(saysNotCarried("We don't carry Taurus charms.")).toBe(true);
     expect(saysNotCarried("המידה 17 לא קיימת במלאי כרגע.")).toBe(false);
+    // Dev web chat 12-16 (conv c8b99ddfcee89b49c44e248bb): the model ran no product search and said this.
+    expect(saysNotCarried("מעילי חורף הם הכי קרובים שיש לנו ל-winter coat. מסכת שנורקל לא מופיעה בין המוצרים בחנות.")).toBe(true);
+    expect(saysNotCarried("A snorkel mask is not in our catalogue.")).toBe(true);
+    expect(saysNotCarried("We don't seem to carry snorkel masks.")).toBe(true);
+    expect(saysNotCarried("הצבע הזה לא מופיע בתמונה.")).toBe(false);
+    expect(saysNotCarried("מסכת שנורקל לא קיימת אצלנו.")).toBe(true);
+    expect(saysNotCarried("אין בקטלוג מסכות שנורקל.")).toBe(true);
+    expect(saysNotCarried("We don't stock snorkel masks.")).toBe(true);
+    expect(saysNotCarried("Snorkel masks aren't available in our store.")).toBe(true);
   });
-  it("★ backed only by a search that ran and found results; a throttle, a timeout or zero hits backs nothing", () => {
-    // The turn as it was: ok/miss searches beside unknown and empty ones.
-    expect(notCarriedBacked(["hit", "miss", "miss", "empty", "unknown"], { late: true, shown: 0 })).toBe(false);
-    expect(notCarriedBacked(["unknown"], { late: false, shown: 0 })).toBe(false);
-    expect(notCarriedBacked(["empty"], { late: false, shown: 0 })).toBe(false);
-    expect(notCarriedBacked([], { late: false, shown: 0 })).toBe(false);
-    expect(notCarriedBacked(["miss"], { late: false, shown: 0 })).toBe(true);
-    expect(notCarriedBacked([], { late: false, shown: 3 })).toBe(true);
+  it("★ per item: backed only by a search about that item that came back with results, none titled with it", () => {
+    const LAST = "לא מצאתי בחיפוש צ׳ארם שמתאים במיוחד למזל שור, לים או לחורף.";
+    // The 12-14 turn: English searches, nothing in the store's script: no search was about שור, ים or חורף.
+    expect(unbackedNotCarried(REAL_REPLY, [{ queries: ["Taurus"], state: "miss" }, { queries: ["ocean"], state: "empty" }, { queries: ["winter"], state: "miss" }])).toEqual([LAST]);
+    // With the store-script query: "Taurus" read as "מזל שור", results, none titled so: backed.
+    expect(unbackedNotCarried(REAL_REPLY, [{ queries: ["Taurus", "מזל שור"], state: "miss" }])).toEqual([]);
+    // A search about it that was throttled or found nothing: not backed, even beside a miss.
+    expect(unbackedNotCarried(REAL_REPLY, [{ queries: ["Taurus", "מזל שור"], state: "miss" }, { queries: ["חורף"], state: "unknown" }])).toEqual([LAST]);
+    expect(unbackedNotCarried(REAL_REPLY, [{ queries: ["ים"], state: "empty" }])).toEqual([LAST]);
+    // A hit is a product titled with her words: it contradicts "we don't have it".
+    expect(unbackedNotCarried(REAL_REPLY, [{ queries: ["שור"], state: "hit" }])).toEqual([LAST]);
+    // A miss for another item backs nothing.
+    expect(unbackedNotCarried(REAL_REPLY, [{ queries: ["שמלה"], state: "miss" }])).toEqual([LAST]);
   });
+  it("★ the dev web chat turn of 12-16 (c8b99ddf): no search for the snorkel mask; the mixed prefetch is left out by the engine", () => {
+    const R = "מעילי חורף הם הכי קרובים שיש לנו ל-winter coat. מסכת שנורקל לא מופיעה בין המוצרים בחנות.";
+    expect(unbackedNotCarried(R, [])).toEqual(["מסכת שנורקל לא מופיעה בין המוצרים בחנות."]);
+    expect(unbackedNotCarried(R, [{ queries: ["מסכת שנורקל"], state: "miss" }])).toEqual([]);
+    expect(unbackedNotCarried("A snorkel mask is not in our catalogue.", [{ queries: ["snorkel mask"], state: "miss" }])).toEqual([]);
+    // Not an item, and a variant beside a product read this turn: other rules answer them.
+    expect(unbackedNotCarried("כרגע אין באתר קוד קופון פעיל.", [])).toEqual([]);
+    expect(unbackedNotCarried("יש קמח תורמוס במשקל, לבן מתוק לא מופיע אצלנו כרגע.", [], (x) => /קמח תורמוס/.test(x))).toEqual([]);
+  });
+
 });
 
 describe("the search runner", () => {

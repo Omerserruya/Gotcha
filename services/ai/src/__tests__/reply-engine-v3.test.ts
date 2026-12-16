@@ -5215,8 +5215,17 @@ describe("\"we don't have it\" only on a search that ran (AMITTA prod 12-14 09:4
     expect(r.reply).not.toMatch(/לא מצאתי/);
     expect(r.trace.handoffWhy).toBeNull();
   });
-  it("★ every search ran and found results, none of the kind: the claim may stand", async () => {
-    const d = deps([searches(2), respond({ reply: REAL })], { runTools: records(["miss", "hit"]) });
+  it("★ dev web chat 12-16: no search of the model's, the prefetch found nothing; \"לא מופיעה בין המוצרים\" is asked again", async () => {
+    const SNORKEL = "מעילי חורף הם הכי קרובים שיש לנו ל-winter coat. מסכת שנורקל לא מופיעה בין המוצרים בחנות.";
+    const adapter = vi.fn(async (o: any) => (/list_products/.test(o.toolFunctionName) ? { ok: true, result: [] } : { ok: true, result: [] }));
+    const d = deps([respond({ reply: SNORKEL }), respond({ reply: "מעילי חורף הם הכי קרובים שיש לנו ל-winter coat." }, "r2")], { adapter });
+    const r = await runV3Turn(say("ומה עם winter coat או snorkel mask?"), d);
+    expect(JSON.stringify(r.trace)).toMatch(/says the store does not have/);
+    expect(r.reply ?? "").not.toMatch(/לא מופיעה/);
+  });
+  it("★ a search about each item ran and found results, none of the kind: the claim may stand", async () => {
+    const named = vi.fn(async (_env: any, calls: any[]) => calls.map((c, i) => ({ callId: c.id, tool: c.function.name, args: { query: ["צ׳ארם מצלמה", "מזל שור ים חורף"][i] }, decision: "allow", content: "PRODUCT_1: \"צ׳ארם מוזיקה\"", ms: 5, outcome: "ok", searchState: "miss" })));
+    const d = deps([searches(2), respond({ reply: REAL })], { runTools: named });
     const r = await runV3Turn(say(ASK), d);
     expect(r.reply).toMatch(/לא מצאתי/);
     expect(r.trace.reasked).toBe(false);
