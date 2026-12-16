@@ -1268,9 +1268,11 @@ export async function executeAdapterTool(opts: {
       if (!guardIdentity) {
         return { ok: false, failure: "refused", reason: "access_denied: requester identity could not be resolved for this conversation" };
       }
+      // A blank selector is no selector (2026-12-16, AMITTA): dropped before anything judges it.
+      opts.args = guard.withoutBlankSelectors(opts.args as Record<string, any>);
       // "Where is my order?" with no phone or email: the customer's OWN proven
-      // ones, never asked for (2026-10-14; guest orders carry only these).
-      if (slug === "woocommerce" && toolName === "list_customer_orders") {
+      // ones, never asked for (2026-10-14; guest orders carry only these). Shopify's by-customer lookups too (12-16).
+      if ((slug === "woocommerce" && toolName === "list_customer_orders") || (slug === "shopify" && guard.SHOPIFY_ORDERS_BY_CUSTOMER.has(toolName))) {
         opts.args = guard.withOwnOrderSelectors(guardIdentity, opts.args as Record<string, any>);
       }
       // Nothing proves who this customer is, and the tool would look them up by who they are: say so, and say what

@@ -166,3 +166,25 @@ describe("★ a phone number is never an order number", () => {
     expect(calls).toHaveLength(0);
   });
 });
+
+describe("★ a blank selector is no selector (2026-12-16, AMITTA: 7 of 7 lookups refused on email:\"\")", () => {
+  it("WhatsApp sender's phone + email \"\" + customer_id \"\": allowed, never judged as a foreign email", async () => {
+    conversation("WHATSAPP", "972501234567", false);
+    const r: any = await run("list_customer_orders", { phone: "+972501234567", email: "", customer_id: "" });
+    expect(r.ok).toBe(true);
+    expect(prismaMock.auditLog.create).not.toHaveBeenCalled();
+    expect(calls.length).toBeGreaterThan(0);
+  });
+  it("only blanks: the sender's own phone is filled in", async () => {
+    conversation("WHATSAPP", "972501234567", false);
+    const r: any = await run("list_customer_orders", { email: "  ", customer_id: "" });
+    expect(r.ok).toBe(true);
+    expect(calls.some((c) => c.url.includes("972501234567"))).toBe(true);
+  });
+  it("a real email that is not theirs is still refused", async () => {
+    conversation("WHATSAPP", "972501234567", false);
+    const r: any = await run("list_customer_orders", { phone: "+972501234567", email: "someone@else.example" });
+    expect(r).toMatchObject({ ok: false, failure: "refused" });
+    expect(calls).toHaveLength(0);
+  });
+});
