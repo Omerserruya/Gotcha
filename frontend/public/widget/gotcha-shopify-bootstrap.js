@@ -1174,6 +1174,11 @@
         state.widget = data.widget;
         state.availability = data.availability || "online";
         if (!state.session || !state.widget) return;
+        // One site chat (2026-12-16): the first GOTCHA chat to mount on a page owns it. A theme that still
+        // carries the web chat snippet too gets one chat, not two. Claimed only once this chat's server said yes,
+        // so a switched-off loader never keeps the other one out.
+        if (window.__gotchaSiteChat && window.__gotchaSiteChat !== "shopify") return;
+        window.__gotchaSiteChat = "shopify";
         store.set("session", state.session);
 
         // The WhatsApp kind: WhatsApp's panel, shared with the code snippet

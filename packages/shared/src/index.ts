@@ -1531,3 +1531,19 @@ export {
   type V3SideEffect,
 } from "./lib/v3-turn";
 export { CLOSE_MESSAGES, closeMessagesOf, closeMessagesIn, sendsReminder, sendsClosing, botRuleUnder, type CloseMessages } from "./lib/close-messages";
+
+// One site chat per workspace (2026-12-16) - see lib/site-chat.ts.
+export {
+  SITE_CHAT_CHANNELS,
+  SITE_CHAT_IN_USE,
+  SITE_CHAT_SHOPIFY_APP_EMBED,
+  SiteChatRefusedError,
+  isSiteChatActive,
+  readSiteChatFacts,
+  toSiteChat,
+  siteChatStatusOf,
+  siteChatStatus,
+  siteChatRefusalOf,
+  assertSiteChatMayActivate,
+} from "./lib/site-chat";
+export type { SiteChat, SiteChatStatus, SiteChatChannel, SiteChatRow, SiteChatFacts, SiteChatBlock, SiteChatRefusalBody } from "./lib/site-chat";
