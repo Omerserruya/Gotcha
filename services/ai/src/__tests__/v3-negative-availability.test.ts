@@ -5,7 +5,7 @@
  * "לא מצאתי בחיפוש צ׳ארם שמתאים במיוחד למזל שור, לים או לחורף". Every rule generic.
  */
 import { describe, it, expect } from "vitest";
-import { runToolRound, newTurnTools, rateLimitedMs, titledBy, SEARCH_CONCURRENCY } from "../services/reply-engine/tools";
+import { runToolRound, newTurnTools, rateLimitedMs, titledBy, SEARCH_CONCURRENCY, TRANSLATED_SEARCH_FLOOR_MS } from "../services/reply-engine/tools";
 import { saysNotCarried, notCarriedBacked, withoutNotCarried } from "../services/reply-engine/v3/engine";
 
 const REAL_REPLY = "הכסף שאת כבר הולכת איתו נשמע לי הכי נכון לך, ואפשר לשלב בו גם צ׳ארמים בזהב. לצילום הייתי בוחרת ב״צ׳ארם מצלמה חריטה״, לחתולים ״צ׳ארם I Love My Cat״, לכלבים ״צ׳ארם I Love My Dog״, ולטיולים ״צ׳ארם כפול Travel חריטה״ או למוזיקה ״צ׳ארם מוזיקה״. לא מצאתי בחיפוש צ׳ארם שמתאים במיוחד למזל שור, לים או לחורף.";
@@ -94,6 +94,7 @@ describe("the search runner", () => {
     const asked: string[] = [];
     const tr: Record<string, string> = { winter: "חורף", Taurus: "שור", ocean: "ים" };
     const e = env(async (q) => { asked.push(q); return ok(CATALOGUE[q] ?? []); }, { translate: async (_t: string, q: string, to: string) => (to === "hebrew" ? tr[q] ?? null : null) });
+    e.toolTimeoutMs = 3000;
     const recs: any[] = await runToolRound(e, [call("w", "winter"), call("t", "Taurus"), call("o", "ocean"), call("c", "cat")] as any);
     expect(recs.map((r) => r.translatedQuery ?? null)).toEqual(["חורף", "שור", "ים", null]);
     expect(recs[0].content).toContain("צ׳ארם חורף מושלג");
@@ -107,5 +108,21 @@ describe("the search runner", () => {
     const [w]: any[] = await runToolRound(e, [call("w", "winter")] as any);
     expect(w.translatedQuery).toBeUndefined();
     expect(w.searchState).toBe("miss");
+  });
+  it("★ the translation and its search stay inside the call's bound (a cold translation took 4.3 s on dev)", async () => {
+    const e = env(async (q) => ok(CATALOGUE[q] ?? []), { translate: () => new Promise((r) => setTimeout(() => r("חורף"), 4300)) });
+    e.toolTimeoutMs = 1500;
+    const t = Date.now();
+    const [w]: any[] = await runToolRound(e, [call("w", "winter")] as any);
+    expect(Date.now() - t).toBeLessThan(1500 + 200);
+    expect(w.translatedQuery).toBeUndefined();
+    expect(w.searchState).toBe("miss");
+  });
+  it("★ no room left for a search after the first: no translation at all", async () => {
+    let asked = 0;
+    const e = env(async (q) => { await new Promise((r) => setTimeout(r, 1500 - TRANSLATED_SEARCH_FLOOR_MS + 50)); return ok(CATALOGUE[q] ?? []); }, { translate: async () => { asked++; return "חורף"; } });
+    e.toolTimeoutMs = 1500;
+    await runToolRound(e, [call("w", "winter")] as any);
+    expect(asked).toBe(0);
   });
 });
