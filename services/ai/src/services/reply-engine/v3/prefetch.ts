@@ -20,7 +20,11 @@ export interface PrefetchDeps {
    */
   namedIn?: ((text: string, have: Set<string>) => Promise<any[] | null>) | null;
 }
-export interface PrefetchResult { blocks: ContextBlock[]; sources: Map<string, V3Source>; ms: Record<string, number>; late: string[]; shown: Array<{ ref: string; title: string; url?: string | null; handle?: string | null }>; knowledge: Array<{ id: string; title: string; head: string }>;
+export interface PrefetchResult { blocks: ContextBlock[]; sources: Map<string, V3Source>; ms: Record<string, number>; late: string[];
+  /** The store search of her words: how many it found, or null when none ran or it was late ("shown" also holds the product in focus and the knowledge's). */
+  searched?: number | null;
+  /** The query that search ran with. */
+  searchedQuery?: string; shown: Array<{ ref: string; title: string; url?: string | null; handle?: string | null }>; knowledge: Array<{ id: string; title: string; head: string }>;
   /** The product in focus as read this turn (shown's first), or null. */
   focus?: { ref: string; title: string; url?: string | null; handle?: string | null } | null;
   /** The store's words the product search said the ask in (PRODUCT_QUERY_REWRITE), when it did. */
@@ -186,5 +190,6 @@ export async function prefetch(i: { cues: Cues; query: string; timeoutMs: number
   });
   // The store's words the search said her ask in (PRODUCT_QUERY_REWRITE), for the trace.
   const rewrite = [...new Set(itemsOf(pr).map((p: any) => (typeof p?.matched_term === "string" ? p.matched_term : "")).filter(Boolean))];
-  return { blocks, sources, ms, late, shown, knowledge: kHeads, focus: focusItems.length ? shown[0] ?? null : null, ...(rewrite.length ? { rewrite } : {}) };
+  const searched = i.cues.products && i.deps.products && !late.includes("products") && pr !== null ? itemsOf(pr).length : null;
+  return { blocks, sources, ms, late, shown, searched, ...(searched != null ? { searchedQuery: i.query } : {}), knowledge: kHeads, focus: focusItems.length ? shown[0] ?? null : null, ...(rewrite.length ? { rewrite } : {}) };
 }
