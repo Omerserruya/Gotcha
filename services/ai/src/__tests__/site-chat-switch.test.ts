@@ -81,17 +81,25 @@ beforeEach(() => {
 });
 
 describe("★ switch", () => {
-  it("shop to shop: the target goes on and the other goes off in one go", async () => {
+  it("one chat per site: switching a second shop on leaves the first shop on", async () => {
     H.rows = [shopRow(true), shopRow(false, { id: "sc2", externalId: "sfy_2" }, "other.myshopify.com")];
     const r = await switchSiteChat("t1", "u1", { accountId: "sc2" });
-    expect(row("sc1")).toMatchObject({ isActive: false, connectionStatus: "DISCONNECTED" });
-    expect(readShopifyLiveChatConfig(row("sc1").platformMeta).enabled).toBe(false);
+    expect(row("sc1")).toMatchObject({ isActive: true, connectionStatus: "CONNECTED" });
     expect(row("sc2")).toMatchObject({ isActive: true, connectionStatus: "CONNECTED" });
     expect(readShopifyLiveChatConfig(row("sc2").platformMeta).enabled).toBe(true);
-    expect(r.siteChat.active).toMatchObject({ accountId: "sc2", shopDomain: "other.myshopify.com" });
-    expect(r.cleanup).toBe("disable_app_embed");
+    expect(r.siteChat.activeShops.map((c: any) => c.accountId)).toEqual(["sc1", "sc2"]);
+    expect(r.cleanup).toBeNull();
     expect(H.audits).toHaveLength(1);
     expect(H.audits[0][2]).toBe("site_chat.switched");
+  });
+
+  it("web chat to a Shopify chat: the web chat goes off, cleanup names the snippet", async () => {
+    H.rows = [webRow(), shopRow(false)];
+    const r = await switchSiteChat("t1", "u1", { accountId: "sc1" });
+    expect(row("wc1")).toMatchObject({ isActive: false, connectionStatus: "DISCONNECTED" });
+    expect(row("sc1")).toMatchObject({ isActive: true, connectionStatus: "CONNECTED" });
+    expect(r.cleanup).toBe("remove_snippet");
+    expect(H.redisDel).toContain("channel_account:WEBCHAT:widget_1");
   });
 
   it("non-Shopify workspace: { channel: WEBCHAT } creates the web chat and turns it on, one audit row", async () => {

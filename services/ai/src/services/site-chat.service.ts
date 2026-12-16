@@ -81,8 +81,13 @@ export async function switchSiteChat(
     throw new SiteChatSwitchError(422, "site_chat_not_ready");
   }
 
-  // Web chat drafts (never on a site) go off with a switch to a Shopify chat, as with its turn-on.
-  const others = facts.rows.filter((r) => r !== target && (isSiteChatActive(r) || (channel === "SHOPIFY_LIVE_CHAT" && r.isActive && isWebchatDraft(r))));
+  // What goes off: to a Shopify chat, the web chat (live or a draft) and never another shop (one chat per site,
+  // each shop its own); to the web chat, every Shopify chat that is on.
+  const others = facts.rows.filter((r) => {
+    if (r === target) return false;
+    if (channel === "SHOPIFY_LIVE_CHAT") return r.channel === "WEBCHAT" && r.isActive && (isSiteChatActive(r) || isWebchatDraft(r));
+    return isSiteChatActive(r);
+  });
   if (target && isSiteChatActive(target) && !others.length) {
     return { siteChat: siteChatStatusOf(facts), cleanup: null };
   }

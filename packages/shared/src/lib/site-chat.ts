@@ -28,7 +28,10 @@ export interface SiteChat {
 }
 
 export interface SiteChatStatus {
+  /** The web chat when it is on; otherwise the first Shopify chat that is on (one per site, so one per shop). */
   active: SiteChat | null;
+  /** Every Shopify chat that is on: each shop is its own website and has its own chat (Omer: one chat per site). */
+  activeShops: SiteChat[];
   inactive: SiteChat[];
 }
 
@@ -145,15 +148,19 @@ export function toSiteChat(row: SiteChatRow, facts: SiteChatFacts): SiteChat {
 }
 
 /**
- * The status the settings screens draw. One active chat; if an older workspace still has two on, the Shopify one
- * is reported active on a Shopify workspace (the rule's answer), the first one otherwise.
+ * The status the settings screens draw. One chat per site (Omer, 2026-12-16): the web chat is the site chat of a
+ * workspace without Shopify, and each Shopify shop has its own. `active` keeps its meaning for the web chat case and
+ * names the first live shop otherwise; `activeShops` lists every live shop.
  */
 export function siteChatStatusOf(facts: SiteChatFacts): SiteChatStatus {
   const live = facts.rows.filter(isSiteChatActive);
-  const pick = (facts.shopify ? live.find((r) => r.channel === "SHOPIFY_LIVE_CHAT") : undefined) ?? live[0] ?? null;
+  const shops = live.filter((r) => r.channel === "SHOPIFY_LIVE_CHAT");
+  const web = live.find((r) => r.channel === "WEBCHAT" && !(facts.shopify && isWebchatDraft(r)));
+  const pick = (facts.shopify ? shops[0] ?? web : web ?? shops[0]) ?? null;
   return {
     active: pick ? toSiteChat(pick, facts) : null,
-    inactive: facts.rows.filter((r) => r !== pick).map((r) => toSiteChat(r, facts)),
+    activeShops: shops.map((r) => toSiteChat(r, facts)),
+    inactive: facts.rows.filter((r) => !live.includes(r) || (r.channel === "WEBCHAT" && r !== pick)).map((r) => toSiteChat(r, facts)),
   };
 }
 
@@ -172,10 +179,13 @@ export function siteChatRefusalOf(
   if (target.channel === "WEBCHAT" && facts.shopify) {
     return { error: SITE_CHAT_SHOPIFY_APP_EMBED, code: SITE_CHAT_SHOPIFY_APP_EMBED, shopDomain: facts.shopDomain };
   }
-  // A web chat draft never blocks the Shopify chat: it goes off with it (siteChatDraftsToRetire).
-  const other = facts.rows.find(
-    (r) => r.id !== target.accountId && isSiteChatActive(r) && !(target.channel === "SHOPIFY_LIVE_CHAT" && isWebchatDraft(r)),
-  );
+  // One chat per site: Shopify chats never block each other (each shop is its own site); the web chat and a Shopify
+  // chat exclude each other. A web chat draft never blocks the Shopify chat: it goes off with it.
+  const other = facts.rows.find((r) => {
+    if (r.id === target.accountId || !isSiteChatActive(r)) return false;
+    if (target.channel === "SHOPIFY_LIVE_CHAT") return r.channel === "WEBCHAT" && !isWebchatDraft(r);
+    return true;
+  });
   if (other) return { error: SITE_CHAT_IN_USE, code: SITE_CHAT_IN_USE, active: toSiteChat(other, facts) };
   return null;
 }
