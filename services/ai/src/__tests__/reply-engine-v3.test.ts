@@ -5193,3 +5193,32 @@ describe("★ a named product's colour or size: never \"not stated\" while its o
     expect((r.trace as any).optionsFromRead).toMatchObject({ asked: ["17 ס\"מ", "זהב"] });
   });
 });
+
+describe("\"we don't have it\" only on a search that ran (AMITTA prod 12-14 09:42)", () => {
+  const REAL = "לצילום הייתי בוחרת ב״צ׳ארם מצלמה חריטה״, לחתולים ״צ׳ארם I Love My Cat״ או למוזיקה ״צ׳ארם מוזיקה״. לא מצאתי בחיפוש צ׳ארם שמתאים במיוחד למזל שור, לים או לחורף.";
+  const ASK = "אני אוהבת צילום, חתולים, מוזיקה, ים, חורף ומזל שור. איזה צ׳ארמים יש לכם?";
+  const records = (states: string[]) => vi.fn(async (_env: any, calls: any[]) => calls.map((c, i) => ({ callId: c.id, tool: c.function.name, args: {}, decision: "allow", content: states[i] === "unknown" ? "{\"ok\":false,\"reason\":\"rate_limited\"}" : "PRODUCT_1: \"צ׳ארם מוזיקה\"", ms: 5, outcome: states[i] === "unknown" ? "error" : "ok", searchState: states[i] })));
+  const searches = (n: number) => ({ content: "", toolCalls: Array.from({ length: n }, (_, i) => ({ id: `s${i}`, type: "function", function: { name: "woocommerce.list_products", arguments: JSON.stringify({ query: ["Taurus", "ocean", "winter"][i] ?? "cat" }) } })), usage: { input_tokens: 100, output_tokens: 10, total_tokens: 110, cached_tokens: 0 } });
+
+  it("★ a throttled search: the claim is asked again, and the answer without it goes", async () => {
+    const d = deps([searches(3), respond({ reply: REAL }), respond({ reply: "לצילום הייתי בוחרת ב״צ׳ארם מצלמה חריטה״, לחתולים ״צ׳ארם I Love My Cat״ או למוזיקה ״צ׳ארם מוזיקה״." }, "r2")], { runTools: records(["unknown", "miss", "empty"]) });
+    const r = await runV3Turn(say(ASK), d);
+    expect(r.trace.reasked).toBe(true);
+    expect(JSON.stringify(r.trace)).toMatch(/says the store does not have/);
+    expect(r.reply).not.toMatch(/לא מצאתי/);
+    expect(r.trace.handoffWhy).toBeNull();
+  });
+  it("★ asked again and said again: that sentence goes, the rest is sent", async () => {
+    const d = deps([searches(3), respond({ reply: REAL }), respond({ reply: REAL }, "r2"), respond({ reply: REAL }, "r3")], { runTools: records(["unknown", "miss", "empty"]) });
+    const r = await runV3Turn(say(ASK), d);
+    expect(r.reply).toContain("צ׳ארם מוזיקה");
+    expect(r.reply).not.toMatch(/לא מצאתי/);
+    expect(r.trace.handoffWhy).toBeNull();
+  });
+  it("★ every search ran and found results, none of the kind: the claim may stand", async () => {
+    const d = deps([searches(2), respond({ reply: REAL })], { runTools: records(["miss", "hit"]) });
+    const r = await runV3Turn(say(ASK), d);
+    expect(r.reply).toMatch(/לא מצאתי/);
+    expect(r.trace.reasked).toBe(false);
+  });
+});
