@@ -646,11 +646,12 @@ export function Builder({
           </Link>
           <ChevronRight size={14} aria-hidden="true" className={styles.crumbArrow} />
           {/*
-            ★ A phone (Supervisor, 16.12): the name is text that wraps, never
-            cut - an input clips by what is drawn, so "16.12" lost its "1"
-            and an ellipsis would have shown "12…". A tap makes it the field.
+            ★ Supervisor, 16.12: the name is text that wraps (two lines at
+            most on a wide screen, its box sized so 100 characters fit), never
+            cut - an input clips by what is drawn, so "16.12" lost its "1" and
+            an ellipsis would have shown "12…". A click makes it the field.
           */}
-          {narrow && !editingName ? (
+          {!editingName ? (
             <button
               type="button"
               className={styles.nameShown}
@@ -670,8 +671,8 @@ export function Builder({
               onKeyDown={(e) => {
                 if (e.key === 'Enter') e.currentTarget.blur();
               }}
-              // Only after a tap on a phone: the field is what was pressed.
-              autoFocus={narrow}
+              // Only after a click on the name: the field is what was pressed.
+              autoFocus
               aria-label={t('builder.name')}
               dir="auto"
               data-testid="builder-name"

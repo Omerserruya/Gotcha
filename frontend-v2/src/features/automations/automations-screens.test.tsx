@@ -582,6 +582,7 @@ describe('★ measured on dev (e6785c4)', () => {
   it('live: "Publish changes", no confirmation', async () => {
     actions.publishAutomation.mockResolvedValue({ ok: false, reason: 'failed' });
     showBuilder(live());
+    fireEvent.click(screen.getByTestId('builder-name-shown'));
     fireEvent.change(screen.getByTestId('builder-name'), { target: { value: 'Renamed' } });
     expect(screen.getByTestId('builder-publish')).toHaveTextContent('Publish changes');
     await act(async () => {
@@ -1110,6 +1111,22 @@ describe('★★ the new triggers and steps (Backend 972ae66d), edited where the
         fireEvent.keyDown(field, { key: 'Enter' });
         fireEvent.blur(field);
         expect(screen.getByTestId('builder-name-shown')).toHaveTextContent('בדיקת עורך 16.12 (טיוטה)');
+      } finally {
+        restore();
+      }
+    });
+
+    it('★★ a wide screen too: the name is text, a click makes it the field, leaving it shows the text again', () => {
+      const restore = phone(false);
+      try {
+        showBuilder(flow());
+        expect(screen.queryByTestId('builder-name')).toBeNull();
+        fireEvent.click(screen.getByTestId('builder-name-shown'));
+        const field = screen.getByTestId('builder-name');
+        expect(document.activeElement).toBe(field);
+        fireEvent.change(field, { target: { value: 'Renamed' } });
+        fireEvent.blur(field);
+        expect(screen.getByTestId('builder-name-shown')).toHaveTextContent('Renamed');
       } finally {
         restore();
       }
@@ -1651,7 +1668,7 @@ describe('★★ F2: a card names who its step hands to (Omer, 2026-11-09)', () 
         />
       </NextIntlClientProvider>,
     );
-    expect(screen.getByDisplayValue('מי עונה לצ׳אט באתר')).toBeInTheDocument();
+    expect(screen.getByTestId('builder-name-shown')).toHaveTextContent('מי עונה לצ׳אט באתר');
     fireEvent.click(screen.getByTestId('builder-publish'));
     await act(async () => {
       fireEvent.click(screen.getByTestId('builder-turn-on-yes'));
@@ -1938,7 +1955,7 @@ describe('★★ the route onboarding wrote: a normal automation, said as made a
         choices={{ employees: [], teams: [], members: [], skills: [] }}
       />,
     );
-    expect(screen.getByTestId('builder-name')).toHaveValue('מי עונה לשיחות חדשות');
+    expect(screen.getByTestId('builder-name-shown')).toHaveTextContent('מי עונה לשיחות חדשות');
     expect(screen.getByTestId('builder-publish')).toBeDisabled();
   });
 
