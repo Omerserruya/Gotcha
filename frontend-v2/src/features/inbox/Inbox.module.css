@@ -2010,7 +2010,8 @@
     direction: ltr;
     padding-inline: var(--space-24);
     background-color: var(--row-read-ground, var(--panel-field));
-    color: var(--row-read-text, var(--text-default));
+    /* --text-default never existed: the guard's undefined token (16.12). The ground's text is --text-primary. */
+    color: var(--row-read-text, var(--text-primary));
   }
 
   /*
