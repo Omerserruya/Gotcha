@@ -363,6 +363,7 @@ export function Builder({
    * keyboard never hides the field being typed in.
    */
   const [typing, setTyping] = useState(false);
+  const [editingName, setEditingName] = useState(false);
   // The trigger is chosen when the editor opens; on a phone that would open on a sheet, not the canvas.
   const phoneStart = useRef(false);
   useEffect(() => {
@@ -644,15 +645,38 @@ export function Builder({
             {t('title')}
           </Link>
           <ChevronRight size={14} aria-hidden="true" className={styles.crumbArrow} />
-          <input
-            className={styles.name}
-            value={name}
-            maxLength={100}
-            onChange={(e) => setName(e.target.value)}
-            aria-label={t('builder.name')}
-            dir="auto"
-            data-testid="builder-name"
-          />
+          {/*
+            ★ A phone (Supervisor, 16.12): the name is text that wraps, never
+            cut - an input clips by what is drawn, so "16.12" lost its "1"
+            and an ellipsis would have shown "12…". A tap makes it the field.
+          */}
+          {narrow && !editingName ? (
+            <button
+              type="button"
+              className={styles.nameShown}
+              onClick={() => setEditingName(true)}
+              aria-label={t('builder.name')}
+              data-testid="builder-name-shown"
+            >
+              <bdi dir="auto">{name}</bdi>
+            </button>
+          ) : (
+            <input
+              className={styles.name}
+              value={name}
+              maxLength={100}
+              onChange={(e) => setName(e.target.value)}
+              onBlur={() => setEditingName(false)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') e.currentTarget.blur();
+              }}
+              // Only after a tap on a phone: the field is what was pressed.
+              autoFocus={narrow}
+              aria-label={t('builder.name')}
+              dir="auto"
+              data-testid="builder-name"
+            />
+          )}
           <span
             className={styles.status}
             data-status={automation.status}

@@ -1095,6 +1095,26 @@ describe('★★ the new triggers and steps (Backend 972ae66d), edited where the
       }
     });
 
+    it('★★ the name is text that wraps, never cut; a tap makes it the field, Enter keeps it (Supervisor 16.12)', () => {
+      const restore = phone(true);
+      try {
+        showBuilder(flow());
+        expect(screen.queryByTestId('builder-name')).toBeNull();
+        const shown = screen.getByTestId('builder-name-shown');
+        const before = shown.textContent ?? '';
+        fireEvent.click(shown);
+        const field = screen.getByTestId('builder-name');
+        expect(document.activeElement).toBe(field);
+        expect(field).toHaveValue(before);
+        fireEvent.change(field, { target: { value: 'בדיקת עורך 16.12 (טיוטה)' } });
+        fireEvent.keyDown(field, { key: 'Enter' });
+        fireEvent.blur(field);
+        expect(screen.getByTestId('builder-name-shown')).toHaveTextContent('בדיקת עורך 16.12 (טיוטה)');
+      } finally {
+        restore();
+      }
+    });
+
     it('★ a wide screen is as before: the panel beside the canvas, no sheet, no "+"', () => {
       const restore = phone(false);
       try {
