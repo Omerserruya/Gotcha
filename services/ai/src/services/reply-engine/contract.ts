@@ -131,6 +131,14 @@ export interface ToolRunRecord {
   /** A short machine code for an error outcome (reason/code/failure of the result, or tool_error/timeout). Never free text. */
   errorKind?: string;
   /**
+   * A product search's standing for a "we don't have it" claim (2026-12-15, AMITTA 12-14): "hit" (results, one titled
+   * with a word of the query), "miss" (results, none titled so), "empty" (none), "unknown" (it did not run: timeout,
+   * throttle, error). Only "miss" and "hit" are evidence; "empty" and "unknown" rule nothing out.
+   */
+  searchState?: "hit" | "miss" | "empty" | "unknown";
+  /** The query in the store's own language the search was run again with (a Latin query on a Hebrew store). */
+  translatedQuery?: string;
+  /**
    * Where the model could have taken this call's product_id from, as it sent it (log only, for the trace and the
    * replay): this turn's results, the state, the page the customer is on, another tool's raw result, the knowledge
    * or the conversation's text, the engine's own lookup by name, or nothing ("none").

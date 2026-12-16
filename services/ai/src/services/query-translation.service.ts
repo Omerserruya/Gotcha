@@ -143,3 +143,41 @@ export async function productQueryInEnglish(tenantId: string, query: string, now
     return null;
   }
 }
+
+/**
+ * The other way (2026-12-15, AMITTA prod 12-14 09:42: "winter", "Taurus", "ocean" searched in English on a Hebrew store
+ * found "צ׳ארם Summer", a bull terrier and nothing, and the reply said the store had no winter, Taurus or sea charm):
+ * a Latin product query in the store's script, one micro-model call, cached ten minutes. Null: not Latin, the same
+ * script, or the call was refused / failed / timed out (the first result stands). Metered as "product_query_translation".
+ */
+const storeQueryCache = new Map<string, { q: string; at: number }>();
+export async function productQueryInScript(tenantId: string, query: string, to: Script, now = Date.now()): Promise<string | null> {
+  const q = String(query ?? "").trim();
+  if (!tenantId || !q || to === "latin" || dominantScript(q) !== "latin") return null;
+  const key = `${tenantId}\u0000${to}\u0000${q.toLowerCase()}`;
+  const hit = storeQueryCache.get(key);
+  if (hit && now - hit.at < PRODUCT_QUERY_TTL_MS) return hit.q;
+  try {
+    const resp = await generateResponse({
+      tenantId,
+      model: getMicroModel(),
+      maxTokens: 40,
+      temperature: 1,
+      reasoningEffort: "minimal",
+      signal: AbortSignal.timeout(TRANSLATION_TIMEOUT_MS),
+      metadata: { type: "product_query_translation" },
+      messages: [
+        { role: "system", content: `Translate this shop search into the ${SCRIPT_NAME[to]} word(s) a product title in a ${SCRIPT_NAME[to]} store would use. Reply with one to three words only, no quotes, no explanation.` },
+        { role: "user", content: q.slice(0, 200) },
+      ],
+    });
+    const out = String(resp?.content ?? "").trim().replace(/^["'\s]+|["'.\s]+$/g, "");
+    if (!out || out.length > 60 || dominantScript(out) !== to) return null;
+    if (storeQueryCache.size > 500) storeQueryCache.clear();
+    storeQueryCache.set(key, { q: out, at: now });
+    return out;
+  } catch (err: any) {
+    console.warn(`[search] product query translation skipped: ${err?.name ?? ""} ${err?.message ?? err}`);
+    return null;
+  }
+}

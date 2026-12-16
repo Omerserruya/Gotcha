@@ -25,6 +25,7 @@ import { getActionOrchestrator, type ExecutionResult } from "../orchestrator";
 import { TurnOutcomeLedger } from "../turn-outcome-ledger";
 import { redactCardDetailsInArgs } from "../card-details-guard";
 import { isProductSearchTool, groundProductSearchResult } from "../discovery-integration.service";
+import { productQueryInScript, dominantScript, type Script } from "../query-translation.service";
 import { buildKeyedModelSummary, type ProductSearchEnvelope } from "../product-search.service";
 import { retrieveRelevantChunks, buildKnowledgeContext, lexicalKnowledge, mergeKnowledge, knowledgeLimit } from "../knowledge.service";
 import type { ToolRunRecord, ToolGateDecision, StateLane } from "./contract";
@@ -87,6 +88,10 @@ export interface RunnerDeps {
   submit: (proposal: any, exec: () => Promise<AgentToolDispatchResult>, opts: any) => Promise<ExecutionResult>;
   ground: typeof groundProductSearchResult;
   knowledge: (tenantId: string, query: string, aiAgentId: string) => Promise<string>;
+  /** A Latin product query in the store's script (query-translation.service productQueryInScript). */
+  translate?: (tenantId: string, query: string, to: Script) => Promise<string | null>;
+  /** Waits (a throttle's retry-after); a test passes its own. */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 export interface TurnTools {
@@ -305,6 +310,8 @@ async function runOne(env: RunnerEnv, call: ModelToolCall): Promise<ToolRunRecor
     submit: (p, e, o) => getActionOrchestrator().submit(p, e, o),
     ground: groundProductSearchResult,
     knowledge: defaultKnowledge,
+    translate: productQueryInScript,
+    sleep: (ms: number) => new Promise((r) => setTimeout(r, ms)),
     ...env.deps,
   };
   // The id as the model sent it, and where it could have taken it from. An id nothing held that the engine's own
@@ -426,6 +433,17 @@ async function runOne(env: RunnerEnv, call: ModelToolCall): Promise<ToolRunRecor
     retried = true;
     first = await attempt();
   }
+  // Throttled by the store (2026-12-15, AMITTA prod 12-14 09:42: ten searches at once, "rate_limited:shopify:
+  // retry_after_ms=545"): once more after its retry-after (at most RATE_LIMIT_WAIT_MAX_MS).
+  if (isRead && first !== TIMEOUT && !("thrown" in first) && rateLimitedMs(first.r?.content) != null) {
+    await deps.sleep!(Math.min(RATE_LIMIT_WAIT_MAX_MS, Math.max(100, rateLimitedMs(first.r?.content)!)));
+    retried = true;
+    first = await attempt();
+  }
+  // Still throttled: the search did not run. Nothing was found or ruled out (never "no results").
+  if (isRead && first !== TIMEOUT && !("thrown" in first) && rateLimitedMs(first.r?.content) != null) {
+    return { ...rec("error", JSON.stringify({ ok: false, reason: "rate_limited", note: isProductSearchTool(tool) ? searchUnknownNote(String((args as any)?.query ?? "")) : "The store was busy and did not answer. Do not guess; it is not a reason to hand over." })), outcome: "error", errorKind: "rate_limited", retried, ...(isProductSearchTool(tool) ? { searchState: "unknown" as const } : {}) };
+  }
   if (first !== TIMEOUT && "thrown" in first) {
     return { ...rec("error", JSON.stringify({ ok: false, reason: "tool_error", detail: String(first.thrown?.message ?? first.thrown).slice(0, 200), note: isProductSearchTool(tool) || /get_product|variation/.test(tool) ? SEARCH_SLOW_NOTE : ORDER_READ.test(tool) ? ORDER_FAILED_NOTE : "Not a catalogue outage. Say you could not check it right now; do not hand over for this." })), outcome: "error", errorKind: "tool_error", retried };
   }
@@ -440,14 +458,16 @@ async function runOne(env: RunnerEnv, call: ModelToolCall): Promise<ToolRunRecor
       try { matches = env.catalogueMatches(String((args as any)?.query ?? (args as any)?.search ?? env.incoming ?? "")).slice(0, 8); } catch { matches = []; }
       if (matches.length) {
         const note = "The store search did not answer in time. These are products from the store's own list that match the search. Their price and stock were NOT read: never state a price or that it is in stock; name them, and offer to check one.";
-        return { ...rec("timeout", JSON.stringify({ ok: false, reason: "timeout", catalogue: matches.map((m) => ({ name: m.title, ...(m.url ? { permalink: m.url } : {}) })), note })), outcome: "timeout", errorKind: "timeout", retried };
+        return { ...rec("timeout", JSON.stringify({ ok: false, reason: "timeout", catalogue: matches.map((m) => ({ name: m.title, ...(m.url ? { permalink: m.url } : {}) })), note })), outcome: "timeout", errorKind: "timeout", retried, searchState: "unknown" as const };
       }
     }
-    return { ...rec("timeout", JSON.stringify({ ok: false, reason: "timeout", note: isRead ? (isProductSearchTool(tool) || /get_product|variation/.test(tool) ? SEARCH_SLOW_NOTE : ORDER_READ.test(tool) ? ORDER_FAILED_NOTE : "The lookup did not answer in time. Do not guess; say you could not check it right now. Not a reason to hand over.") : "No confirmation came back in time. Do NOT say it was done; say the team will confirm." })), outcome: "timeout", errorKind: "timeout", retried };
+    return { ...(isProductSearchTool(tool) ? { searchState: "unknown" as const } : {}), ...rec("timeout", JSON.stringify({ ok: false, reason: "timeout", note: isRead ? (isProductSearchTool(tool) || /get_product|variation/.test(tool) ? SEARCH_SLOW_NOTE : ORDER_READ.test(tool) ? ORDER_FAILED_NOTE : "The lookup did not answer in time. Do not guess; say you could not check it right now. Not a reason to hand over.") : "No confirmation came back in time. Do NOT say it was done; say the team will confirm." })), outcome: "timeout", errorKind: "timeout", retried };
   }
 
   let content = outcome.r.content;
   let resultCount: number | undefined;
+  let translated: string | undefined;
+  let searchCands: any[] = [];
   // Not a result the engine itself gave for the call's arguments (unknown_product): that is no store failure, and
   // read as one it reached the model as "the store search did not answer in time", without its candidates.
   if (isProductSearchTool(tool) && outcome.decision === "allow" && errorKindOf(content) !== "unknown_product") {
@@ -474,12 +494,37 @@ async function runOne(env: RunnerEnv, call: ModelToolCall): Promise<ToolRunRecor
         args = before;
       }
     }
+    // A Latin query on a store whose titles are in another script, and no title holds a word of it (AMITTA 12-14:
+    // "winter" found "צ׳ארם Summer", "Taurus" a bull terrier, "ocean" nothing): once more in the store's script.
+    const q0 = String((args as any)?.query ?? "").trim();
+    if (envlp && q0 && dominantScript(q0) === "latin" && deps.translate && !(envlp.status === "ok" && titledBy(envlp.candidates as any[], q0))) {
+      const titles = envlp.status === "ok" ? (envlp.candidates as any[]).map((c) => String(c?.title ?? "")).join(" ") : "";
+      // A title with letters of a script besides Latin marks the store's ("צ׳ארם Summer" is a Hebrew store's title).
+      const storeScript: Script | null = /[\u0590-\u05FF]/.test(titles) ? "hebrew" : /[\u0600-\u06FF]/.test(titles) ? "arabic" : !titles && env.locale === "he" ? "hebrew" : null;
+      const tq = storeScript ? await deps.translate(env.tenantId, q0, storeScript).catch(() => null) : null;
+      if (tq) {
+        const before = args;
+        args = { ...args, query: tq };
+        const again: any = await attempt();
+        const second = again !== TIMEOUT && !("thrown" in again) && again.decision === "allow"
+          ? await deps.ground({ tenantId: env.tenantId, conversationId: env.conversationId, toolName: tool, rawContent: again.r.content }).catch(() => null)
+          : null;
+        if (second?.status === "ok" && second.candidates.length) {
+          envlp = second;
+          outcome = again as Exclude<typeof outcome, typeof TIMEOUT>;
+          translated = tq;
+        } else {
+          args = before;
+        }
+      }
+    }
     if (envlp) {
       content = mergeEnvelope(env.turn, envlp, env.locale, env.cardChannel);
       // The shared summary tells the model to say it can't check the catalogue and offer a
       // person (prod replay 8: "the catalogue didn't open for me"). v2: the code stays, the advice does not.
       if (/^PRODUCT_SEARCH_FAILED/.test(content)) content = `PRODUCT_SEARCH_FAILED: ${SEARCH_SLOW_NOTE}`;
       resultCount = envlp.status === "ok" ? envlp.candidates.length : 0;
+      searchCands = envlp.status === "ok" ? (envlp.candidates as any[]) : [];
     }
   }
   if (outcome.decision === "allow" && errorKindOf(content) === "access_denied_cross_customer") content = crossCustomerNote();
@@ -487,7 +532,11 @@ async function runOne(env: RunnerEnv, call: ModelToolCall): Promise<ToolRunRecor
   if (side?.awaitingApproval) env.turn.approvals.push({ tool, approvalRequestId: String((side.awaitingApproval as any).approvalRequestId ?? call.id) });
   if (side?.escalate) env.turn.escalation = side.escalate as any;
   const out = outcomeOf(outcome.decision, content, resultCount);
-  return { ...rec(outcome.decision, content, side), outcome: out, ...(out === "error" ? { errorKind: errorKindOf(content) } : {}), resultCount, retried };
+  const state = !isProductSearchTool(tool) ? undefined
+    : out === "error" || out === "timeout" ? "unknown" as const
+    : !resultCount ? "empty" as const
+    : titledBy(searchCands, String((args as any)?.query ?? "")) ? "hit" as const : "miss" as const;
+  return { ...rec(outcome.decision, content, side), outcome: out, ...(out === "error" ? { errorKind: errorKindOf(content) } : {}), resultCount, retried, ...(state ? { searchState: state } : {}), ...(translated ? { translatedQuery: translated } : {}) };
 }
 
 /**
@@ -554,6 +603,25 @@ export function outcomeOf(decision: string, content: string, resultCount?: numbe
   return "ok";
 }
 
+/** At most this many product searches of one round run at once (AMITTA 12-14: ten at once were throttled). */
+export const SEARCH_CONCURRENCY = 3;
+/** The longest a throttled read waits for its retry-after before its one retry. */
+export const RATE_LIMIT_WAIT_MAX_MS = 1500;
+/** The store's retry-after of a throttled call, or null when it was not throttled. */
+export function rateLimitedMs(content: unknown): number | null {
+  const m = /rate_limited[^"]*?retry_after_ms=(\d+)/.exec(String(content ?? ""));
+  if (m) return Number(m[1]);
+  return /"reason"\s*:\s*"rate_limited/.test(String(content ?? "")) || /"failure"\s*:\s*"throttled"/.test(String(content ?? "")) ? 500 : null;
+}
+/** The model's text for a product search that did not run: unknown, never "no results". */
+export function searchUnknownNote(query: string): string {
+  return `The store search${query ? ` for "${query.slice(0, 60)}"` : ""} did not run (the store was busy). Nothing was found and nothing was ruled out: never say the store does not have it. Answer with what was found, or say you will check.`;
+}
+/** A result titled with a word of the query (three letters or more), in any case. */
+export function titledBy(cands: Array<{ title?: string }>, query: string): boolean {
+  const words = String(query ?? "").toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 3);
+  return words.length > 0 && cands.some((c) => { const t = String(c?.title ?? "").toLowerCase(); return words.some((w) => t.includes(w)); });
+}
 /** Run one round's calls in parallel; records land on env.turn in call order. */
 /** A short, stable summary of a call's arguments for the feed: keys and short values, at most 200 characters. */
 export function argsSummary(args: unknown): string {
@@ -599,7 +667,15 @@ export function callBoundMs(env: Pick<RunnerEnv, "toolTimeoutMs">, tool: string)
 }
 
 export async function runToolRound(env: RunnerEnv, calls: ModelToolCall[]): Promise<ToolRunRecord[]> {
-  const out = (await Promise.all(calls.map((c) => runOne(env, c)))).map((r) => ({ ...r, boundMs: callBoundMs(env, r.tool) }));
+  // Product searches at most SEARCH_CONCURRENCY at a time; every other call at once.
+  let active = 0;
+  const waiting: Array<() => void> = [];
+  const slot = async <T>(f: () => Promise<T>): Promise<T> => {
+    if (active >= SEARCH_CONCURRENCY) await new Promise<void>((r) => waiting.push(r));
+    active++;
+    try { return await f(); } finally { active--; waiting.shift()?.(); }
+  };
+  const out = (await Promise.all(calls.map((c) => (isProductSearchTool(c.function?.name ?? "") ? slot(() => runOne(env, c)) : runOne(env, c))))).map((r) => ({ ...r, boundMs: callBoundMs(env, r.tool) }));
   // Store envelopes were merged as results arrived; key order follows arrival, which
   // only matters for two searches in one round, and both summaries carry their own keys.
   for (const r of out) {

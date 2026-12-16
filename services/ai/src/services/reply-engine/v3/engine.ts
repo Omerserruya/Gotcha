@@ -1135,6 +1135,22 @@ export function fullTitleIn(text: string, title: string): boolean {
   const t = normTitle(title);
   return t.length >= 3 && normTitle(text).includes(t);
 }
+/**
+ * "We don't have it" (2026-12-15, AMITTA prod 12-14 09:42: "לא מצאתי בחיפוש צ׳ארם שמתאים במיוחד למזל שור, לים או לחורף"
+ * after searches in English that were throttled, timed out or found the wrong items, for charms the store sells).
+ */
+const NEG_AVAIL = /(?<![\u0590-\u05FF])(?:אין\s+(?:לנו|אצלנו|בחנות|במבחר)|לא\s+(?:מצאתי|מצאנו|מוכרים|מוכרות|מחזיקים|קיים\s+אצלנו|קיימת\s+אצלנו|נמצא(?:ה|ו)?\s+(?:בחנות|בחיפוש|בקטלוג|אצלנו)))(?![\u0590-\u05FF])|\b(?:we\s+(?:don'?t|do\s+not)\s+(?:have|carry|sell|stock|offer)|(?:i|we)\s+(?:couldn'?t|could\s+not|didn'?t|did\s+not)\s+find|(?:not|isn'?t)\s+something\s+we\s+(?:carry|sell))\b/iu;
+export const saysNotCarried = (reply: string) => (String(reply ?? "").match(/[^.!?\n]+[.!?]*/g) ?? []).some((x) => NEG_AVAIL.test(x) && !/במלאי|in\s+stock|out\s+of\s+stock/i.test(x));
+/**
+ * Such a claim may go only when a store search of the turn came back with results ("hit" or "miss"), and none
+ * did not run or came back empty: a timeout, a throttle, an error or zero hits rules nothing out.
+ */
+export function notCarriedBacked(states: string[], prefetch: { late: boolean; shown: number }): boolean {
+  if (prefetch.late || states.some((x) => x === "unknown" || x === "empty")) return false;
+  return states.some((x) => x === "hit" || x === "miss") || prefetch.shown > 0;
+}
+/** The reply without its "we don't have" sentences. */
+export const withoutNotCarried = (reply: string) => (String(reply ?? "").match(/(?:https?:\/\/\S+|[^.!?\n]|(?<=\d)\.(?=\d))+[.!?]*/g) ?? []).map((x) => x.trim()).filter((x) => x && !(NEG_AVAIL.test(x) && !/במלאי|in\s+stock|out\s+of\s+stock/i.test(x))).join(" ").trim();
 /** The business's rules speak of a damaged item: its warranty, a repair, a defect (Hebrew or English). */
 const RULES_DAMAGE = /(?<![\u0590-\u05FF])(?:ה|ב|ו|ל|של)?(?:אחריות|תיקון|תיקונים|לתקן|נשבר|נשברה|שבור|שבורה|פגום|פגומה|פגם|פגמים|תקלה|תקלות)(?![\u0590-\u05FF])|\b(?:warrant(?:y|ies)|repairs?|damaged?|broken|defect(?:s|ive)?|faulty)\b/iu;
 /** Harm beyond the break itself (an injury, fire, smoke...): the safety words with "broken" and "defective" taken out. */
@@ -1214,7 +1230,7 @@ export function productsFromRecords(records: Array<{ tool: string; outcome?: str
 export function bindingFailure(f: { claim?: { kind?: string } | null; reason?: string }): boolean {
   const r = String(f?.reason ?? "");
   if (f?.claim && ["price", "stock", "status", "action"].includes(String(f.claim.kind))) return true;
-  return /^the reply states an? (?:price|stock|status) it did not declare|^the material the reply states is not the one|^the reply says something was done, and no tool did it|^the reply states a commitment|^the reply states a promotion|^the reply states a link|^style: (?:source leak|foreign script)/.test(r);
+  return /^the reply states an? (?:price|stock|status) it did not declare|^the material the reply states is not the one|^the reply says the store does not have|^the reply says something was done, and no tool did it|^the reply states a commitment|^the reply states a promotion|^the reply states a link|^style: (?:source leak|foreign script)/.test(r);
 }
 /** A draft that may go out as it is: it failed, but on nothing binding. */
 export function sendableDespite(v: { ok: boolean; failed: any[] }): boolean {
@@ -2305,7 +2321,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     for (const rec of recs) {
       records.push(rec);
       messages.push({ role: "tool", tool_call_id: rec.callId, content: rec.content });
-      trace.tools.push({ tool: rec.tool, outcome: rec.outcome, ms: rec.ms, boundMs: (rec as any).boundMs ?? null } as any);
+      trace.tools.push({ tool: rec.tool, outcome: rec.outcome, ms: rec.ms, boundMs: (rec as any).boundMs ?? null, ...((rec as any).searchState ? { searchState: (rec as any).searchState } : {}), ...((rec as any).translatedQuery ? { translatedQuery: (rec as any).translatedQuery } : {}) } as any);
       const id = `T${trace.tools.length}`;
       const action = WRITE_TOOL(rec.tool);
       if (action && (rec.outcome === "ok" || rec.outcome === "approval")) sideEffect = true;
@@ -2521,6 +2537,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       const optAsk = o.handoff || !(variantUnread(o.reply) || saysNotKnown(o.reply) || V3_NOT_KNOWN.test(o.reply)) ? null
         : askedOptionsOf(incoming, productOptionLists([...sources.values()].filter((x) => x.kind === "product" || x.kind === "tool").map((x) => x.text)), pf.shown.map((x) => x.title));
       if (optAsk) st.push(`the material the reply states is not the one its options give: the reply says it is not stated, and the options of "${optAsk.p.title}" read in this turn are ${optAsk.p.options.map((x) => `${x.name}: ${x.values.join(", ")}`).join("; ")}. Answer whether it comes in ${optAsk.asked.join(" and ")} from them`);
+      if (!o.handoff && saysNotCarried(o.reply) && !notCarriedBacked(records.map((r: any) => String(r.searchState ?? "")).filter(Boolean), { late: (pf.late ?? []).includes("products"), shown: pf.shown.length })) {
+        st.push("the reply says the store does not have something, and the store search for it did not run, timed out, was throttled or found nothing: that rules nothing out. Never say the store does not have it: name the closest items the searches found, or leave that part out");
+      }
       const denied = o.handoff ? [] : deniedOptions(o.reply, [...sources.values()].filter((x) => x.kind === "product" || x.kind === "tool").map((x) => x.text));
       if (denied.length) st.push(`the material the reply states is not the one its options give: the reply says a product is not available in "${denied.join(", ")}", and the options read in this turn include it. A variant option from the product's options beats a material word in its title: answer from its options`);
       if (!o.handoff && variantUnread(o.reply) && !records.some((r) => /list_product_variations$/.test(r.tool) && r.outcome === "ok")) st.push("the reply says a colour or size is not in the information, and no product's variations were read: read them with the product variations tool for the products you name, then answer");
@@ -2628,6 +2647,22 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       }
       return null;
     };
+    // A draft whose only binding failure is an unbacked "we don't have" (AMITTA 12-14): that sentence goes, and the
+    // rest is sent when it still says something.
+    const notCarriedOnlyDraft = (cands: Array<{ o: any; v: { ok: boolean; failed: any[] } } | null>) => {
+      for (const x of cands) {
+        if (!x?.o || !x.v) continue;
+        const binding = x.v.failed.filter((f: any) => bindingFailure(f));
+        if (!binding.length || !binding.every((f: any) => /^the reply says the store does not have/.test(String(f.reason ?? "")))) continue;
+        const left = withoutNotCarried(String(x.o.reply ?? ""));
+        if (left.split(/\s+/).filter(Boolean).length < 4) continue;
+        const rest = check({ ...x.o, reply: left });
+        if (!rest.ok && !sendableDespite(rest)) continue;
+        (trace as any).notCarriedCut = true;
+        return { ...x.o, reply: left, claims: (x.o.claims ?? []).filter((c: any) => left.includes(String(c?.value ?? "").slice(0, 25))) };
+      }
+      return null;
+    };
     // The voice-length reason alone: soft (style), the reply goes out after the one re-ask whatever its length.
     // Also soft: a question for a detail the card holds (asksForGiven; 2026-12-04). One re-ask names it; a draft that
     // still asks goes out as it is, never a hand-over for it.
@@ -2649,7 +2684,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     if (styleOnly) (trace as any).styleOnlyReask = true;
     if (!v.ok && !styleOnly && d.now() >= deadline + 3000) {
       // No time to ask again: never the failing draft (2026-11-23, prod replay: two invented facts SENT this way).
-      out = salvage(out, v) ?? bestNonBindingDraft([{ o: firstOut, v: firstV }]) ?? linkOnlyDraft([{ o: firstOut, v: firstV }]);
+      out = salvage(out, v) ?? bestNonBindingDraft([{ o: firstOut, v: firstV }]) ?? linkOnlyDraft([{ o: firstOut, v: firstV }]) ?? notCarriedOnlyDraft([{ o: firstOut, v: firstV }]);
       if (!out) handoffWhy = `the claims did not check out: ${trace.claims.reasons.join("; ").slice(0, 200)}`;
     } else if (!v.ok) {
       trace.reasked = true;
@@ -2743,6 +2778,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       }
       if (!out) out = bestNonBindingDraft([lastSecond && lastV ? { o: lastSecond, v: lastV } : null, { o: firstOut, v: firstV }]);
       if (!out) out = linkOnlyDraft([lastSecond && lastV ? { o: lastSecond, v: lastV } : null, { o: firstOut, v: firstV }]);
+      if (!out) out = notCarriedOnlyDraft([lastSecond && lastV ? { o: lastSecond, v: lastV } : null, { o: firstOut, v: firstV }]);
       if (!out) handoffWhy = `the claims did not check out: ${trace.claims.reasons.join("; ").slice(0, 200)}`;
     }
   }
