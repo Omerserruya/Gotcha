@@ -178,10 +178,11 @@ describe("★ a blank selector is no selector (2026-12-16, AMITTA: 7 of 7 lookup
     expect(calls.length).toBeGreaterThan(0);
   });
   it("only blanks: the sender's own phone is filled in", async () => {
-    conversation("WHATSAPP", "972501234567", false);
+    // Another sender: the previous case's answer is cached for the same lookup.
+    conversation("WHATSAPP", "972521112233", false);
     const r: any = await run("list_customer_orders", { email: "  ", customer_id: "" });
     expect(r.ok).toBe(true);
-    expect(calls.some((c) => c.url.includes("search=501234567"))).toBe(true);
+    expect(calls.some((c) => c.url.includes("search=521112233"))).toBe(true);
   });
   it("a real email that is not theirs is still refused", async () => {
     conversation("WHATSAPP", "972501234567", false);
