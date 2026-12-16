@@ -9,7 +9,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 const H = vi.hoisted(() => ({ gen: vi.fn(async (_r: any): Promise<any> => ({ content: "Socks" })) }));
 vi.mock("../services/ai.service", () => ({ generateResponse: H.gen, getMicroModel: () => "micro" }));
 
-import { productQueryInEnglish, clearProductQueryCache, productQueryInScript, cachedQueryInScript, clearStoreQueryCache } from "../services/query-translation.service";
+import { productQueryInEnglish, clearProductQueryCache, productQueryInScript, cachedQueryInScript, clearStoreQueryCache, STORE_QUERY_DAILY_CAP } from "../services/query-translation.service";
 
 beforeEach(() => { clearProductQueryCache(); H.gen.mockClear(); H.gen.mockImplementation(async () => ({ content: "Socks" })); vi.spyOn(console, "warn").mockImplementation(() => undefined); });
 
@@ -79,5 +79,40 @@ describe("productQueryInScript (dev 12-16: \"sea\" gave null)", () => {
   it("only a Latin query is translated", async () => {
     expect(await productQueryInScript("t1", "אוהבת", "hebrew")).toBeNull();
     expect(H.gen).not.toHaveBeenCalled();
+  });
+});
+
+describe("productQueryInScript limits (Supervisor + Backend 12-16)", () => {
+  beforeEach(() => clearStoreQueryCache());
+  it("★ the same words at once: one call", async () => {
+    let done: (v: any) => void = () => {};
+    H.gen.mockImplementation(() => new Promise((r) => { done = r; }));
+    const a = productQueryInScript("t1", "winter", "hebrew");
+    const b = productQueryInScript("t1", "winter", "hebrew");
+    done({ content: "חורף" });
+    expect(await a).toBe("חורף");
+    expect(await b).toBe("חורף");
+    expect(H.gen).toHaveBeenCalledTimes(1);
+  });
+  it("★ at most STORE_QUERY_DAILY_CAP new words per tenant per day; another tenant and the next day are not held", async () => {
+    H.gen.mockImplementation(async () => ({ content: "מילה" }));
+    const t0 = Date.parse("2026-12-16T10:00:00Z");
+    for (let i = 0; i < STORE_QUERY_DAILY_CAP; i++) await productQueryInScript("t1", `word${i}`, "hebrew", t0);
+    expect(await productQueryInScript("t1", "oneMore", "hebrew", t0)).toBeNull();
+    expect(H.gen).toHaveBeenCalledTimes(STORE_QUERY_DAILY_CAP);
+    expect(await productQueryInScript("t1", "word3", "hebrew", t0)).toBe("מילה"); // cached: free
+    expect(await productQueryInScript("t2", "oneMore", "hebrew", t0)).toBe("מילה");
+    expect(await productQueryInScript("t1", "oneMore", "hebrew", Date.parse("2026-12-17T00:01:00Z"))).toBe("מילה");
+  });
+  it("★ a word with no translation is not asked again for an hour; a failure may be", async () => {
+    H.gen.mockImplementation(async () => ({ content: "zzqxv" }));
+    const t0 = 7_000_000;
+    expect(await productQueryInScript("t1", "zzqxv", "hebrew", t0)).toBeNull();
+    expect(await productQueryInScript("t1", "zzqxv", "hebrew", t0 + 30 * 60_000)).toBeNull();
+    expect(H.gen).toHaveBeenCalledTimes(1);
+    H.gen.mockImplementation(async () => { throw new Error("timeout"); });
+    await productQueryInScript("t1", "socks", "hebrew", t0);
+    await productQueryInScript("t1", "socks", "hebrew", t0);
+    expect(H.gen).toHaveBeenCalledTimes(3);
   });
 });
