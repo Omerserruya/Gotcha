@@ -9,7 +9,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 const H = vi.hoisted(() => ({ gen: vi.fn(async (_r: any): Promise<any> => ({ content: "Socks" })) }));
 vi.mock("../services/ai.service", () => ({ generateResponse: H.gen, getMicroModel: () => "micro" }));
 
-import { productQueryInEnglish, clearProductQueryCache, productQueryInScript } from "../services/query-translation.service";
+import { productQueryInEnglish, clearProductQueryCache, productQueryInScript, cachedQueryInScript, clearStoreQueryCache } from "../services/query-translation.service";
 
 beforeEach(() => { clearProductQueryCache(); H.gen.mockClear(); H.gen.mockImplementation(async () => ({ content: "Socks" })); vi.spyOn(console, "warn").mockImplementation(() => undefined); });
 
@@ -64,6 +64,17 @@ describe("productQueryInScript (dev 12-16: \"sea\" gave null)", () => {
     expect(await productQueryInScript("t1", "sea x", "hebrew")).toBeNull();
     H.gen.mockImplementation(async () => ({ content: "ים sea" }));
     expect(await productQueryInScript("t1", "sea y", "hebrew")).toBeNull();
+  });
+  it("★ kept a day, read with no model call", async () => {
+    clearStoreQueryCache();
+    H.gen.mockImplementation(async () => ({ content: "חורף" }));
+    const t0 = 5_000_000;
+    expect(cachedQueryInScript("t1", "Winter", "hebrew", t0)).toBeNull();
+    await productQueryInScript("t1", "winter", "hebrew", t0);
+    H.gen.mockClear();
+    expect(cachedQueryInScript("t1", "Winter ", "hebrew", t0 + 23 * 3600_000)).toBe("חורף");
+    expect(cachedQueryInScript("t1", "winter", "hebrew", t0 + 25 * 3600_000)).toBeNull();
+    expect(H.gen).not.toHaveBeenCalled();
   });
   it("only a Latin query is translated", async () => {
     expect(await productQueryInScript("t1", "אוהבת", "hebrew")).toBeNull();
