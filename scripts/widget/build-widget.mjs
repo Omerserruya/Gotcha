@@ -111,7 +111,9 @@ const prior = fs.existsSync(MANIFEST) ? JSON.parse(fs.readFileSync(MANIFEST, "ut
 const PINNED = {
   // cached bootstrap 3695cc8212d0 still loads it (2026-11-08)
   chat: ["gotcha-shopify-chat.fd5d86cae08b.js"],
-  site: [],
+  // Every site script stays served (Supervisor 16.12, the widget parity
+  // build): the rotation would drop the oldest each build.
+  site: ["gotcha-site.462a873622ee.js"],
 };
 const keepList = (kind, current) => {
   const before = [prior[kind], ...((prior.previous && prior.previous[kind]) || [])].filter((n) => typeof n === "string" && n && n !== current);
