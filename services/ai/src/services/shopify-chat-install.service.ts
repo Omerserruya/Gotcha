@@ -1,4 +1,4 @@
-import { SHOPIFY_OPERATION } from "@chatcenter/shared";
+import { SHOPIFY_OPERATION, SiteChatRefusedError } from "@chatcenter/shared";
 /**
  * GOTCHA Shopify Chat App - installation lifecycle.
  *
@@ -854,7 +854,13 @@ export async function provisionStoreChat(input: {
       const { widgetPatchFor } = await import("./website-widget.service");
       const patch = await widgetPatchFor(input.tenantId, channel.id).catch((e) => { console.warn("[shopify-chat] widget settings not copied:", e?.message); return null; });
       if (patch || !channel.config.enabled) {
-        channel = await saveChannelConfig(channel, { ...(patch ?? {}), enabled: true });
+        // Another site chat on (the GOTCHA web chat): the shop is still connected, its chat stays off, and the
+        // owner switches in Settings, where the site-chat status names both (one site chat, 2026-12-16).
+        channel = await saveChannelConfig(channel, { ...(patch ?? {}), enabled: true }).catch(async (e) => {
+          if (!(e instanceof SiteChatRefusedError)) throw e;
+          console.log(`[shopify-chat] provision tenant=${input.tenantId} shop=${shop}: chat left off, ${e.body.code}`);
+          return patch ? saveChannelConfig(channel, { ...patch, enabled: false }) : channel;
+        });
       }
     }
 

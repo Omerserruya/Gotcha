@@ -28,7 +28,9 @@ import {
   isFeatureEnabledForTenant,
   getShopifyAppIdentity,
   buildThemeEditorDeepLink,
-  type ProductSnapshot, readDurableSetting, asksToHidePoweredBy, POWERED_BY_LOCKED_CODE } from "@chatcenter/shared";
+  type ProductSnapshot, readDurableSetting, asksToHidePoweredBy, POWERED_BY_LOCKED_CODE,
+  SiteChatRefusedError,
+} from "@chatcenter/shared";
 import { appForShop } from "@chatcenter/shared/src/lib/shopify-custom-app";
 import {
   listChannels,
@@ -228,6 +230,10 @@ router.put(
       }
       res.json({ data: await loadChannel(req.tenantId!, channel.id) ?? updated });
     } catch (err) {
+      if (err instanceof SiteChatRefusedError) {
+        res.status(409).json(err.body);
+        return;
+      }
       console.error("[shopify-live-chat] update error:", (err as Error)?.message);
       res.status(500).json({ error: "Failed to update channel" });
     }

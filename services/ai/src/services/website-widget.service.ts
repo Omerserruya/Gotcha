@@ -35,6 +35,9 @@ import {
   readDurableSetting,
   writeDurableSetting,
   type WaHandoffMode,
+  readSiteChatFacts,
+  siteChatRefusalOf,
+  siteChatStatus,
 } from "@chatcenter/shared";
 
 /** The durable setting the payment signal lives in, through the shared reader and writer. */
@@ -398,6 +401,8 @@ export async function getWidget(tenantId: string) {
     }))),
     // What the widget offers now (W2): "phone", "code" or "off".
     waHandoffMode: (await waHandoffModeFor(tenantId, settings.ux).catch(() => ({ mode: "off" as WaHandoffMode }))).mode,
+    // One site chat (2026-12-16): which chat is on, and the others to switch to.
+    siteChat: await siteChatStatus(prisma, tenantId),
     places: {
       code: webchat ? { channelId: webchat.id } : null,
       shopify: shops.map((s) => ({ channelId: s.id, shopDomain: s.config.shopDomain })),
@@ -421,18 +426,25 @@ export async function getWidget(tenantId: string) {
 export async function ensureWebchat(tenantId: string) {
   const existing = await prisma.channelAccount.findFirst({ where: { tenantId, channel: "WEBCHAT" as any }, orderBy: { createdAt: "asc" } });
   if (existing) return existing;
-  const tenant = await prisma.tenant.findUnique({ where: { id: tenantId }, select: { defaultLocale: true } });
+  // One site chat (2026-12-16): where the web chat may not go on (another site chat is on, or the workspace is on
+  // Shopify), it is still made, switched off, so the save is kept; the owner switches in Settings.
+  const refused = siteChatRefusalOf(await readSiteChatFacts(prisma, tenantId), { channel: "WEBCHAT" });
+  return prisma.channelAccount.create({ data: await webchatCreateData(prisma, tenantId, { off: !!refused }) });
+}
+
+/** The row a new web chat starts as: a PENDING draft in the workspace's language, or switched off. */
+export async function webchatCreateData(db: any, tenantId: string, opts: { off?: boolean } = {}) {
+  const tenant = await db.tenant.findUnique({ where: { id: tenantId }, select: { defaultLocale: true } });
   const locale = tenant?.defaultLocale;
-  return prisma.channelAccount.create({
-    data: {
-      tenantId,
-      channel: "WEBCHAT" as any,
-      externalId: `widget_${crypto.randomBytes(12).toString("hex")}`,
-      displayName: locale === "he" ? WEBCHAT_COPY.he.channelName : "Website Chat Widget",
-      connectionStatus: "PENDING",
-      credentials: webchatSeedConfig(locale) as any,
-    },
-  });
+  return {
+    tenantId,
+    channel: "WEBCHAT" as any,
+    externalId: `widget_${crypto.randomBytes(12).toString("hex")}`,
+    displayName: locale === "he" ? WEBCHAT_COPY.he.channelName : "Website Chat Widget",
+    connectionStatus: (opts.off ? "DISCONNECTED" : "PENDING") as any,
+    isActive: !opts.off,
+    credentials: webchatSeedConfig(locale) as any,
+  };
 }
 
 /**
