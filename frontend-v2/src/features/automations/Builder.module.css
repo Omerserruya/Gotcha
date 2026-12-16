@@ -9,11 +9,14 @@
     flex: 1;
     flex-direction: column;
     min-block-size: 0;
+    /* A flex item: without this its minimum is its content's, 372px at 360 (measured). */
+    min-inline-size: 0;
     line-height: normal;
   }
 
   .bar {
     display: flex;
+    flex-wrap: wrap;
     gap: 16px;
     align-items: center;
     padding: 14px 22px;
@@ -208,7 +211,7 @@
   .panes {
     display: grid;
     flex: 1;
-    grid-template-columns: 240px 1fr 300px;
+    grid-template-columns: 240px minmax(0, 1fr) 300px;
     min-block-size: 0;
   }
 
@@ -1233,8 +1236,9 @@
   }
 
   @media (width <= 1100px) {
+    /* minmax(0, …): the column is the screen's, never its widest child's (a 781px bar did that at 390). */
     .panes {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
     }
 
     .library {
@@ -1244,6 +1248,86 @@
     .canvasWrap {
       min-block-size: 420px;
     }
+  }
+
+  /*
+   * ★ A phone (Supervisor, 15.12): the bar is two lines - the way back and
+   * the name, then the actions - never wider than the screen.
+   */
+  @media (width <= 640px) {
+    .bar {
+      gap: 10px;
+      padding: 10px 14px;
+    }
+
+    .crumbs {
+      flex-basis: 100%;
+    }
+
+    .name {
+      min-inline-size: 0;
+      max-inline-size: 100%;
+    }
+
+    .actions {
+      flex-wrap: wrap;
+      gap: 6px;
+      inline-size: 100%;
+    }
+
+    .actions .primary,
+    .actions .secondary {
+      padding-inline: 10px;
+    }
+
+    .crumbs > .quiet {
+      white-space: nowrap;
+    }
+
+    /* The canvas is the screen; the step's panel and the run log are a sheet. */
+    .panes {
+      grid-template-rows: minmax(0, 1fr);
+    }
+
+    .canvasWrap {
+      min-block-size: 0;
+    }
+
+    /* Room under the last step, so any step can scroll to the top above the sheet. */
+    .canvas {
+      margin-block-end: 70dvh;
+    }
+  }
+
+  /* ★ A phone: "+" over the canvas, where a thumb is. */
+  .fab {
+    position: absolute;
+    inset-block-end: calc(16px + env(safe-area-inset-bottom));
+    inset-inline-start: 16px;
+    display: grid;
+    place-items: center;
+    inline-size: 48px;
+    block-size: 48px;
+    border: 0;
+    border-radius: 50%;
+    background-color: var(--action-base);
+    color: var(--action-text);
+    box-shadow: 0 4px 14px rgb(0 0 0 / 18%);
+    cursor: pointer;
+  }
+
+  .sheetClose {
+    display: grid;
+    place-items: center;
+    align-self: flex-end;
+    inline-size: 32px;
+    block-size: 32px;
+    margin-block: -30px -8px;
+    border: 0;
+    border-radius: 50%;
+    background: none;
+    color: var(--text-secondary);
+    cursor: pointer;
   }
 
   /* 09d's shortcuts: a quiet way to the list, and the list itself. */

@@ -1019,6 +1019,97 @@ describe('★★ the new triggers and steps (Backend 972ae66d), edited where the
     }
   });
 
+  describe('★★ a phone (Supervisor, 15.12): the canvas is the screen, the step a sheet', () => {
+    const phone = (matches: boolean) => {
+      const real = window.matchMedia;
+      window.matchMedia = ((query: string) => ({
+        matches: matches && query.includes('640px'),
+        media: query,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      })) as unknown as typeof window.matchMedia;
+      return () => {
+        window.matchMedia = real;
+      };
+    };
+    const flow = () =>
+      draftOf(
+        { type: 'message_received', config: {} },
+        [
+          { id: 't', type: 'automation_trigger', data: {} },
+          { id: 'm', type: 'send_message_text', data: { text: 'hi' } },
+        ],
+        [{ id: 'e1', source: 't', target: 'm', sourceHandle: null }],
+      );
+
+    it('★★ it opens on the canvas; a step chosen: its panel in a sheet, 70% of the screen; × closes it', () => {
+      const restore = phone(true);
+      try {
+        showBuilder(flow());
+        expect(screen.queryByTestId('phone-sheet')).toBeNull();
+        fireEvent.click(screen.getByTestId('node-m'));
+        const sheet = screen.getByTestId('phone-sheet');
+        expect(sheet).toHaveAttribute('role', 'dialog');
+        expect(within(sheet).getByTestId('inspector')).toBeInTheDocument();
+        expect(sheet.style.blockSize).toBe('70dvh');
+        // Opening it raises no keyboard: the sheet has focus, not its first field.
+        expect(document.activeElement).toBe(sheet);
+        fireEvent.click(within(sheet).getByTestId('phone-sheet-close'));
+        expect(screen.queryByTestId('phone-sheet')).toBeNull();
+      } finally {
+        restore();
+      }
+    });
+
+    it('★★ typing in the message: the whole screen until it closes; opened again, 70%', () => {
+      const restore = phone(true);
+      try {
+        showBuilder(flow());
+        fireEvent.click(screen.getByTestId('node-m'));
+        const sheet = screen.getByTestId('phone-sheet');
+        const box = within(sheet).getByTestId('inspector-text');
+        expect(sheet.style.blockSize).toBe('70dvh');
+        fireEvent.focus(box);
+        expect(sheet.style.blockSize).toBe('100dvh');
+        // A press elsewhere in the sheet (a chip, ×) never moves it under the finger.
+        fireEvent.blur(box);
+        expect(sheet.style.blockSize).toBe('100dvh');
+        fireEvent.click(within(sheet).getByTestId('phone-sheet-close'));
+        fireEvent.click(screen.getByTestId('node-m'));
+        expect(screen.getByTestId('phone-sheet').style.blockSize).toBe('70dvh');
+      } finally {
+        restore();
+      }
+    });
+
+    it('★ "+" over the canvas names where it adds; no shortcuts hint on a phone', () => {
+      const restore = phone(true);
+      try {
+        showBuilder(flow());
+        expect(screen.getByTestId('builder-add-fab')).toHaveAccessibleName(
+          automationsMessages.builder.addAfter.replace('{step}', automationsMessages.nodes.send_message_text),
+        );
+        expect(screen.queryByTestId('builder-keys')).toBeNull();
+      } finally {
+        restore();
+      }
+    });
+
+    it('★ a wide screen is as before: the panel beside the canvas, no sheet, no "+"', () => {
+      const restore = phone(false);
+      try {
+        showBuilder(flow());
+        fireEvent.click(screen.getByTestId('node-m'));
+        expect(screen.queryByTestId('phone-sheet')).toBeNull();
+        expect(screen.getByTestId('inspector')).toBeInTheDocument();
+        expect(screen.queryByTestId('builder-add-fab')).toBeNull();
+        expect(screen.getByTestId('builder-keys')).toBeInTheDocument();
+      } finally {
+        restore();
+      }
+    });
+  });
+
   it('★★ AU9: a "+" on a line puts a step between the two - the line keeps its id', async () => {
     actions.readCatalog.mockResolvedValue(catalog(false));
     showBuilder(

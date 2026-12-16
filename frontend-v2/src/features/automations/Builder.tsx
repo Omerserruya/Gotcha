@@ -1,6 +1,6 @@
 'use client';
 
-import { ChevronRight, Maximize, Minus, MoreHorizontal, Plus, Search } from 'lucide-react';
+import { ChevronRight, Maximize, Minus, MoreHorizontal, Plus, Search, X } from 'lucide-react';
 import { useLocale, useTranslations } from 'next-intl';
 import {
   useEffect,
@@ -35,7 +35,13 @@ import {
   ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from '@/design-system/primitives/overlay/ContextMenu';
-import { Dialog, DialogContent } from '@/design-system/primitives/overlay/Dialog';
+import {
+  Dialog,
+  DialogContent,
+  Sheet,
+  SheetClose,
+  SheetContent,
+} from '@/design-system/primitives/overlay/Dialog';
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/design-system/primitives/overlay/Menu';
 import {
   UnavailableAction,
@@ -134,6 +140,7 @@ export function Builder({
   readonly canJudge?: boolean;
 }) {
   const t = useTranslations('automations');
+  const tc = useTranslations('common');
   const locale = useLocale();
   const router = useRouter();
   const [deleting, setDeleting] = useState(false);
@@ -348,6 +355,39 @@ export function Builder({
    * inspector's type select, AU8).
    */
   const narrow = useNarrow();
+  /*
+   * ★ A phone (Supervisor, 15.12): the step's panel is a sheet over the
+   * bottom 70% of the screen, so the step itself shows above it - scrolled
+   * to the top of the canvas when it is chosen. Once a text field in the
+   * sheet has focus, the sheet is the whole screen until it closes, so the
+   * keyboard never hides the field being typed in.
+   */
+  const [typing, setTyping] = useState(false);
+  // The trigger is chosen when the editor opens; on a phone that would open on a sheet, not the canvas.
+  const phoneStart = useRef(false);
+  useEffect(() => {
+    if (!narrow || phoneStart.current) return;
+    phoneStart.current = true;
+    const first = selected;
+    setSelected(null);
+    // The canvas is wider than a phone: its first column (the trigger's) in the middle, at 100%.
+    const frame = requestAnimationFrame(() => {
+      if (!first) return;
+      document
+        .querySelector(`[data-testid="node-${CSS.escape(first)}"]`)
+        ?.scrollIntoView?.({ block: 'nearest', inline: 'center' });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [narrow]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!narrow || !chosen) return;
+    const frame = requestAnimationFrame(() => {
+      document
+        .querySelector(`[data-testid="node-${CSS.escape(chosen.id)}"]`)
+        ?.scrollIntoView?.({ block: 'start', inline: 'center' });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [narrow, chosen?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const stepTypes =
     catalog?.groups
       .filter((group) => group.key !== 'trigger')
@@ -552,6 +592,49 @@ export function Builder({
 
   const libraryGroups = (catalog?.groups ?? []).filter((g) => g.key !== 'trigger');
   const runs = automation.stats.runsThisWeek;
+
+  const sidePanel = (
+    <>
+          {panel === 'runs' ? (
+            <RunLog automationId={automation.id} canJudge={canJudge} />
+          ) : chosen ? (
+            <Inspector
+              key={chosen.id}
+              node={chosen}
+              graph={graph}
+              trigger={trigger}
+              automationId={automation.id}
+              webhook={webhook}
+              stats={stats?.[chosen.id] ?? null}
+              statsRead={stats !== null}
+              variables={catalog?.variables ?? []}
+              choices={choices}
+              reach={catalog?.context.reach ?? null}
+              /*
+                The system's own routes keep the channel-type checkboxes: the
+                website chat's and Shopify chat's are known by their one type
+                (`defaultRouteOf`), and accounts would unmake them.
+              */
+              channelAccounts={
+                catalog?.context.channelAccounts === true &&
+                automation.origin !== 'setup' &&
+                defaultRouteOf(automation) === null
+              }
+              automationName={name}
+              onNode={(next: AutomationNode) =>
+                setGraph({ ...graph, nodes: graph.nodes.map((n) => (n.id === next.id ? next : n)) })
+              }
+              onGraph={(next: Graph) => {
+                commit(next);
+                if (!next.nodes.some((n) => n.id === chosen.id)) setSelected(null);
+              }}
+              onTrigger={setTrigger}
+            />
+          ) : (
+            <p className={styles.quiet}>{t('builder.pick')}</p>
+          )}
+    </>
+  );
 
   return (
     <div className={styles.builder}>
@@ -1103,14 +1186,31 @@ export function Builder({
               ) : null}
             </ContextMenuContent>
           </ContextMenu>
-          <button
-            type="button"
-            className={styles.keysHint}
-            onClick={() => setShowKeys(true)}
-            data-testid="builder-keys"
-          >
-            {t('builder.keys.hint')}
-          </button>
+          {narrow ? (
+            // ★ A phone: no library beside the canvas - "+" adds after the step a click would.
+            target ? (
+              <button
+                type="button"
+                className={styles.fab}
+                onClick={() => openSheet(target.id, target.handle)}
+                aria-label={t('builder.addAfter', {
+                  step: targetNode ? stepName(targetNode) : '',
+                })}
+                data-testid="builder-add-fab"
+              >
+                <Plus size={20} aria-hidden="true" />
+              </button>
+            ) : null
+          ) : (
+            <button
+              type="button"
+              className={styles.keysHint}
+              onClick={() => setShowKeys(true)}
+              data-testid="builder-keys"
+            >
+              {t('builder.keys.hint')}
+            </button>
+          )}
           <span className={styles.zoom}>
             <button
               type="button"
@@ -1140,46 +1240,7 @@ export function Builder({
           </span>
         </main>
 
-        <aside className={styles.side}>
-          {panel === 'runs' ? (
-            <RunLog automationId={automation.id} canJudge={canJudge} />
-          ) : chosen ? (
-            <Inspector
-              key={chosen.id}
-              node={chosen}
-              graph={graph}
-              trigger={trigger}
-              automationId={automation.id}
-              webhook={webhook}
-              stats={stats?.[chosen.id] ?? null}
-              statsRead={stats !== null}
-              variables={catalog?.variables ?? []}
-              choices={choices}
-              reach={catalog?.context.reach ?? null}
-              /*
-                The system's own routes keep the channel-type checkboxes: the
-                website chat's and Shopify chat's are known by their one type
-                (`defaultRouteOf`), and accounts would unmake them.
-              */
-              channelAccounts={
-                catalog?.context.channelAccounts === true &&
-                automation.origin !== 'setup' &&
-                defaultRouteOf(automation) === null
-              }
-              automationName={name}
-              onNode={(next: AutomationNode) =>
-                setGraph({ ...graph, nodes: graph.nodes.map((n) => (n.id === next.id ? next : n)) })
-              }
-              onGraph={(next: Graph) => {
-                commit(next);
-                if (!next.nodes.some((n) => n.id === chosen.id)) setSelected(null);
-              }}
-              onTrigger={setTrigger}
-            />
-          ) : (
-            <p className={styles.quiet}>{t('builder.pick')}</p>
-          )}
-        </aside>
+        {narrow ? null : <aside className={styles.side}>{sidePanel}</aside>}
       </div>
 
       {deleting ? (
@@ -1279,6 +1340,53 @@ export function Builder({
         </Dialog>
       ) : null}
 
+      {narrow ? (
+        <Sheet
+          open={panel === 'runs' || chosen !== null}
+          onOpenChange={(open) => {
+            if (open) return;
+            setTyping(false);
+            if (panel === 'runs') setPanel('inspector');
+            else setSelected(null);
+          }}
+        >
+          <SheetContent
+            // Each panel names itself (the step's title, the run log's heading): the sheet's is for readers.
+            title={panel === 'runs' ? t('builder.runLog') : chosen ? stepName(chosen) : ''}
+            hideTitle
+            style={{ blockSize: typing ? '100dvh' : '70dvh', maxBlockSize: '100dvh' }}
+            // The sheet itself takes focus, not its first field: that would raise the keyboard.
+            onOpenAutoFocus={(e) => {
+              e.preventDefault();
+              (e.currentTarget as HTMLElement).focus();
+            }}
+            /*
+              Full height from the first field typed in until the sheet closes.
+              Shrinking on blur moved × and the variable chips out from under a
+              press (measured: × lost its click), and Safari gives a pressed
+              button no focus, so where focus went cannot tell them apart.
+            */
+            onFocusCapture={(e) => {
+              if (isTextField(e.target)) setTyping(true);
+            }}
+            data-testid="phone-sheet"
+            data-full={typing ? '' : undefined}
+          >
+            <SheetClose asChild>
+              <button
+                type="button"
+                className={styles.sheetClose}
+                aria-label={tc('actions.close')}
+                data-testid="phone-sheet-close"
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </SheetClose>
+            {sidePanel}
+          </SheetContent>
+        </Sheet>
+      ) : null}
+
       {sheet ? (
         sheet.catalog === 'reading' ? null : (
           <StepSheet
@@ -1375,3 +1483,11 @@ function sheetContext(after: string, graph: Graph, trigger: Trigger, t: T): stri
     ? t('sheet.afterOn', { step, channel: t(`channels.${channels[0]}` as 'channels.WHATSAPP') })
     : t('sheet.after', { step });
 }
+
+/** A field a person types in: focus there makes the phone's sheet the whole screen. */
+function isTextField(el: EventTarget): boolean {
+  if (el instanceof HTMLTextAreaElement) return true;
+  if (!(el instanceof HTMLInputElement)) return false;
+  return !['checkbox', 'radio', 'button', 'submit', 'range', 'color', 'file'].includes(el.type);
+}
+
