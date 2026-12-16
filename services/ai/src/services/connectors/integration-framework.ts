@@ -1160,6 +1160,20 @@ export function listAdapters(): ProviderAdapter[] {
 // ─── Tool execution wrapper ──────────────────────────────────
 
 /** "My orders": tools that find the customer's orders by who the customer is, not by an order number. */
+/**
+ * Shopify without read_all_orders shows only the last 60 days of orders (2026-12-16, AMITTA: lookups of older
+ * orders came back order_not_found and the AI said there was no such order). Known only when the grant was read.
+ */
+export const ORDER_OUTSIDE_WINDOW =
+  "order_outside_window: this order may be older than 60 days, and this store's connection cannot read older orders. " +
+  "Do not say the order does not exist. Tell the customer the team will check it, and hand the conversation over.";
+export function outsideOrderWindow(config: unknown): boolean {
+  const c = (config ?? null) as Record<string, any> | null;
+  const fromState = capabilityStateFromConfig(c).grantedScopes;
+  const raw: unknown[] = fromState.length ? fromState : Array.isArray(c?.grantedScopes) ? c!.grantedScopes : [];
+  return raw.length > 0 && !raw.map(String).includes("read_all_orders");
+}
+
 const OWN_ORDERS_TOOLS = new Set(["woocommerce.list_customer_orders", "shopify.find_latest_order", "shopify.get_customer_orders"]);
 
 /**
@@ -1634,7 +1648,11 @@ export async function executeAdapterTool(opts: {
         lastError: message.slice(0, 200),
       });
     }
-    const reason = message.slice(0, 240);
+    // An order number Shopify does not find, on a grant without read_all_orders: it may simply be older than the
+    // 60 days that grant can read (2026-12-16, AMITTA). Never "no such order".
+    const reason = slug === "shopify" && /^order_not_found/.test(message) && outsideOrderWindow(conn.config)
+      ? ORDER_OUTSIDE_WINDOW
+      : message.slice(0, 240);
     await auditAdapterCall({
       tenantId: opts.tenantId, conversationId: opts.conversationId, contactId: opts.contactId,
       actingFor: opts.actingFor,
