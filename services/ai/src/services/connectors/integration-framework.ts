@@ -9,6 +9,7 @@
  * each adapter stays small (one file, ~150-300 LOC of provider logic).
  */
 
+import { PARCEL_TRACKING_RE } from "./shopify-order-identifier";
 import { alertIntegration, checkFailing } from "./integration-alert";
 import { auditLaneTag, isBackgroundLane } from "../run-lane";
 import { prisma, encryptCredentials, decryptCredentials, isShopifyAuthorized, shopifyCapabilityForTool } from "@chatcenter/shared";
@@ -1303,6 +1304,14 @@ export async function executeAdapterTool(opts: {
       if (readOnly) return { ok: false, failure: "refused", reason: readOnly };
       // A phone number given as the order number is never one (2026-12-15).
       const ref = (opts.args as any)?.order_id ?? (opts.args as any)?.order_number ?? (opts.args as any)?.order_name;
+      // A parcel tracking number (RR123456789IL) is never an order number either (2026-12-16).
+      if (ref != null && PARCEL_TRACKING_RE.test(String(ref).trim().replace(/[\s-]/g, ""))) {
+        return {
+          ok: false,
+          failure: "refused",
+          reason: "order_ref_is_tracking: that is a parcel tracking number, not an order number. Ask for the order number as it appears in the order confirmation; never use a tracking number as one.",
+        };
+      }
       if (ref != null && guard.phoneShapedOrderRef(ref)) {
         return {
           ok: false,
