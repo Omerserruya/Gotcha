@@ -8,6 +8,8 @@ import {
   siteChatStatusOf,
   siteChatRefusalOf,
   assertSiteChatMayActivate,
+  isWebchatDraft,
+  siteChatDraftsToRetire,
   SiteChatRefusedError,
   type SiteChatRow,
 } from "../lib/site-chat";
@@ -64,6 +66,24 @@ describe("★ the refusal", () => {
   it("Shopify workspace: the web chat is refused even with nothing on, and points to the app embed", () => {
     const r = siteChatRefusalOf(facts([], true), { channel: "WEBCHAT" });
     expect(r).toEqual({ error: "site_chat_shopify_app_embed", code: "site_chat_shopify_app_embed", shopDomain: "demo.myshopify.com" });
+  });
+});
+
+describe("★ the onboarding scan's web chat draft", () => {
+  const draft = () => web({ connectionStatus: "PENDING", platformMeta: null });
+  it("a draft (PENDING, never seen on a site) does not block the Shopify chat and is the one to retire", () => {
+    const f = facts([draft(), shop(false)], true);
+    expect(siteChatRefusalOf(f, { channel: "SHOPIFY_LIVE_CHAT", accountId: "sc1" })).toBeNull();
+    expect(siteChatDraftsToRetire(f, { channel: "SHOPIFY_LIVE_CHAT" }).map((r) => r.id)).toEqual(["wc1"]);
+  });
+  it("a PENDING web chat already seen on a site is not a draft: it blocks", () => {
+    const seen = web({ connectionStatus: "PENDING" });
+    expect(isWebchatDraft(seen)).toBe(false);
+    expect(siteChatRefusalOf(facts([seen, shop(false)]), { channel: "SHOPIFY_LIVE_CHAT", accountId: "sc1" })?.code).toBe("site_chat_in_use");
+  });
+  it("assert returns the drafts to retire when allowed", async () => {
+    const rows = [draft(), shop(false)];
+    expect((await assertSiteChatMayActivate(fakeDb(rows, []), "t1", { channel: "SHOPIFY_LIVE_CHAT", accountId: "sc1" })).map((r) => r.id)).toEqual(["wc1"]);
   });
 });
 

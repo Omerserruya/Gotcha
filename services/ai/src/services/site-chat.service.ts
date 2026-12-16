@@ -14,6 +14,7 @@ import {
   getRedis,
   auditUser,
   isSiteChatActive,
+  isWebchatDraft,
   readSiteChatFacts,
   siteChatStatusOf,
   readShopifyLiveChatConfig,
@@ -80,7 +81,8 @@ export async function switchSiteChat(
     throw new SiteChatSwitchError(422, "site_chat_not_ready");
   }
 
-  const others = facts.rows.filter((r) => r !== target && isSiteChatActive(r));
+  // Web chat drafts (never on a site) go off with a switch to a Shopify chat, as with its turn-on.
+  const others = facts.rows.filter((r) => r !== target && (isSiteChatActive(r) || (channel === "SHOPIFY_LIVE_CHAT" && r.isActive && isWebchatDraft(r))));
   if (target && isSiteChatActive(target) && !others.length) {
     return { siteChat: siteChatStatusOf(facts), cleanup: null };
   }
@@ -118,5 +120,6 @@ export async function switchSiteChat(
   });
 
   const after = await readSiteChatFacts(prisma, tenantId);
-  return { siteChat: siteChatStatusOf(after), cleanup: others[0] ? cleanupFor(others[0], facts) : null };
+  const wasLive = others.find((r) => !isWebchatDraft(r));
+  return { siteChat: siteChatStatusOf(after), cleanup: wasLive ? cleanupFor(wasLive, facts) : null };
 }

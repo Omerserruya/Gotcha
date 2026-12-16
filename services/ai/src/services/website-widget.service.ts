@@ -402,7 +402,11 @@ export async function getWidget(tenantId: string) {
     // What the widget offers now (W2): "phone", "code" or "off".
     waHandoffMode: (await waHandoffModeFor(tenantId, settings.ux).catch(() => ({ mode: "off" as WaHandoffMode }))).mode,
     // One site chat (2026-12-16): which chat is on, and the others to switch to.
-    siteChat: await siteChatStatus(prisma, tenantId),
+    // A failed read leaves it null rather than failing the settings screen.
+    siteChat: await siteChatStatus(prisma, tenantId).catch((e: any) => {
+      console.warn("[website-widget] site chat status failed:", e?.message);
+      return null;
+    }),
     places: {
       code: webchat ? { channelId: webchat.id } : null,
       shopify: shops.map((s) => ({ channelId: s.id, shopDomain: s.config.shopDomain })),
@@ -428,7 +432,13 @@ export async function ensureWebchat(tenantId: string) {
   if (existing) return existing;
   // One site chat (2026-12-16): where the web chat may not go on (another site chat is on, or the workspace is on
   // Shopify), it is still made, switched off, so the save is kept; the owner switches in Settings.
-  const refused = siteChatRefusalOf(await readSiteChatFacts(prisma, tenantId), { channel: "WEBCHAT" });
+  // A failed read keeps the old behaviour (a PENDING draft): the save is never lost over the status read.
+  const refused = await readSiteChatFacts(prisma, tenantId)
+    .then((facts) => siteChatRefusalOf(facts, { channel: "WEBCHAT" }))
+    .catch((e: any) => {
+      console.warn("[website-widget] site chat check failed, web chat made as a draft:", e?.message);
+      return null;
+    });
   return prisma.channelAccount.create({ data: await webchatCreateData(prisma, tenantId, { off: !!refused }) });
 }
 

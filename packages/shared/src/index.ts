@@ -1539,6 +1539,8 @@ export {
   SITE_CHAT_SHOPIFY_APP_EMBED,
   SiteChatRefusedError,
   isSiteChatActive,
+  isWebchatDraft,
+  siteChatDraftsToRetire,
   readSiteChatFacts,
   toSiteChat,
   siteChatStatusOf,
