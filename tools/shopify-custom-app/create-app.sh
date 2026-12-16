@@ -180,7 +180,9 @@ The client id and secret are in $OUT_FILE (mode 600). The secret is not shown he
 Still by hand:
   1. Dev Dashboard, app "$APP_NAME": Distribution > Custom distribution > store $SHOP > Generate link.
      The app is locked to that store from here on, so check the address first. Copy the install link.
-  2. If we use an IP allowlist for the app: set it in the Dev Dashboard.
+  2. REQUIRED (Shopify, since 2026-11-20; no CLI or TOML setting exists, checked CLI 3.93): Dev Dashboard,
+     app "$APP_NAME": Settings > IP allowlist > Manage > add 51.84.227.95 (prod egress) > Enforce ON > Save.
+     Without it the merchant's install fails with "IP allowlist required".
   3. GOTCHA console: create the organization with its Shopify custom app (or "new link" on an existing one).
      Paste the client id and secret from $OUT_FILE, and the install link.
   4. Delete $OUT_FILE (or move it to the vault).
