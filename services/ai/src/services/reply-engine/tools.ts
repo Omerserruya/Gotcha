@@ -374,6 +374,10 @@ async function runOne(env: RunnerEnv, call: ModelToolCall): Promise<ToolRunRecor
     }
     return deps.dispatch({ id: call.id, function: { name: tool, arguments: JSON.stringify(args) } }, ctx);
   };
+  // One request row per tool call: the read retry below re-runs exec, and a fresh id there wrote a second row for
+  // the same call (2026-12-16, AMITTA: get_order and check_return_status logged twice, ~600 ms apart). The row is
+  // upserted by this id, so the retry updates it.
+  const requestId = randomUUID();
   const exec = async (more: (ms: number) => void): Promise<{ decision: ToolGateDecision | "simulated"; r: AgentToolDispatchResult }> => {
     // Refused on this turn, on every lane, before anything is proposed or simulated (prod rating 2026-11-18:
     // a simulated add_order_note ran on a closing turn, unasked).
@@ -394,7 +398,7 @@ async function runOne(env: RunnerEnv, call: ModelToolCall): Promise<ToolRunRecor
     }
     const result = await deps.submit(
       {
-        id: randomUUID(),
+        id: requestId,
         conversationId: env.conversationId,
         tenantId: env.tenantId,
         proposedBy: { mode: "chat", system: "reply-engine-v2" },
