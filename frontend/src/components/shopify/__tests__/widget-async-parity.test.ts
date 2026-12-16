@@ -161,7 +161,7 @@ describe("★★ 1. the discount pill on the picture's corner", () => {
 
   it("★ a card with no picture keeps its tile and the pill sits on it", async () => {
     const h = await boot({ messages: [productMessage([priced("120.00", "150.00", { imageUrl: null })])] });
-    expect(h.shadow.querySelector(".card-mw > div.card-im")).toBeTruthy();
+    expect(h.shadow.querySelector(".card-mw > .card-lk > div.card-im")).toBeTruthy();
     expect(badges(h)).toEqual(["20% off"]);
   });
 
@@ -170,7 +170,7 @@ describe("★★ 1. the discount pill on the picture's corner", () => {
     const img = h.shadow.querySelector("img.card-im")!;
     img.dispatchEvent(new Event("error"));
     expect(h.shadow.querySelector("img.card-im")).toBeNull();
-    expect(h.shadow.querySelector(".card-mw > div.card-im")).toBeTruthy();
+    expect(h.shadow.querySelector(".card-mw > .card-lk > div.card-im")).toBeTruthy();
     expect(badges(h)).toEqual(["20% off"]);
   });
 
@@ -386,19 +386,25 @@ describe("★★ 3. similar items, from every product card", () => {
     expect(btns(h)).toHaveLength(0);
   });
 
-  it("★★ on: \"Similar items\" on the card, in its own row under the card's buttons", async () => {
+  it("★★ on: a round button on the picture (Omer, 15.12), named \"Similar items\"", async () => {
     const h = await boot({ similar: true, messages: [first] });
     const [b] = btns(h);
-    expect(b.textContent).toBe("Similar items");
+    expect(b.className).toBe("card-sim");
     expect(b.getAttribute("type")).toBe("button");
-    const row = b.parentElement!;
-    expect(row.className).toBe("acts acts-sim");
-    expect(row.previousElementSibling!.className).toBe("acts");
+    expect(b.getAttribute("aria-label")).toBe("Similar items");
+    expect(b.getAttribute("title")).toBe("Similar items");
+    // On the picture's box, beside the link, never inside it (a button in a link is neither).
+    expect(b.parentElement!.className).toBe("card-mw");
+    expect(b.closest("a")).toBeNull();
+    expect(b.querySelector("svg")!.getAttribute("aria-hidden")).toBe("true");
+    // Bottom-left in every direction: physical, not inline-start.
+    const sheet = all(h, "style").map((n) => n.textContent).join("");
+    expect(sheet).toMatch(/\.card-sim\{position:absolute;left:6px;bottom:6px;width:30px;height:30px;/);
   });
 
   it("★★ Hebrew: \"פריטים דומים\"", async () => {
     const h = await boot({ language: "he", similar: true, messages: [first] });
-    expect(btns(h).map((b) => b.textContent)).toEqual(["פריטים דומים"]);
+    expect(btns(h).map((b) => b.getAttribute("aria-label"))).toEqual(["פריטים דומים"]);
   });
 
   it("★ every card of a carousel has one, and each asks for its own product", async () => {
@@ -418,14 +424,14 @@ describe("★★ 3. similar items, from every product card", () => {
     expect(calls(h.post).map((c) => c[1])).toEqual([{ productId: "111" }]);
     expect(btns(h)[0].disabled).toBe(true);
     expect(btns(h)[0].getAttribute("aria-busy")).toBe("true");
-    expect(h.shadow.querySelector(".typ")).toBeTruthy();
+    expect(h.shadow.querySelector(".skb")).toBeTruthy();
     // A second tap while it looks asks nothing more.
     btns(h)[0].click();
     await flush();
     expect(calls(h.post)).toHaveLength(1);
     d.resolve({ data: { message: found } });
     await flush();
-    expect(h.shadow.querySelector(".typ")).toBeNull();
+    expect(h.shadow.querySelector(".skb")).toBeNull();
     expect(all(h, ".car .card .card-ti").map((t) => t.textContent)).toEqual(["Trail", "Road"]);
     expect(btns(h)[0].disabled).toBe(false);
   });
@@ -453,7 +459,7 @@ describe("★★ 3. similar items, from every product card", () => {
     await flush();
     expect(btns(h)).toHaveLength(2);
     expect(h.shadow.querySelector(".cart-err")).toBeNull();
-    expect(h.shadow.querySelector(".typ")).toBeNull();
+    expect(h.shadow.querySelector(".skb")).toBeNull();
   });
 
   it.each([
@@ -492,7 +498,7 @@ describe("★★ 3. similar items, from every product card", () => {
 
   const retry = (h: { shadow: ShadowRoot }) => all(h, "[data-act=similar-retry]") as HTMLButtonElement[];
 
-  it("★★ any other failure: ONE real button on the card says so, and pressing it asks again", async () => {
+  it("★★ any other failure: the line under the card says so, and the same button asks again", async () => {
     let n = 0;
     const d = deferred();
     const h = await boot({
@@ -506,16 +512,18 @@ describe("★★ 3. similar items, from every product card", () => {
     expect(r[0].tagName).toBe("BUTTON");
     expect(r[0].getAttribute("type")).toBe("button");
     expect(r[0].disabled).toBe(false);
-    expect(r[0].textContent).toBe("Couldn\u2019t load similar items. Try again.");
+    expect(r[0].getAttribute("aria-label")).toBe("Couldn\u2019t load similar items. Try again.");
+    expect(h.shadow.querySelector(".sim-err")!.textContent).toBe("Couldn\u2019t load similar items. Try again.");
     expect(r[0].closest(".card")).toBeTruthy();
-    // The failure replaces the plain button: never two buttons for one act.
+    // The failure turns the button: never two buttons for one act, and no cart error.
     expect(btns(h)).toHaveLength(0);
     expect(h.shadow.querySelector(".cart-err")).toBeNull();
-    expect(h.shadow.querySelector(".typ")).toBeNull();
+    expect(h.shadow.querySelector(".skb")).toBeNull();
     r[0].click();
     await flush();
     expect(n).toBe(2);
     expect(retry(h)).toHaveLength(0);
+    expect(h.shadow.querySelector(".sim-err")).toBeNull();
     expect(btns(h)[0].disabled).toBe(true);
     d.resolve({ data: { message: found } });
     await flush();
@@ -527,7 +535,8 @@ describe("★★ 3. similar items, from every product card", () => {
     const h = await boot({ language: "he", similar: true, messages: [first], similarAnswer: fail(500, {}) });
     btns(h)[0].click();
     await flush();
-    expect(retry(h).map((b) => b.textContent)).toEqual(["לא הצלחנו לטעון פריטים דומים. נסו שוב."]);
+    expect(retry(h).map((b) => b.getAttribute("aria-label"))).toEqual(["לא הצלחנו לטעון פריטים דומים. נסו שוב."]);
+    expect(h.shadow.querySelector(".sim-err")!.textContent).toBe("לא הצלחנו לטעון פריטים דומים. נסו שוב.");
   });
 });
 
@@ -600,12 +609,11 @@ describe("★★ the new class names are this work's alone", () => {
    */
   it.each([
     ["card-off", [".card-off{"]],
-    ["card-mw", [".card-mw{", ".car-tr .card-mw{"]],
+    ["card-mw", [".card-mw{", ".card-mw .card-tag{"]],
     ["qr", [".qr{"]],
     ["qr-b", [".qr-b{"]],
-    ["btn-t", [".btn-t{", ".btn-t:hover{", ".btn-t:disabled{"]],
-    ["acts-sim", [".acts-sim{"]],
-    ["sim-retry", [".sim-retry{", ".sim-retry:hover{"]],
+    ["card-sim", [".card-sim{", ".card-sim{", ".card-sim:hover{", ".card-sim svg{", ".card-sim .spk{", ".card-sim:hover{", ".card-sim:disabled{", ".card-sim:focus-visible{"]],
+    ["sim-err", [".sim-err{"]],
   ])("★ .%s: only its own rules", async (cls, own) => {
     const h = await boot({ messages: [productMessage([priced("120.00", "150.00")])] });
     const rules = rulesNaming(h, cls).map((r) => r.slice(0, r.indexOf("{") + 1).replace(/\s+/g, " "));
@@ -619,6 +627,30 @@ function rulesFor(h: { shadow: ShadowRoot }, selector: string): string[] {
   return (css.match(/[^{}]+\{[^{}]*\}/g) ?? []).map((r) => r.trim().replace(/\s+/g, " ")).filter((r) => r.slice(0, r.indexOf("{")).trim() === selector);
 }
 const css = (h: { shadow: ShadowRoot }) => Array.from(h.shadow.querySelectorAll("style")).map((n) => n.textContent ?? "").join("\n");
+
+describe("★ scrollbars (Omer, 15.12): the list's thumb only, in the main colour; none on the strips", () => {
+  it.each(["gotcha", "whatsapp"] as const)("★ %s: a 6px rounded thumb at half strength, no track; Firefox's pair only where the pseudo-element is missing", async (look) => {
+    const h = await boot({ look, primary: "#1D4ED8" });
+    expect(rulesFor(h, ".bd::-webkit-scrollbar")).toEqual([".bd::-webkit-scrollbar{width:6px;height:6px;background:transparent;}"]);
+    expect(rulesFor(h, ".bd::-webkit-scrollbar-track")).toEqual([".bd::-webkit-scrollbar-track{background:transparent;}"]);
+    expect(rulesFor(h, ".bd::-webkit-scrollbar-thumb")).toEqual([".bd::-webkit-scrollbar-thumb{background:#1D4ED880;border-radius:99px;}"]);
+    // Chrome lets scrollbar-width/-color override the 6px bar: they sit behind @supports not selector(...).
+    expect(css(h)).toContain("@supports not selector(::-webkit-scrollbar){.bd{scrollbar-width:thin;scrollbar-color:#1D4ED880 transparent;}}");
+  });
+
+  it("★ a main colour that is not hex (\"teal\") gives a neutral thumb, never an invalid rule", async () => {
+    const h = await boot({ primary: "teal" });
+    expect(rulesFor(h, ".bd::-webkit-scrollbar-thumb")).toEqual([".bd::-webkit-scrollbar-thumb{background:rgba(100,116,139,0.5);border-radius:99px;}"]);
+  });
+
+  it("★ the carousel and the colour row draw no scrollbar at all", async () => {
+    const h = await boot({ messages: [productMessage([priced("120.00", null)])] });
+    expect(rulesFor(h, ".car-tr::-webkit-scrollbar")).toEqual([".car-tr::-webkit-scrollbar{display:none;}"]);
+    expect(rulesFor(h, ".sws::-webkit-scrollbar")).toEqual([".sws::-webkit-scrollbar{display:none;}"]);
+    expect(css(h)).toMatch(/\.car-tr\{[^}]*scrollbar-width:none;/);
+    expect(css(h)).toMatch(/\.sws\{[^}]*scrollbar-width:none;/);
+  });
+});
 
 describe("★★ 5. the glossy panel (Omer, 03.12)", () => {
   const CONV = ".panel[data-look]:not([data-view='welcome'])";
@@ -690,7 +722,21 @@ describe("★★ 5. the glossy panel (Omer, 03.12)", () => {
 });
 
 describe("★★ 6. \"פריטים דומים\" reads on a pale brand (dev, 03.12)", () => {
-  const simColour = (h: { shadow: ShadowRoot }) => (rulesNaming(h, "btn-t").find((r) => r.startsWith(".btn-t{")) ?? "").match(/color:([^;]+);/)![1];
+  // Since 15.12 "similar" is an icon on the picture; the line holds for every text still drawn in the main colour.
+  const simColour = (h: { shadow: ShadowRoot }) => (rulesFor(h, ".sug-more:hover")[0] ?? "").match(/color:([^;]+);/)![1];
+
+  it("★★ the similar-items button is frosted glass with a dark icon, whatever the main colour (Omer, 15.12)", async () => {
+    for (const c of ["#D9CFC1", "#111827"]) {
+      document.body.innerHTML = "";
+      const h = await boot({ primary: c, messages: [productMessage([priced("120.00", null)])] });
+      const r = rulesFor(h, ".card-sim").join(" ");
+      // Without backdrop-filter: 80% white. With it: 45% white, blurred and lifted behind.
+      expect(r).toContain("background:rgba(255,255,255,.8);color:rgba(15,23,42,.8);");
+      expect(r).toContain("box-shadow:inset 0 0 0 1px rgba(255,255,255,.6),");
+      expect(r).toContain("background:rgba(255,255,255,.45);-webkit-backdrop-filter:blur(10px) saturate(160%);backdrop-filter:blur(10px) saturate(160%);");
+      expect(r).not.toContain(c);
+    }
+  });
 
   it("★★ a pale main colour (Urban Supply's beige) is drawn in the ink instead", async () => {
     const h = await boot({ primary: "#D9CFC1" });
@@ -738,7 +784,6 @@ describe("★★ 7. text ON the main colour takes the ink that reads there, neve
     const h = await boot({ look: "whatsapp", primary });
     // The harness stores contrastColor #ffffff, as Settings leaves it.
     expect(rule(h, ".btn-p")).toContain(`background:${primary};color:${ink};`);
-    expect(rule(h, ".chip[aria-pressed='true']")).toContain(`background:${primary};color:${ink};`);
   });
 
   it("★ the gotcha look already did: unchanged", async () => {

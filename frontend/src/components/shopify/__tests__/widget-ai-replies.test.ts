@@ -57,7 +57,7 @@ async function boot(o: Opts = {}) {
   return { app, shadow, post, get };
 }
 
-const typing = (h: { shadow: ShadowRoot }) => !!h.shadow.querySelector(".typ");
+const typing = (h: { shadow: ShadowRoot }) => !!h.shadow.querySelector(".skb");
 const say = async (h: { shadow: ShadowRoot }, text: string) => {
   const ta = h.shadow.querySelector("textarea") as HTMLTextAreaElement;
   ta.value = text;

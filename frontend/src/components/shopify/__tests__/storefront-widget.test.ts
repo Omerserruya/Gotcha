@@ -13,6 +13,27 @@
  *   - a product with real options does not get one picked for the shopper
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+
+/** The card's native selects (Omer, 15.12: every option but colour is one). */
+const selects = (root: ParentNode) => Array.from(root.querySelectorAll("select.sel-s")) as HTMLSelectElement[];
+/** The <option> that reads `text`; a sold-out one reads "text (Sold out)". */
+const optionNamed = (root: ParentNode, text: string): HTMLOptionElement | null => {
+  for (const s of selects(root)) for (const o of Array.from(s.options)) if (o.value && (o.textContent === text || o.textContent!.startsWith(text + " ("))) return o;
+  return null;
+};
+/** Choose `text` the way a phone does: the select's value, then its change event. */
+const choose = (root: ParentNode, text: string) => {
+  const o = optionNamed(root, text);
+  if (!o) throw new Error(`no option "${text}"`);
+  const s = o.parentElement as HTMLSelectElement;
+  s.value = o.value;
+  s.dispatchEvent(new Event("change", { bubbles: true }));
+};
+/** A colour in the card's swatch row: a dot by its name, or the word drawn in its place. */
+const swatch = (root: ParentNode, name: string) =>
+  Array.from(root.querySelectorAll(".sws button")).find((b) => b.getAttribute("title") === name || b.textContent === name) as HTMLButtonElement;
+/** A select's choosable lines, without the first line that names it. */
+const optionTexts = (s: HTMLSelectElement) => Array.from(s.options).filter((o) => o.value).map((o) => o.textContent);
 import fs from "fs";
 import path from "path";
 
@@ -72,6 +93,8 @@ async function boot(
     sounds?: boolean;
     /** Settings-editor preview: renders everything, takes nothing (not even focus). */
     preview?: boolean;
+    /** welcome.assistantName; "Maya" unless a test needs the server's default. */
+    assistantName?: string;
     /** The bootstraps' widget.brand { name, initial } (Backend ef8ce568). */
     brand?: { name: string; initial: string } | null;
     /** A host that can start a fresh conversation (the code snippet). */
@@ -155,7 +178,8 @@ async function boot(
       welcome: {
         headline: "Hi there",
         subline: "Ask us anything.",
-        assistantName: "Store Assistant",
+        // An AI employee's name. The English default ("Store Assistant") is never drawn: see "the AI's name".
+        assistantName: options.assistantName ?? "Maya",
         suggestedQuestions: ["Which product is right for me?"],
       },
       offline: { active: false, message: "Away", behavior: "ai", formFields: [], consentRequired: false, consentText: "" },
@@ -273,7 +297,7 @@ describe("welcome polish", () => {
     const h = await boot({ messages: [] });
     expect(h.shadow.querySelector(".wel-h")).toBeNull();
     expect(h.shadow.textContent).not.toContain("Hi there");
-    expect(h.shadow.querySelector(".disc-nm")!.textContent).toBe("Store Assistant");
+    expect(h.shadow.querySelector(".disc-nm")!.textContent).toBe("Maya");
   });
 
   it("gives the subtitle a measure so it breaks where a person would", async () => {
@@ -570,7 +594,28 @@ describe("welcome state", () => {
     const { shadow } = await boot();
     const avatar = shadow.querySelector(".hd-av")!;
     expect(avatar.tagName).toBe("DIV");
-    expect(avatar.textContent).toBe("S");
+    expect(avatar.textContent).toBe("M");
+  });
+
+  it("★ the AI's name: the employee's name, else the store's; never the English default (Supervisor, 15.12)", async () => {
+    const now = new Date().toISOString();
+    const reply = { id: "a", direction: "OUTBOUND", body: "one", messageType: "text", author: "Store Assistant", authorKind: "ai", createdAt: now, commerce: null };
+    // Nothing named: the store's name, in the header, the panel's label and above the reply.
+    const a = await boot({ messages: [reply], assistantName: "Store Assistant", brand: { name: "Pandora", initial: "P" } });
+    expect(a.shadow.querySelector(".hd-nm")!.textContent).toBe("Pandora");
+    expect(a.shadow.querySelector(".panel")!.getAttribute("aria-label")).toBe("Pandora");
+    expect(Array.from(a.shadow.querySelectorAll(".who")).map((n) => n.textContent)).toEqual(["Pandora"]);
+    expect(a.shadow.textContent).not.toContain("Store Assistant");
+    // A name the server sends on the reply itself wins.
+    document.body.innerHTML = "";
+    const b = await boot({ messages: [{ ...reply, author: "מיה" }], assistantName: "Store Assistant", brand: { name: "Pandora", initial: "P" } });
+    expect(Array.from(b.shadow.querySelectorAll(".who")).map((n) => n.textContent)).toEqual(["מיה"]);
+    // No name and no store name: no label at all, never the default.
+    document.body.innerHTML = "";
+    const c = await boot({ messages: [reply], assistantName: "Store Assistant" });
+    expect(c.shadow.querySelectorAll(".who")).toHaveLength(0);
+    expect(c.shadow.querySelector(".panel")!.getAttribute("aria-label")).toBe("Chat");
+    expect(c.shadow.textContent).not.toContain("Store Assistant");
   });
 
   it("labels only the first message of a run", async () => {
@@ -585,21 +630,22 @@ describe("welcome state", () => {
       ],
     });
     const names = Array.from(shadow.querySelectorAll(".who")).map((n) => n.textContent);
-    expect(names).toEqual(["Store Assistant", "dana"]);
+    // The server's default author on an AI reply reads as the AI employee's name.
+    expect(names).toEqual(["Maya", "dana"]);
   });
 
   it("renders the assistant's name and the suggested questions", async () => {
     const { shadow } = await boot();
     const text = shadow.textContent ?? "";
     expect(text).toContain("Which product is right for me?");
-    expect(text).toContain("Store Assistant");
+    expect(text).toContain("Maya");
   });
 
   it("marks the panel as a dialog with the assistant's name", async () => {
     const { shadow } = await boot();
     const panel = shadow.querySelector(".panel")!;
     expect(panel.getAttribute("role")).toBe("dialog");
-    expect(panel.getAttribute("aria-label")).toBe("Store Assistant");
+    expect(panel.getAttribute("aria-label")).toBe("Maya");
     expect(panel.getAttribute("dir")).toBe("ltr");
   });
 
@@ -693,7 +739,7 @@ describe("welcome state", () => {
 // ─── Typing after a hand-over (Omer, 28.11) ─────────────────
 
 describe("★★ once a person has the conversation, nothing says the bot is typing", () => {
-  const dots = (h: Harness) => h.shadow.querySelector(".typ");
+  const dots = (h: Harness) => h.shadow.querySelector(".skb");
   const status = (h: Harness) => (h.shadow.querySelector(".hd-st span:last-child") as HTMLElement).textContent;
   const send = async (h: Harness, text: string) => {
     (h.shadow.querySelector("textarea") as HTMLTextAreaElement).value = text;
@@ -705,11 +751,12 @@ describe("★★ once a person has the conversation, nothing says the bot is typ
     { id: "m2", direction: "OUTBOUND", body: "Hello!", messageType: "text", author: null, authorKind: "ai", createdAt: "2026-11-28T17:00:05.000Z", commerce: null },
   ];
 
-  it("with the bot: a message draws the dots and \"Typing…\" (the control)", async () => {
+  it("with the bot: a message draws the waiting rows; the header keeps its subtitle (the control; demo2 15.12)", async () => {
     const h = await boot({ messages: history });
     await send(h, "one more question");
     expect(dots(h)).not.toBeNull();
-    expect(status(h)).toBe("Typing…");
+    // The line in the chat says what the bot is doing; "Typing…" beside it said it twice.
+    expect(status(h)).toBe("Replies right away");
   });
 
   it("★★ after \"talk to a person\": the next message draws no dots and no \"Typing…\"", async () => {
@@ -730,7 +777,7 @@ describe("★★ once a person has the conversation, nothing says the bot is typ
     await send(h, "hello?");
     expect(h.post.mock.calls.some(([p]) => String(p).endsWith("/message"))).toBe(true);
     expect(dots(h)).toBeNull();
-    expect(status(h)).not.toBe("Typing…");
+    expect(status(h)).toBe("Replies right away");
   });
 
   it("★★ the dots already showing go when a poll finds the conversation with a person", async () => {
@@ -744,7 +791,7 @@ describe("★★ once a person has the conversation, nothing says the bot is typ
     expect(dots(h)).not.toBeNull();
     await new Promise((r) => setTimeout(r, 1700));
     expect(dots(h)).toBeNull();
-    expect(status(h)).not.toBe("Typing…");
+    expect(status(h)).toBe("Replies right away");
   });
 });
 
@@ -800,8 +847,11 @@ describe("untrusted content never becomes markup", () => {
         },
       ],
     });
-    const link = shadow.querySelector("a.btn-s") as HTMLAnchorElement;
-    expect(link.getAttribute("href")).toBeNull();
+    // Every way to the product: the picture and the title. None may carry the script.
+    const links = Array.from(shadow.querySelectorAll(".card-lk, .card-ti")) as HTMLElement[];
+    expect(links).toHaveLength(2);
+    links.forEach((l) => expect(l.getAttribute("href")).toBeNull());
+    expect(shadow.querySelector("[href^='javascript' i]")).toBeNull();
   });
 });
 
@@ -834,8 +884,7 @@ describe("product card", () => {
 
   it("enables Add to Cart once an available option is chosen", async () => {
     const { shadow } = await cardHarness();
-    const chip = Array.from(shadow.querySelectorAll(".chip")).find((c) => c.textContent === "41") as HTMLButtonElement;
-    chip.click();
+    choose(shadow, "41");
     const add = Array.from(shadow.querySelectorAll("button")).find((b) => b.textContent === "Add to cart") as HTMLButtonElement;
     expect(add.disabled).toBe(false);
   });
@@ -843,8 +892,9 @@ describe("product card", () => {
   it("disables a sold-out option instead of hiding it", async () => {
     // (case 26)
     const { shadow } = await cardHarness();
-    const chip = Array.from(shadow.querySelectorAll(".chip")).find((c) => c.textContent === "42") as HTMLButtonElement;
-    expect(chip.disabled).toBe(true);
+    const option = optionNamed(shadow, "42")!;
+    expect(option.disabled).toBe(true);
+    expect(option.textContent).toBe("42 (Sold out)");
   });
 
   it("no Add to Cart on a card nothing can be bought from (Smoovee 4057: variable, no variants read, available false)", async () => {
@@ -964,8 +1014,7 @@ describe("product card", () => {
     expect(group.querySelector(".pr-from")!.textContent).toBe("From");
     expect(group.querySelector(".pr")!.textContent).toMatch(/80/);
     expect(group.getAttribute("dir")).toBe("ltr");
-    const chip = Array.from(shadow.querySelectorAll(".chip")).find((c) => c.textContent === "Navy") as HTMLButtonElement;
-    chip.click();
+    swatch(shadow, "Navy").click();
     expect(shadow.querySelector(".pr-from")).toBeNull();
     expect(shadow.querySelector(".card-pr .pr")!.textContent).toMatch(/95/);
   });
@@ -980,13 +1029,13 @@ describe("product card", () => {
     expect(shadow.querySelector(".pr-from")).toBeTruthy();
     expect(shadow.querySelector(".pr-was")).toBeNull();
     expect(shadow.querySelector(".card-off")).toBeNull();
-    (Array.from(shadow.querySelectorAll(".chip")).find((c) => c.textContent === "Navy") as HTMLButtonElement).click();
+    swatch(shadow, "Navy").click();
     expect(shadow.querySelector(".pr-from")).toBeNull();
     expect(shadow.querySelector(".card-pr .pr")!.textContent).toMatch(/76/);
     expect(shadow.querySelector(".pr-was")!.textContent).toMatch(/95/);
     expect(shadow.querySelector(".card-off")!.textContent).toMatch(/20/);
     // And back to one that is not on sale: no strike, no badge.
-    (Array.from(shadow.querySelectorAll(".chip")).find((c) => c.textContent === "Red") as HTMLButtonElement).click();
+    swatch(shadow, "Red").click();
     expect(shadow.querySelector(".pr-was")).toBeNull();
     expect(shadow.querySelector(".card-off")).toBeNull();
   });
@@ -999,7 +1048,7 @@ describe("product card", () => {
         { variantId: "9102", title: "M", price: "200.00", compareAtPrice: null, available: true, options: ["M"], requiresSellingPlan: false },
       ],
     }));
-    (Array.from(shadow.querySelectorAll(".chip")).find((c) => c.textContent === "M") as HTMLButtonElement).click();
+    choose(shadow, "M");
     expect(shadow.querySelector(".card-pr .pr")!.textContent).toMatch(/200/);
     expect(shadow.querySelector(".pr-was")).toBeNull();
     expect(shadow.querySelector(".card-off")).toBeNull();
@@ -1028,18 +1077,75 @@ describe("product card", () => {
     }
   });
 
-  it("★ swatch.hex: a dot in that chip only; a value that is not a plain hex draws none", async () => {
+  it("★ swatch.hex: one row of round dots; a colour with no plain hex is a neutral dot named by its label (Omer, 15.12)", async () => {
     const { shadow } = await cardHarness(ranged());
-    const chips = Array.from(shadow.querySelectorAll(".chip")) as HTMLButtonElement[];
-    const by = (t: string) => chips.find((c) => c.textContent === t)!;
-    const dot = by("Red").querySelector(".chip-dot") as HTMLElement;
-    expect(dot).toBeTruthy();
-    expect(dot.getAttribute("aria-hidden")).toBe("true");
-    expect(dot.style.backgroundColor).toBe("rgb(192, 57, 43)");
-    expect(by("Navy").querySelector(".chip-dot")).toBeNull();
-    expect(by("Print").querySelector(".chip-dot")).toBeNull();
-    // The chip's name is still its text alone.
-    expect(by("Red").textContent).toBe("Red");
+    const row = shadow.querySelector(".sws") as HTMLElement;
+    expect(row.getAttribute("role")).toBe("group");
+    expect(shadow.querySelectorAll(".chip, .sw-t")).toHaveLength(0);
+    expect(selects(shadow)).toHaveLength(0);
+    // In the store's order, every one a dot, none of them a word.
+    expect(Array.from(row.querySelectorAll(".sw")).map((b) => b.getAttribute("aria-label"))).toEqual(["Red", "Navy", "Print"]);
+    expect(Array.from(row.querySelectorAll(".sw")).map((b) => b.textContent)).toEqual(["", "", ""]);
+    const fill = (name: string) => swatch(shadow, name).querySelector(".sw-c") as HTMLElement;
+    expect(fill("Red").getAttribute("aria-hidden")).toBe("true");
+    expect(fill("Red").style.backgroundColor).toBe("rgb(192, 57, 43)");
+    expect(fill("Red").classList.contains("sw-none")).toBe(false);
+    // "url(x)" is not a plain hex: never a style value; the neutral dot instead, its name on hover.
+    expect(fill("Navy").style.backgroundColor).toBe("");
+    expect(fill("Navy").classList.contains("sw-none")).toBe(true);
+    expect(swatch(shadow, "Print").getAttribute("title")).toBe("Print");
+    // No label line above the dots (Omer, 15.12): the ring on the chosen one says it.
+    expect(shadow.querySelector(".opt-n")).toBeNull();
+    swatch(shadow, "Red").click();
+    expect(swatch(shadow, "Red").getAttribute("aria-pressed")).toBe("true");
+  });
+
+  const seven = (over: Record<string, any> = {}) =>
+    makeProduct({
+      optionNames: ["Colour"],
+      variants: ["Silver", "Gold", "Rose", "Black", "White", "Grey", "Blue"].map((c, k) => ({
+        variantId: `c${k}`, title: c, price: "120.00", compareAtPrice: null, available: true, options: [c], requiresSellingPlan: false, swatch: { hex: "#11223" + k },
+      })),
+      ...over,
+    });
+
+  it("★ seven colours: four dots and a \"+3\" that opens the whole row in place, focus on the first it opened", async () => {
+    const { shadow } = await cardHarness(seven());
+    const dots = () => Array.from(shadow.querySelectorAll(".sws .sw")).map((b) => b.getAttribute("aria-label"));
+    expect(dots()).toEqual(["Silver", "Gold", "Rose", "Black"]);
+    const more = shadow.querySelector(".sws .sw-more") as HTMLButtonElement;
+    expect(more.textContent).toBe("+3");
+    // "+3" read left to right: in a Hebrew row it would draw "3+".
+    expect(more.getAttribute("dir")).toBe("ltr");
+    expect(more.getAttribute("aria-expanded")).toBe("false");
+    more.click();
+    expect(dots()).toEqual(["Silver", "Gold", "Rose", "Black", "White", "Grey", "Blue"]);
+    expect(shadow.querySelector(".sw-more")).toBeNull();
+    expect((shadow.activeElement as HTMLElement).getAttribute("aria-label")).toBe("White");
+    // Opened stays opened through a pick.
+    swatch(shadow, "Blue").click();
+    expect(dots()).toHaveLength(7);
+  });
+
+  it("★ a single card is only a little larger than a carousel card, and four dots and \"+N\" fit inside it (Omer, demo2 15.12)", async () => {
+    const { shadow } = await cardHarness(seven());
+    const css = Array.from(shadow.querySelectorAll("style")).map((x) => x.textContent).join("");
+    // 220, a bit bigger than the carousel's 200 (it was 230 with a tall picture), never wider than the column.
+    expect(css).toMatch(/\.card\{[^}]*width:220px;max-width:100%;/);
+    expect(css).toContain(".car-tr .card{width:200px;");
+    // 4 dots of 32 + "+N" (28 + 2px margins) + four 4px gaps = 176, inside a 200 card's 178.
+    expect(css).toMatch(/\.sws\{[^}]*gap:4px;/);
+    expect(css).toMatch(/\.sw\{[^}]*width:32px;/);
+  });
+
+  it("★ never \"+1\"; and a chosen colour past the four opens the row", async () => {
+    const five = makeProduct({ optionNames: ["Colour"], variants: seven().variants.slice(0, 5) });
+    const a = await cardHarness(five);
+    expect(a.shadow.querySelectorAll(".sws .sw")).toHaveLength(5);
+    expect(a.shadow.querySelector(".sw-more")).toBeNull();
+    const b = await cardHarness(seven({ selectedVariantId: "c6" }));
+    expect(b.shadow.querySelectorAll(".sws .sw")).toHaveLength(7);
+    expect(b.shadow.querySelector(".sw-more")).toBeNull();
   });
 
   it("a card without priceOnSite keeps its price, even when the flag is absent", async () => {
@@ -1283,9 +1389,9 @@ describe("add to cart", () => {
     // Without this the card was a dead end: no picker to change the
     // variant, and a disabled button nothing on the card could enable.
     const { shadow } = await addable(titleOptionProduct());
-    const chips = Array.from(shadow.querySelectorAll(".chip")).map((c) => c.textContent);
-    expect(chips).toEqual(["Small", "Large"]);
-    expect((shadow.querySelectorAll(".chip")[0] as HTMLButtonElement).disabled).toBe(true);
+    expect(selects(shadow)).toHaveLength(1);
+    expect(optionTexts(selects(shadow)[0])).toEqual(["Small (Sold out)", "Large"]);
+    expect(optionNamed(shadow, "Small")!.disabled).toBe(true);
   });
 });
 
@@ -1359,7 +1465,9 @@ describe("carousel", () => {
     );
     // Card 1 has real sizes to pick: no Add to Cart that would pick one
     // for the shopper, but a way into the sizes (Omer, 2026-10-25).
-    expect(labels[0]).toEqual(["Choose a size", "View product"]);
+    // One button (Omer, 15.12): the picture and title are the way to the product page.
+    expect(labels[0]).toEqual(["Choose a size"]);
+    expect(cards[0].querySelector("a.card-lk")!.getAttribute("href")).toBe(makeProduct().productUrl);
     // Cards 2 and 3 are single-variant: Add to Cart is honest there.
     expect(labels[1]).toContain("Add to cart");
   });
@@ -1368,16 +1476,19 @@ describe("carousel", () => {
     const { shadow } = await carouselHarness();
     const first = shadow.querySelector(".car-tr .card")!;
     (first.querySelector("[data-act='choose-options']") as HTMLButtonElement).click();
-    expect(first.querySelectorAll(".chip")).toHaveLength(2);
+    expect(selects(first)).toHaveLength(1);
+    expect(optionTexts(selects(first)[0])).toHaveLength(2);
     expect(first.querySelector(".opts")!.getAttribute("data-need")).toBe("1");
-    expect(first.querySelector(".opt-l")!.textContent).toBe("Pick a size");
+    // The select's first line says what to pick; no second line above it saying the same.
+    expect(selects(first)[0].options[0].textContent).toBe("Choose a size");
+    expect(first.querySelector(".opt-l")).toBeNull();
     const add = Array.from(first.querySelectorAll("button")).find((b) => b.textContent === "Add to cart")!;
     expect(add.disabled).toBe(true);
-    (first.querySelector(".chip") as HTMLButtonElement).click();
+    choose(first, "41");
     expect(first.querySelector(".opts")!.hasAttribute("data-need")).toBe(false);
     expect((Array.from(first.querySelectorAll("button")).find((b) => b.textContent === "Add to cart") as HTMLButtonElement).disabled).toBe(false);
     // The other cards are untouched.
-    expect(shadow.querySelectorAll(".car-tr .card")[2].querySelectorAll(".chip")).toHaveLength(0);
+    expect(selects(shadow.querySelectorAll(".car-tr .card")[2])).toHaveLength(0);
   });
 
   it("★ in Hebrew, by what the store asks for: size, colour, both, or an option", async () => {
@@ -1398,12 +1509,16 @@ describe("carousel", () => {
       const open = card.querySelector("[data-act='choose-options']") as HTMLButtonElement;
       const label = open.textContent;
       open.click();
-      return [label, card.querySelector(".opt-l")!.textContent];
+      // What the opened card says: a select's first line, or the colour row's name (its group label; no line).
+      const first = card.querySelector("select.sel-s option");
+      return [label, first ? first.textContent : card.querySelector(".sws")!.getAttribute("aria-label")];
     };
-    expect(await words(["Size"])).toEqual(["בחירת מידה", "בחרו מידה"]);
+    expect(await words(["Size"])).toEqual(["בחירת מידה", "בחירת מידה"]);
+    // A list of combinations names everything it asks for.
     expect(await words(["Size", "Color"])).toEqual(["בחירת מידה", "בחרו מידה וצבע"]);
-    expect(await words(["צבע"])).toEqual(["בחירת צבע", "בחרו צבע"]);
-    expect(await words(["Material"])).toEqual(["בחירת אפשרות", "בחרו אפשרות"]);
+    // Colour alone is a row of swatches under its own name.
+    expect(await words(["צבע"])).toEqual(["בחירת צבע", "צבע"]);
+    expect(await words(["Material"])).toEqual(["בחירת אפשרות", "בחירת אפשרות"]);
   });
 
   it("no way in when nothing can be bought, or the store's cart is off", async () => {
@@ -1422,10 +1537,12 @@ describe("carousel", () => {
     expect(off.shadow.querySelector("[data-act='choose-options']")).toBeNull();
   });
 
-  it("★ RTL (Omer, 2026-10-25): two whole cards share the strip, and a link button never outgrows its card", async () => {
+  it("★ a carousel card is 200 wide (Omer, 15.12; was two halves of the strip, 10-25), and a link button never outgrows its card", async () => {
     const { shadow } = await carouselHarness();
     const sheet = Array.from(shadow.querySelectorAll("style")).map((n) => n.textContent).join("");
-    expect(sheet).toContain(".car-tr>*{box-sizing:border-box;flex:0 0 calc((100% - 10px) / 2);max-width:calc((100% - 10px) / 2);");
+    // The next card shows past the edge: the strip says it scrolls.
+    expect(sheet).toContain(".car-tr>*{box-sizing:border-box;flex:0 0 200px;max-width:200px;");
+    expect(sheet).toContain(".car-tr .card{width:200px;max-width:100%;}");
     expect(sheet).not.toContain("flex:0 0 186px");
     // Halves of a full-width strip, not of a shrink-to-fit one.
     expect(sheet).toContain(".car{position:relative;width:100%;");
@@ -1952,11 +2069,12 @@ describe("★★ design 7's panel (live widget L2)", () => {
     expect(av.querySelector(".hd-dot")).toBeTruthy();
   });
 
-  it("while a reply is on its way the status says so", async () => {
+  it("while a reply is on its way the line in the chat says so, and the header keeps its subtitle (demo2 15.12)", async () => {
     const h = await boot({ messages: [] });
     (h.shadow.querySelector(".sug-b") as HTMLButtonElement).click();
     await new Promise((r) => setTimeout(r, 5));
-    expect(h.shadow.querySelector(".hd-st")!.textContent).toBe("Typing…");
+    expect(h.shadow.querySelector(".onit")).not.toBeNull();
+    expect(h.shadow.querySelector(".hd-st")!.textContent).toBe("Replies right away");
   });
 
   it("the visitor's bubble takes the ink that reads on the main colour; the assistant's reply is text", async () => {
@@ -1964,8 +2082,8 @@ describe("★★ design 7's panel (live widget L2)", () => {
     const sheet = sheetOf(h.shadow);
     expect(sheet).toContain(".panel[data-look='gotcha'] .row[data-me='1'] .bub{background:#f5e6c8;color:#2B2622;");
     expect(sheet).toContain(".panel[data-look='gotcha'] .row[data-me='0'] .bub{background:none;");
-    expect(sheet).toContain(".panel[data-look='gotcha'] .snd{width:40px;height:40px;border-radius:50%;background:#f5e6c8;color:#2B2622;}");
-    expect(sheet).toContain(".panel[data-look='gotcha'] .snd:disabled{opacity:1;background:#D6CCBF;");
+    expect(sheet).toContain(".panel[data-look='gotcha'] .snd{width:34px;height:34px;border-radius:50%;background:#f5e6c8;color:#2B2622;}");
+    expect(sheet).toContain(".panel[data-look='gotcha'] .snd:disabled{opacity:1;background:#E3DBD0;");
   });
 
   it("questions are rows with an arrow, none bordered as a chip", async () => {
@@ -1999,6 +2117,24 @@ describe("★★ design 7's panel (live widget L2)", () => {
     expect(h.shadow.querySelector('[data-act="new"]')).toBeNull();
   });
 
+  it("★ the composer (mockup 9): the photo button inside the field at the start, send at the end, grey until there is text", async () => {
+    const h = await boot();
+    const cmp = h.shadow.querySelector("form.cmp") as HTMLElement;
+    const kids = Array.from(cmp.children).filter((c) => !(c as HTMLElement).hidden).map((c) => c.className);
+    expect(kids[kids.length - 2]).toBe("ta");
+    expect(kids[kids.length - 1]).toBe("snd");
+    const send = h.shadow.querySelector(".snd") as HTMLButtonElement;
+    expect(send.disabled).toBe(true);
+    const ta = h.shadow.querySelector("textarea") as HTMLTextAreaElement;
+    ta.value = "hi";
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(send.disabled).toBe(false);
+    const css = Array.from(h.shadow.querySelectorAll("style")).map((x) => x.textContent).join("");
+    // No line above it; 16px text (no iOS zoom); four lines of 22px at most.
+    expect(css).toContain(".panel[data-look='gotcha'] .ft{border-top:0;");
+    expect(css).toMatch(/\.panel\[data-look='gotcha'\] \.ta\{[^}]*max-height:100px;line-height:22px;font-size:16px;/);
+  });
+
   it("★ Powered by: the words and our logo, linked to gotcha.co.il", async () => {
     const h = await boot();
     const a = h.shadow.querySelector("a.pwl") as HTMLAnchorElement;
@@ -2006,6 +2142,7 @@ describe("★★ design 7's panel (live widget L2)", () => {
     expect(a.getAttribute("target")).toBe("_blank");
     expect(a.getAttribute("dir")).toBe("ltr");
     expect(a.textContent).toBe("Powered by");
+    expect(a.getAttribute("aria-label")).toBe("Powered by GOTCHA");
     expect(a.querySelector("img")!.getAttribute("src")).toBe("https://app.gotcha.co.il/widget/gotcha-line-dark.png");
     expect(a.hidden).toBe(false);
   });
@@ -2151,18 +2288,18 @@ describe("★★ Add to cart on a web chat's store (live widget L6, W9c)", () =>
     expect(view.getAttribute("target")).toBe("_top");
   });
 
-  it("★ a single card with nothing chosen says what to pick, over chips that read as choices", async () => {
+  it("★ a single card with nothing chosen says what to pick, in a select that reads as a choice", async () => {
     const { shadow } = await boot({
       messages: [{ ...card, commerce: { addToCartEnabled: true, products: [makeProduct({ optionNames: ["Size", "Colour"] })] } }],
     });
-    expect(shadow.querySelector(".opt-l")!.textContent).toBe("Pick a size and colour");
-    // One line, not a generic label plus a hint repeating it.
-    expect(shadow.querySelectorAll(".opts .opt-l")).toHaveLength(1);
+    expect(selects(shadow)[0].options[0].textContent).toBe("Pick a size and colour");
+    // Said once, in the select: no label above it repeating it.
+    expect(shadow.querySelectorAll(".opts .opt-l")).toHaveLength(0);
     expect(shadow.querySelector(".opts")!.getAttribute("data-need")).toBe("1");
     expect(addBtn(shadow).disabled).toBe(true);
     const sheet = Array.from(shadow.querySelectorAll("style")).map((n) => n.textContent).join("");
-    expect(sheet).toContain(".opts[data-need='1'] .chip{border-color:");
-    (shadow.querySelector(".chip") as HTMLButtonElement).click();
+    expect(sheet).toContain(".opts[data-need='1'] .sel-s{border-color:");
+    choose(shadow, "41");
     expect(shadow.querySelector(".opts")!.hasAttribute("data-need")).toBe(false);
   });
 
@@ -2286,7 +2423,7 @@ describe("★★ the visitor's language (live widget L7, W10)", () => {
     const panel = h.shadow.querySelector(".panel")!;
     expect(panel.getAttribute("lang")).toBe("he");
     expect(panel.getAttribute("dir")).toBe("rtl");
-    expect(h.shadow.querySelector("textarea")!.getAttribute("placeholder")).toBe("אפשר לשאול אותנו הכל");
+    expect(h.shadow.querySelector("textarea")!.getAttribute("placeholder")).toBe("כתבו הודעה…");
     expect(h.shadow.querySelector('[data-act="close"]')!.getAttribute("aria-label")).toBe("מזעור");
     expect(textsCalls(h)).toEqual([[expect.stringMatching(/\/texts$/), { locale: "he" }, "opaque-session-token"]]);
     // The tools move to the Hebrew corner: the stylesheet follows the direction.
@@ -2296,7 +2433,7 @@ describe("★★ the visitor's language (live widget L7, W10)", () => {
     (h.shadow.querySelector('[data-act="new"]') as HTMLButtonElement).click();
     expect(h.shadow.querySelector(".qs .q .q-t")!.textContent).toBe("איזה מוצר מתאים לי?");
     // The assistant's name is never translated.
-    expect(h.shadow.querySelector(".disc-nm")!.textContent).toBe("Store Assistant");
+    expect(h.shadow.querySelector(".disc-nm")!.textContent).toBe("Maya");
   });
 
   it("a second Hebrew answer asks nothing again", async () => {
@@ -2361,8 +2498,7 @@ describe("a rule discount on a product with variants (Smoovee Alexa, prod 2026-1
       })],
     },
   });
-  const pick = (shadow: ShadowRoot, title: string) =>
-    (Array.from(shadow.querySelectorAll("button.chip")).find((b) => b.textContent === title) as HTMLButtonElement).click();
+  const pick = (shadow: ShadowRoot, title: string) => swatch(shadow, title).click();
   const priceText = (shadow: ShadowRoot) => shadow.querySelector(".card-pr")!.textContent;
 
   it("before: picking a colour jumps the card back to the full price, the discount gone", async () => {
@@ -2422,16 +2558,56 @@ describe("product card: compact options", () => {
     });
   }
   const dot = (sh: ShadowRoot, name: string) => sh.querySelector(`.sw[title="${name}"]`) as HTMLButtonElement;
-  const chip = (sh: ShadowRoot, text: string) => Array.from(sh.querySelectorAll(".chip")).find((c) => c.textContent === text) as HTMLButtonElement;
+  const opt = (sh: ShadowRoot, text: string) => optionNamed(sh, text) as HTMLOptionElement;
   const add = (sh: ShadowRoot) => Array.from(sh.querySelectorAll("button")).find((b) => b.textContent === "Add to cart") as HTMLButtonElement;
   const picture = (sh: ShadowRoot) => (sh.querySelector(".card-im") as HTMLImageElement).getAttribute("src");
 
-  it("4 colours x 7 sizes: two rows, 4 dots and 7 size chips - never 28 combination chips", async () => {
+  it("★ the dots come first, then the select, whatever order the store keeps its options in (Pandora 1425, demo2 15.12)", async () => {
+    const flip = (p: any) => ({ ...p, optionNames: ["Size", "Color"], variants: p.variants.map((v: any) => ({ ...v, options: [v.options[1], v.options[0]] })) });
+    const { shadow } = await harness(flip(shoe()));
+    const rows = Array.from(shadow.querySelectorAll(".og")).map((r) => (r.querySelector(".sws") ? "dots" : r.querySelector("select") ? "select" : "?"));
+    expect(rows).toEqual(["dots", "select"]);
+    // Picks still land on the right option: a colour, then a size, makes the variant.
+    dot(shadow, "Navy").click();
+    const s = shadow.querySelector("select.sel-s") as HTMLSelectElement;
+    s.value = "38";
+    s.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(add(shadow).disabled).toBe(false);
+  });
+
+  it("★ selectedOptions: what the shopper named opens chosen, a whole one as the variant (demo2 15.12)", async () => {
+    const a = await harness(shoe({ selectedOptions: { color: "Navy", Size: "38" } }));
+    expect(dot(a.shadow, "Navy").getAttribute("aria-pressed")).toBe("true");
+    expect((a.shadow.querySelector("select.sel-s") as HTMLSelectElement).value).toBe("38");
+    expect(add(a.shadow).disabled).toBe(false);
+  });
+
+  it("★ selectedOptions: a part opens that part chosen; a value the card lacks is dropped, never guessed", async () => {
+    const a = await harness(shoe({ selectedOptions: { Color: "Navy" } }));
+    expect(dot(a.shadow, "Navy").getAttribute("aria-pressed")).toBe("true");
+    expect((a.shadow.querySelector("select.sel-s") as HTMLSelectElement).value).toBe("");
+    expect(add(a.shadow).disabled).toBe(true);
+    document.body.innerHTML = "";
+    const b = await harness(shoe({ selectedOptions: { Color: "Gold", Size: "38" } }));
+    expect(b.shadow.querySelectorAll('.sw[aria-pressed="true"]')).toHaveLength(0);
+    expect((b.shadow.querySelector("select.sel-s") as HTMLSelectElement).value).toBe("38");
+  });
+
+  it("4 colours x 7 sizes: two rows, 4 dots and a select of 7 sizes - never 28 combinations", async () => {
     const { shadow } = await harness(shoe());
     expect(shadow.querySelectorAll(".og")).toHaveLength(2);
-    expect(shadow.querySelectorAll(".sw")).toHaveLength(4);
-    expect(Array.from(shadow.querySelectorAll(".chip")).map((c) => c.textContent)).toEqual(SIZES);
-    expect(Array.from(shadow.querySelectorAll(".opt-n")).map((l) => l.textContent)).toEqual(["Color:", "Size:"]);
+    expect(shadow.querySelectorAll(".sws .sw")).toHaveLength(4);
+    expect(shadow.querySelectorAll(".chip")).toHaveLength(0);
+    expect(selects(shadow)).toHaveLength(1);
+    expect(optionTexts(selects(shadow)[0])).toEqual(SIZES);
+    // The first line names it and cannot be chosen; nothing is chosen for the shopper.
+    expect(selects(shadow)[0].options[0].textContent).toBe("Choose a size");
+    expect(selects(shadow)[0].options[0].disabled).toBe(true);
+    expect(selects(shadow)[0].value).toBe("");
+    expect(selects(shadow)[0].getAttribute("aria-label")).toBe("Size");
+    // No label lines (Omer, 15.12): the dots' group and the select name themselves.
+    expect(shadow.querySelectorAll(".opt-n, .opt-l")).toHaveLength(0);
+    expect(shadow.querySelector(".sws")!.getAttribute("aria-label")).toBe("Color");
     expect((dot(shadow, "Navy").querySelector(".sw-c") as HTMLElement).style.backgroundColor).toBe("rgb(31, 42, 68)");
   });
 
@@ -2440,25 +2616,24 @@ describe("product card: compact options", () => {
     dot(shadow, "Beige").click();
     expect(add(shadow).disabled).toBe(true);
     expect(dot(shadow, "Beige").getAttribute("aria-pressed")).toBe("true");
-    expect(shadow.querySelector(".opt-v")!.textContent).toBe("Beige");
-    chip(shadow, "40").click();
+    choose(shadow, "40");
     expect(add(shadow).disabled).toBe(false);
     expect(shadow.querySelector(".pr-from")).toBeNull();
     expect(shadow.querySelector(".card-pr")!.textContent).toContain("$99");
     // Another colour keeps the size and resolves its own variant.
     dot(shadow, "Black").click();
-    expect(chip(shadow, "40").getAttribute("aria-pressed")).toBe("true");
+    expect(opt(shadow, "40").selected).toBe(true);
     expect(shadow.querySelector(".card-pr")!.textContent).toContain("$120");
   });
 
   it("a value nothing in stock has with the other picks is struck and off; before a colour, every size is open", async () => {
     const { shadow } = await harness(shoe());
-    expect(SIZES.every((s) => !chip(shadow, s).disabled)).toBe(true);
+    expect(SIZES.every((s) => !opt(shadow, s).disabled)).toBe(true);
     dot(shadow, "White").click();
-    expect(SIZES.filter((s) => chip(shadow, s).disabled)).toEqual(["36", "42"]);
-    expect(chip(shadow, "36").getAttribute("aria-label")).toBe("36 - Sold out");
+    expect(SIZES.filter((s) => opt(shadow, s).disabled)).toEqual(["36", "42"]);
+    expect(opt(shadow, "36").textContent).toBe("36 (Sold out)");
     dot(shadow, "Black").click();
-    chip(shadow, "42").click();
+    choose(shadow, "42");
     expect(dot(shadow, "White").disabled).toBe(true);
     expect(dot(shadow, "Navy").disabled).toBe(false);
   });
@@ -2469,7 +2644,7 @@ describe("product card: compact options", () => {
     expect(picture(shadow)).toBe(main);
     dot(shadow, "White").click();
     expect(picture(shadow)).toBe(IMG.White);
-    chip(shadow, "38").click();
+    choose(shadow, "38");
     expect(picture(shadow)).toBe(IMG.White);
     dot(shadow, "Black").click();
     expect(picture(shadow)).toBe(main);
@@ -2483,26 +2658,28 @@ describe("product card: compact options", () => {
     whiteFortyOne.imageUrl = "https://cdn.shopify.com/white-41.jpg";
     const { shadow } = await harness(p);
     dot(shadow, "White").click();
-    chip(shadow, "41").click();
+    choose(shadow, "41");
     expect(picture(shadow)).toBe("https://cdn.shopify.com/white-41.jpg");
   });
 
   it("the server's chosen variant opens pressed in both rows", async () => {
     const { shadow } = await harness(shoe({ selectedVariantId: "v10" }));
     expect(dot(shadow, "White").getAttribute("aria-pressed")).toBe("true");
-    expect(chip(shadow, "38").getAttribute("aria-pressed")).toBe("true");
+    expect(opt(shadow, "38").selected).toBe(true);
     expect(add(shadow).disabled).toBe(false);
   });
 
-  it("a value in two rows (a Woo variation in its own order) keeps the chips", async () => {
+  it("a value in two rows (a Woo variation in its own order): one select of the 28 variants", async () => {
     const p = shoe();
     p.variants[3].options = ["39", "Black"];
     const { shadow } = await harness(p);
     expect(shadow.querySelectorAll(".og")).toHaveLength(0);
-    expect(shadow.querySelectorAll(".chip")).toHaveLength(28);
+    expect(shadow.querySelectorAll(".chip")).toHaveLength(0);
+    expect(selects(shadow)).toHaveLength(1);
+    expect(optionTexts(selects(shadow)[0])).toHaveLength(28);
   });
 
-  it("a variant missing a value (Woo 'any') keeps the chips", async () => {
+  it("a variant missing a value (Woo 'any'): no rows", async () => {
     const p = shoe();
     p.variants[0].options = ["Black"];
     const { shadow } = await harness(p);
@@ -2518,16 +2695,14 @@ describe("product card: compact options", () => {
       ...over,
     });
 
-  it("one option with 12 values: the first 8 and \"4 more\", which opens the rest with focus on the first of them", async () => {
+  it("one option with 12 values: all 12 in one select, nothing hidden behind a \"more\"", async () => {
     const { shadow } = await harness(sizes12());
-    const values = () => Array.from(shadow.querySelectorAll(".chip:not(.chip-more)")).map((c) => c.textContent);
-    expect(values()).toHaveLength(8);
-    const more = shadow.querySelector(".chip-more") as HTMLButtonElement;
-    expect(more.textContent).toBe("4 more");
-    more.click();
-    expect(values()).toHaveLength(12);
+    expect(selects(shadow)).toHaveLength(1);
+    expect(optionTexts(selects(shadow)[0])).toEqual(Array.from({ length: 12 }, (_, k) => `EU ${35 + k}`));
     expect(shadow.querySelector(".chip-more")).toBeNull();
-    expect((shadow.activeElement as HTMLElement).textContent).toBe("EU 43");
+    choose(shadow, "EU 46");
+    expect(selects(shadow)[0].value).toBe("s11");
+    expect(add(shadow).disabled).toBe(false);
   });
 
   // A live message (the server's cross-sell after an add) rebuilds the list: the card must come back as it was.
@@ -2548,12 +2723,11 @@ describe("product card: compact options", () => {
     }
   }
 
-  it("a new message after Add to cart keeps \"Added to cart\", the picks and the quantity", async () => {
+  it("a new message after Add to cart keeps \"Added to cart\" and the picks; one goes in (no stepper, Omer 15.12)", async () => {
     await withSocket(async (push) => {
       const { shadow } = await harness(shoe());
       dot(shadow, "White").click();
-      chip(shadow, "40").click();
-      (Array.from(shadow.querySelectorAll(".qty-b")).find((b) => b.getAttribute("aria-label")!.endsWith("+")) as HTMLButtonElement).click();
+      choose(shadow, "40");
       add(shadow).click();
       await new Promise((r) => setTimeout(r, 20));
       expect(shadow.textContent).toContain("Added to cart");
@@ -2561,8 +2735,8 @@ describe("product card: compact options", () => {
       expect(shadow.textContent).toContain("More you may like");
       expect(shadow.textContent).toContain("Added to cart");
       expect(dot(shadow, "White").getAttribute("aria-pressed")).toBe("true");
-      expect(chip(shadow, "40").getAttribute("aria-pressed")).toBe("true");
-      expect(shadow.querySelector(".qty-v")!.textContent).toBe("2");
+      expect(opt(shadow, "40").selected).toBe(true);
+      expect(shadow.querySelector(".qty")).toBeNull();
       expect(picture(shadow)).toBe(IMG.White);
     });
   });
@@ -2573,13 +2747,15 @@ describe("product card: compact options", () => {
       let release!: () => void;
       (globalThis as any).fetch = vi.fn(() => new Promise((resolve) => { release = () => resolve({ ok: true, json: async () => ({ items: [] }) }); }));
       dot(shadow, "Black").click();
-      chip(shadow, "38").click();
+      choose(shadow, "38");
       add(shadow).click();
       await new Promise((r) => setTimeout(r, 20));
       await push("x2");
       expect(shadow.textContent).not.toContain("Added to cart");
       release();
-      await new Promise((r) => setTimeout(r, 20));
+      // Waits for the add's own chain (the cart read after it), not a fixed 20ms: under a
+      // full-file run that chain outlasted it and the test failed on a correct widget.
+      for (let k = 0; k < 100 && !shadow.textContent!.includes("Added to cart"); k++) await new Promise((r) => setTimeout(r, 20));
       expect(shadow.textContent).toContain("Added to cart");
     });
   });
@@ -2598,12 +2774,9 @@ describe("product card: compact options", () => {
     });
   });
 
-  it("a chosen value past the first 8 shows them all; one past the limit is not worth a chip", async () => {
-    const chosen = await harness(sizes12({ selectedVariantId: "s10" }));
-    expect(chosen.shadow.querySelector(".chip-more")).toBeNull();
-    const nine = makeProduct({ optionNames: ["Size"], variants: sizes12().variants.slice(0, 9) });
-    const { shadow } = await harness(nine);
-    expect(shadow.querySelector(".chip-more")).toBeNull();
-    expect(shadow.querySelectorAll(".chip")).toHaveLength(9);
+  it("the server's chosen value opens chosen in the select", async () => {
+    const { shadow } = await harness(sizes12({ selectedVariantId: "s10" }));
+    expect(selects(shadow)[0].value).toBe("s10");
+    expect(selects(shadow)[0].hasAttribute("data-empty")).toBe(false);
   });
 });

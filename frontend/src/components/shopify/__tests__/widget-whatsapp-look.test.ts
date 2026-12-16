@@ -36,7 +36,7 @@ async function boot(o: { look?: "gotcha" | "whatsapp"; available?: boolean; with
     ...(o.socket ? { socketAuth, normalize } : {}),
     widget: {
       appearance: { primaryColor: "#111827", contrastColor: "#ffffff", logoUrl: null, avatarUrl: null, launcherIcon: "chat", launcherPosition: "right", cornerRadius: 20, language: "en", direction: "auto", showPoweredBy: true },
-      welcome: { headline: "Hi there", subline: "", assistantName: "Store Assistant", suggestedQuestions: [] },
+      welcome: { headline: "Hi there", subline: "", assistantName: "Maya", suggestedQuestions: [] },
       offline: { active: false, message: "", behavior: "ai", formFields: [], consentRequired: false, consentText: "" },
       features: { humanHandoff: true, productMessaging: false, addToCart: false, whatsappHandoff: o.available !== false },
       ux: { look: o.look ?? "gotcha" },
@@ -107,7 +107,7 @@ describe("★ the WhatsApp look", () => {
 
   it("without a working handoff it is a normal chat (the website answers)", async () => {
     const h = await boot({ look: "whatsapp", available: false });
-    expect(h.shadow.querySelector(".hd-nm")!.textContent).toBe("Store Assistant");
+    expect(h.shadow.querySelector(".hd-nm")!.textContent).toBe("Maya");
     const ta = h.shadow.querySelector("textarea") as HTMLTextAreaElement;
     ta.value = "hello";
     h.shadow.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));

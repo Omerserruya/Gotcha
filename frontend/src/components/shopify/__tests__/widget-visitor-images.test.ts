@@ -133,11 +133,15 @@ describe("★★ the attach button is the server's and the host's, together", ()
     expect($(await boot({ images: { maxBytes: 5 * MB, types: ["text/html"] } }), "[data-act=attach]")).toBeNull();
   });
 
-  it("★★ both: a visible \"+\", named, and a picker that offers the camera or the photos (Omer, 02.12)", async () => {
+  it("★★ both: a visible photo icon (a \"+\" was 02.12; mockup 9, 15.12), named, and a picker that offers the camera or the photos (Omer, 02.12)", async () => {
     const h = await boot({ images: IMAGES });
     const btn = $(h, "[data-act=attach]")!;
     expect(btn.getAttribute("aria-label")).toBe("Attach an image");
-    expect(btn.querySelector("path")?.getAttribute("d")).toBe("M12 5v14M5 12h14");
+    // A picture frame (the GOTCHA look, the default); WhatsApp keeps its "+".
+    expect(btn.querySelector("rect")).not.toBeNull();
+    expect(btn.querySelector("path")?.getAttribute("d")).toBe("M21 16l-5-5-8 8");
+    // Inside the field, at its start: before the words.
+    expect(btn.nextElementSibling?.className).toBe("ta");
     const input = $(h, "input[type=file]")!;
     // image/* and NO capture: a forced capture would take the gallery away.
     expect(input.getAttribute("accept")).toBe("image/*");
@@ -188,7 +192,7 @@ describe("★★ choosing, checked with the server's own numbers", () => {
     await choose(h, file("shoe.png", "image/png"));
     ($(h, "[data-act=remove-image]") as HTMLButtonElement).click();
     expect($(h, ".drf")?.hidden).toBe(true);
-    expect($(h, "textarea")?.getAttribute("placeholder")).toBe("Ask us anything");
+    expect($(h, "textarea")?.getAttribute("placeholder")).toBe("Write a message…");
     expect(($(h, ".snd") as HTMLButtonElement).disabled).toBe(true);
   });
 });
