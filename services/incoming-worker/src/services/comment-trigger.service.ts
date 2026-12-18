@@ -29,7 +29,7 @@ import {
 import { generateOneShotReply } from "./ai-bot.service";
 import { decideComment, PRIVATE_REPLY_DAYS, type JudgeDecision } from "./comment-judge";
 import { hasButtonBranches } from "./button-branches";
-import { rememberOwnSend } from "./own-sends";
+import { rememberOwnSend, rememberOwnActivity } from "./own-sends";
 
 interface GraphNode {
   id: string;
@@ -54,6 +54,8 @@ interface CommentSendCtx {
   recipientPsid: string | null;
   /** The texts this walk sent the commenter by DM, in order (the thread's rows, the AI's context). */
   sent?: string[];
+  /** The tenant, for the "we just wrote to this customer" mark the Instagram echo check reads. */
+  tenantId?: string;
 }
 
 export async function processCommentTrigger(job: Job<IncomingCommentJob>): Promise<void> {
@@ -475,6 +477,7 @@ export interface CommentRunCtx {
 }
 
 async function runCommentFlow(args: WalkArgs): Promise<void> {
+  args.send.tenantId ??= args.tenantId;
   // Variables exposed to {{...}} interpolation for any send_message_* / set_variable
   // / condition_group nodes downstream of the trigger. Mirrors what flow
   // authors expect to be available on a comment trigger.
@@ -989,6 +992,13 @@ export function commentPostCaption(nodes: GraphNode[]): string {
 // All three return boolean so the walker can bail when Private Reply fails
 // (no PSID = no chance of resuming).
 
+/** One of our sends went out: its mid, and "we just wrote to this customer" (the echo check reads both). */
+async function rememberSend(send: CommentSendCtx, mid: string | null | undefined): Promise<void> {
+  if (!mid) return;
+  await rememberOwnSend(mid);
+  await rememberOwnActivity(send.tenantId ?? "", send.recipientPsid);
+}
+
 async function sendOutbound(send: CommentSendCtx, text: string): Promise<boolean> {
   const adapter = getOutboundAdapter(send.channel);
   if (!adapter) {
@@ -1014,7 +1024,7 @@ async function sendOutbound(send: CommentSendCtx, text: string): Promise<boolean
     }
     send.recipientPsid = result.recipientPsid;
     (send.sent ??= []).push(text);
-    await rememberOwnSend(result.messageId);
+    await rememberSend(send, result.messageId);
     console.log(
       `[comment-trigger] Private reply sent (${send.channel}, message=${result.messageId}, psid=${result.recipientPsid || "<none>"})`,
     );
@@ -1033,7 +1043,7 @@ async function sendOutbound(send: CommentSendCtx, text: string): Promise<boolean
     `[comment-trigger] Follow-up DM sent (${send.channel}, message=${extId || "<failed>"})`,
   );
   if (extId) (send.sent ??= []).push(text);
-  await rememberOwnSend(extId);
+  await rememberSend(send, extId);
   return Boolean(extId);
 }
 
@@ -1103,7 +1113,7 @@ async function sendOutboundWithButtons(
         const r = await adapter.sendPrivateReplyTemplate(send.credentials, send.channelAccountExternalId, send.commentId, shape.card, tplButtons);
         if (r) {
           send.recipientPsid = r.recipientPsid;
-          await rememberOwnSend(r.messageId);
+          await rememberSend(send, r.messageId);
           (send.sent ??= []).push(privateReplyText(bodyText, tplButtons));
           console.log(`[comment-trigger] Private reply (${shape.kind} template, ${tplButtons.length} button(s)) sent (${send.channel}, message=${r.messageId}, psid=${r.recipientPsid || "<none>"})`);
           return true;
@@ -1127,7 +1137,7 @@ async function sendOutboundWithButtons(
       try {
         const extId = await adapter.sendButtonsWithLinks(send.credentials, send.channelAccountExternalId, send.recipientPsid, bodyText, mixed);
         if (extId) {
-          await rememberOwnSend(extId);
+          await rememberSend(send, extId);
           (send.sent ??= []).push(privateReplyText(bodyText, mixed));
           console.log(`[comment-trigger] Follow-up with link buttons sent (${send.channel}, message=${extId})`);
           return true;
@@ -1169,7 +1179,7 @@ async function sendOutboundWithButtons(
     }
     send.recipientPsid = result.recipientPsid;
     (send.sent ??= []).push(bodyText);
-    await rememberOwnSend(result.messageId);
+    await rememberSend(send, result.messageId);
     console.log(
       `[comment-trigger] Private reply (with buttons) sent (${send.channel}, message=${result.messageId}, psid=${result.recipientPsid || "<none>"})`,
     );
@@ -1188,7 +1198,7 @@ async function sendOutboundWithButtons(
     `[comment-trigger] Follow-up interactive sent (${send.channel}, message=${extId || "<failed>"})`,
   );
   if (extId) (send.sent ??= []).push(bodyText);
-  await rememberOwnSend(extId);
+  await rememberSend(send, extId);
   return Boolean(extId);
 }
 
@@ -1245,7 +1255,7 @@ async function sendOutboundMedia(
   console.log(
     `[comment-trigger] ${mediaType} sent (${send.channel}, message=${extId || "<failed>"})`,
   );
-  await rememberOwnSend(extId);
+  await rememberSend(send, extId);
   return Boolean(extId);
 }
 

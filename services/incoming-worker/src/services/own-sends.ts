@@ -35,3 +35,33 @@ export async function isRememberedOwnSend(mid: string | null | undefined): Promi
     return false;
   }
 }
+
+/**
+ * The comment automation just wrote to this customer (2 minutes). An echo with the flow's own text counts as ours only
+ * inside it: an owner who pastes the same text by hand later (prod Shani Social 12-17, 34 to 70 minutes after the
+ * customer's tap) is a person answering.
+ */
+export const OWN_ACTIVITY_TTL_S = 120;
+const activityKey = (tenantId: string, customer: string) => `own-activity:${tenantId}:${customer}`;
+export async function rememberOwnActivity(tenantId: string, customer: string | null | undefined): Promise<void> {
+  const c = String(customer ?? "").trim();
+  if (!tenantId || !c) return;
+  try {
+    await Promise.race([
+      getRedis().set(activityKey(tenantId, c), "1", "EX", OWN_ACTIVITY_TTL_S),
+      new Promise((resolve) => setTimeout(resolve, 1500).unref?.()),
+    ]);
+  } catch {
+    /* the remembered mid still holds */
+  }
+}
+export async function hadOwnActivity(tenantId: string, customer: string | null | undefined): Promise<boolean> {
+  const c = String(customer ?? "").trim();
+  if (!tenantId || !c) return false;
+  try {
+    const v = await Promise.race([getRedis().get(activityKey(tenantId, c)), new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500).unref?.())]);
+    return v != null;
+  } catch {
+    return false;
+  }
+}

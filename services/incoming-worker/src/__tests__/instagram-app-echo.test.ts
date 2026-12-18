@@ -5,8 +5,9 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
  * (is_echo). It is saved as the business's message and the bot stops, as a reply from our inbox does. Instagram also
  * mirrors every message WE send: those must never count as a person.
  */
-const { prisma, publishEvent, recordHandover, remembered } = vi.hoisted(() => ({
+const { prisma, publishEvent, recordHandover, remembered, active } = vi.hoisted(() => ({
   remembered: new Set<string>(),
+  active: new Set<string>(),
   recordHandover: vi.fn(async (_input: any): Promise<any> => ({ id: "h1" })),
   prisma: {
     tenant: { findUnique: vi.fn() },
@@ -41,6 +42,7 @@ vi.mock("@chatcenter/shared", () => ({
 vi.mock("../services/own-sends", () => ({
   rememberOwnSend: async (mid: string) => void remembered.add(mid),
   isRememberedOwnSend: async (mid: string) => remembered.has(mid),
+  hadOwnActivity: async (t: string, c: string) => active.has(`${t}:${c}`),
 }));
 
 import { processOutboundEcho, isOwnInstagramSend, clearFlowTextCache, flowTextPieces } from "../services/outbound-echo.service";
@@ -72,6 +74,7 @@ describe("★ Instagram app echo", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     remembered.clear();
+    active.clear();
     clearFlowTextCache();
     prisma.chatbotFlow.findMany.mockResolvedValue([]);
     delete process.env.META_APP_ID;
@@ -152,7 +155,8 @@ describe("★ Instagram app echo", () => {
     expect(recordHandover).not.toHaveBeenCalled();
   });
 
-  it("★ P0 12-18: an echo whose text is the tenant's own automation message: not a person (with the links after it)", async () => {
+  it("★ P0 12-18: an echo whose text is the tenant's own automation message, right after the automation wrote: not a person", async () => {
+    active.add("t1:17840000000000001");
     prisma.chatbotFlow.findMany.mockResolvedValue([{ nodes: [{ id: "n1", type: "send_message", data: { text: "היוש!\nאיזה כיף! מצרפת לך קישורים לאתרים שכל כלה צריכה, {{first_name}} 🤍" } }] }]);
     await processOutboundEcho(job({ body: "היוש!\nאיזה כיף! מצרפת לך קישורים לאתרים שכל כלה צריכה, דנה 🤍\n\nלאתר https://example.com" }));
     expect(prisma.message.create).not.toHaveBeenCalled();
@@ -174,5 +178,12 @@ describe("★ Instagram app echo", () => {
 
   it("flowTextPieces: split at variables, short pieces and bare links left out", () => {
     expect(flowTextPieces([{ data: { text: "שלום {{name}}, הנה המדריך המלא שלנו לכלות", url: "https://x.co/a", b: ["כן"] } }])).toEqual(["הנה המדריך המלא שלנו לכלות"]);
+  });
+
+  it("★ the owner pasting the flow's own text by hand later (prod Shani 12-17, 34 to 70 min after the tap): a person", async () => {
+    prisma.chatbotFlow.findMany.mockResolvedValue([{ nodes: [{ data: { text: "הנה הקישור שהלוואי והיה לי אותו שהתחלתי" } }] }]);
+    prisma.message.findFirst.mockImplementation(async (a: any) => (a?.where?.metadata?.equals === "whatsapp_business_app" ? { id: "earlier" } : null));
+    await processOutboundEcho(job({ body: "הנה הקישור שהלוואי והיה לי אותו שהתחלתי❤ https://example.com" }));
+    expect(recordHandover).toHaveBeenCalledWith(expect.objectContaining({ conversationId: "c1", to: "human", reason: "human_replied" }));
   });
 });

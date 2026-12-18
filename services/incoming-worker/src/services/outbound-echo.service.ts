@@ -1,7 +1,7 @@
 import { Job } from "bullmq";
 import { prisma, OutboundEchoJob, publishEvent, decryptCredentials, isInboundExcluded, assignSoleMemberOnHandoff, recordHandover } from "@chatcenter/shared";
 import type { MediaFacts } from "../workers/incoming.worker";
-import { isRememberedOwnSend } from "./own-sends";
+import { isRememberedOwnSend, hadOwnActivity } from "./own-sends";
 import { awaitInboundNear, personWroteBefore, AUTO_ECHO_SOURCE, AUTO_ECHO_WAIT_MS, AUTO_ECHO_WAIT_EXISTING_MS } from "./auto-echo.service";
 
 /**
@@ -77,7 +77,8 @@ export function clearFlowTextCache(): void {
 
 /**
  * An echo whose text is one of the tenant's own automation messages (or holds one): the comment automation sent it
- * (a private reply has no row of ours to match by text, and its mid can come back before it is stored).
+ * (a private reply has no row of ours to match by text). Read only inside the two minutes after the automation wrote
+ * to this customer (isOwnInstagramSend): an owner pasting the flow's text by hand later is a person.
  */
 export async function isFlowText(tenantId: string, body: string, db: any = prisma): Promise<boolean> {
   const b = squeeze(body);
@@ -93,12 +94,12 @@ export async function isFlowText(tenantId: string, body: string, db: any = prism
 /**
  * Instagram mirrors EVERY message the business account sends, ours included (2026-12-15). An echo is ours when:
  * its mid is one we remembered at send time (the comment automation), its app is ours, its attachment is one only the
- * API sends (a template, buttons), its text is the tenant's own automation message, or this conversation has an
+ * API sends (a template, buttons), its text is the tenant's own automation message within two minutes of the automation writing to this customer, or this conversation has an
  * outbound row of ours from the last two minutes with the same text and no mid yet (the send had not returned when the
  * echo was read). The mid on a stored row is checked before this.
  */
 export async function isOwnInstagramSend(
-  echo: { appId?: string; body: string; timestamp: string; externalMessageId?: string },
+  echo: { appId?: string; body: string; timestamp: string; externalMessageId?: string; customerExternalId?: string },
   conversationId: string | null,
   db: any = prisma,
   env: NodeJS.ProcessEnv = process.env,
@@ -107,7 +108,7 @@ export async function isOwnInstagramSend(
   if (echo.appId && ourMetaAppIds(env).has(echo.appId)) return true;
   if (API_ONLY_ATTACHMENT.test(String(echo.body ?? "").trim())) return true;
   if (await isRememberedOwnSend(echo.externalMessageId)) return true;
-  if (tenantId && (await isFlowText(tenantId, echo.body, db))) return true;
+  if (tenantId && (await hadOwnActivity(tenantId, echo.customerExternalId)) && (await isFlowText(tenantId, echo.body, db))) return true;
   if (!conversationId) return false;
   const at = new Date(echo.timestamp).getTime();
   const row = await db.message.findFirst({

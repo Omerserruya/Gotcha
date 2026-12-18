@@ -33,7 +33,7 @@ vi.mock("../services/ai-bot.service", () => ({
   generateOneShotReply: vi.fn(async () => "AI says hi"),
   getBusinessHoursState: async () => ({ cfg: null, state: { configured: true, open: true, nextOpening: null, timezone: "UTC" } }),
 }));
-vi.mock("../services/own-sends", () => ({ rememberOwnSend: async (mid: string) => void H.remembered.push(mid), isRememberedOwnSend: async () => false }));
+vi.mock("../services/own-sends", () => ({ rememberOwnSend: async (mid: string) => void H.remembered.push(mid), rememberOwnActivity: async (t: string, c: string) => void H.remembered.push(`activity:${t}:${c}`), isRememberedOwnSend: async () => false, hadOwnActivity: async () => false }));
 vi.mock("../services/identity-link.service", () => ({ tryLinkIdentifierFromInbound: vi.fn() }));
 
 function m(row: any, where: any): boolean {
@@ -385,8 +385,10 @@ describe("★ Omer's comment flow on Instagram (2026-12-01): reply, Buttons with
     H.remembered = [];
     await processCommentTrigger(job());
     // The comment reply is public (not echoed as a DM); the private reply template is the one DM sent.
-    expect(H.remembered).toHaveLength(1);
+    expect(H.remembered).toHaveLength(2);
     expect(H.remembered[0]).toMatch(/^mid\.\d+$/);
+    // And "we just wrote to this customer", for the flow-text check on the echo (two minutes).
+    expect(H.remembered[1]).toBe(`activity:${T}:psid-dana`);
   });
   it("★ a tap on the button (postback, payload = its id) takes btn:yes and 'Go Ahead!' is sent", async () => {
     H.db.chatbotFlow = omer();
