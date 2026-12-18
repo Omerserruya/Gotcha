@@ -1,6 +1,7 @@
 import { Job } from "bullmq";
 import { prisma, OutboundEchoJob, publishEvent, decryptCredentials, isInboundExcluded, assignSoleMemberOnHandoff, recordHandover } from "@chatcenter/shared";
 import type { MediaFacts } from "../workers/incoming.worker";
+import { isRememberedOwnSend } from "./own-sends";
 import { awaitInboundNear, personWroteBefore, AUTO_ECHO_SOURCE, AUTO_ECHO_WAIT_MS, AUTO_ECHO_WAIT_EXISTING_MS } from "./auto-echo.service";
 
 /**
@@ -34,17 +35,79 @@ export function ourMetaAppIds(env: NodeJS.ProcessEnv = process.env): Set<string>
 export const OWN_SEND_WINDOW_MS = 2 * 60_000;
 
 /**
- * Instagram mirrors EVERY message the business account sends, ours included (2026-12-15). An echo is ours when its
- * app is ours, or when this conversation has an outbound row of ours from the last two minutes with the same text and
- * no mid yet (the send had not returned when the echo was read). The mid itself is checked before this.
+ * Attachment kinds the Instagram app cannot send, only the Send API: an echo of one is always ours (2026-12-18, prod
+ * P0 after R1216: the echo of a flow's send_buttons private reply, stored as "[template attachment]", took the
+ * conversation over and the waiting run never resumed on the click).
+ */
+export const API_ONLY_ATTACHMENT = /^\[(template|fallback|button|generic|carousel|quick_reply|postback)[^\]]*\]$/i;
+
+/** Text squeezed for comparison: whitespace collapsed, case folded. */
+const squeeze = (t: string) => String(t ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+
+/** Shortest piece of a flow's own text that counts as "this is the flow's message" (shorter ones are too common). */
+export const FLOW_TEXT_MIN = 16;
+
+/** Every text a tenant's automation flows hold, in pieces split at their {{variables}}, squeezed; cached a minute. */
+const flowTextCache = new Map<string, { at: number; texts: string[] }>();
+export function flowTextPieces(nodes: unknown): string[] {
+  const out: string[] = [];
+  const walk = (v: unknown) => {
+    if (typeof v === "string") {
+      for (const piece of v.split(/\{\{[^}]*\}\}/)) {
+        const t = squeeze(piece).replace(/^[\s,.:;!?]+|[\s,.:;!?]+$/g, "");
+        if (t.length >= FLOW_TEXT_MIN && !/^https?:\/\/\S+$/.test(t)) out.push(t);
+      }
+    } else if (Array.isArray(v)) v.forEach(walk);
+    else if (v && typeof v === "object") Object.values(v as Record<string, unknown>).forEach(walk);
+  };
+  walk(nodes);
+  return out;
+}
+async function tenantFlowTexts(tenantId: string, db: any): Promise<string[]> {
+  const hit = flowTextCache.get(tenantId);
+  if (hit && Date.now() - hit.at < 60_000) return hit.texts;
+  const flows: Array<{ nodes: unknown }> = await db.chatbotFlow.findMany({ where: { tenantId }, select: { nodes: true } });
+  const texts = [...new Set(flows.flatMap((f) => flowTextPieces(f.nodes)))];
+  flowTextCache.set(tenantId, { at: Date.now(), texts });
+  return texts;
+}
+export function clearFlowTextCache(): void {
+  flowTextCache.clear();
+}
+
+/**
+ * An echo whose text is one of the tenant's own automation messages (or holds one): the comment automation sent it
+ * (a private reply has no row of ours to match by text, and its mid can come back before it is stored).
+ */
+export async function isFlowText(tenantId: string, body: string, db: any = prisma): Promise<boolean> {
+  const b = squeeze(body);
+  if (b.length < FLOW_TEXT_MIN) return false;
+  try {
+    return (await tenantFlowTexts(tenantId, db)).some((t) => b.includes(t) || t.includes(b));
+  } catch (e: any) {
+    console.warn(`[incoming-worker] flow texts not read for the echo check: ${String(e?.message ?? e).slice(0, 120)}`);
+    return false;
+  }
+}
+
+/**
+ * Instagram mirrors EVERY message the business account sends, ours included (2026-12-15). An echo is ours when:
+ * its mid is one we remembered at send time (the comment automation), its app is ours, its attachment is one only the
+ * API sends (a template, buttons), its text is the tenant's own automation message, or this conversation has an
+ * outbound row of ours from the last two minutes with the same text and no mid yet (the send had not returned when the
+ * echo was read). The mid on a stored row is checked before this.
  */
 export async function isOwnInstagramSend(
-  echo: { appId?: string; body: string; timestamp: string },
+  echo: { appId?: string; body: string; timestamp: string; externalMessageId?: string },
   conversationId: string | null,
   db: any = prisma,
   env: NodeJS.ProcessEnv = process.env,
+  tenantId?: string,
 ): Promise<boolean> {
   if (echo.appId && ourMetaAppIds(env).has(echo.appId)) return true;
+  if (API_ONLY_ATTACHMENT.test(String(echo.body ?? "").trim())) return true;
+  if (await isRememberedOwnSend(echo.externalMessageId)) return true;
+  if (tenantId && (await isFlowText(tenantId, echo.body, db))) return true;
   if (!conversationId) return false;
   const at = new Date(echo.timestamp).getTime();
   const row = await db.message.findFirst({
@@ -116,7 +179,10 @@ export async function processOutboundEcho(job: Job<OutboundEchoJob>): Promise<vo
   });
 
   // Instagram: our own send, mirrored back. Never a person, never a takeover.
-  if (channel === "INSTAGRAM" && (await isOwnInstagramSend(echo, conversation?.id ?? null))) return;
+  if (channel === "INSTAGRAM" && (await isOwnInstagramSend(echo, conversation?.id ?? null, prisma, process.env, tenantId))) {
+    console.log(`[incoming-worker] Instagram echo of our own send, not a person (tenant ${tenantId})`);
+    return;
+  }
 
   // An automatic message from the app (its away or greeting message), not the
   // owner typing: it lands within seconds of the customer's inbound, before any

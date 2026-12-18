@@ -5,13 +5,15 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
  * (is_echo). It is saved as the business's message and the bot stops, as a reply from our inbox does. Instagram also
  * mirrors every message WE send: those must never count as a person.
  */
-const { prisma, publishEvent, recordHandover } = vi.hoisted(() => ({
+const { prisma, publishEvent, recordHandover, remembered } = vi.hoisted(() => ({
+  remembered: new Set<string>(),
   recordHandover: vi.fn(async (_input: any): Promise<any> => ({ id: "h1" })),
   prisma: {
     tenant: { findUnique: vi.fn() },
     message: { findFirst: vi.fn(), create: vi.fn() },
     conversation: { findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
     channelAccount: { findUnique: vi.fn(), findMany: vi.fn(async (): Promise<Array<{ id: string }>> => []) },
+    chatbotFlow: { findMany: vi.fn(async (): Promise<Array<{ nodes: unknown }>> => []) },
   },
   publishEvent: vi.fn().mockResolvedValue(undefined),
 }));
@@ -36,7 +38,13 @@ vi.mock("@chatcenter/shared", () => ({
   outgoingMessageQueue: { add: vi.fn() },
 }));
 
-import { processOutboundEcho, isOwnInstagramSend } from "../services/outbound-echo.service";
+vi.mock("../services/own-sends", () => ({
+  rememberOwnSend: async (mid: string) => void remembered.add(mid),
+  isRememberedOwnSend: async (mid: string) => remembered.has(mid),
+}));
+
+import { processOutboundEcho, isOwnInstagramSend, clearFlowTextCache, flowTextPieces } from "../services/outbound-echo.service";
+import { instagramInboundAdapter } from "@chatcenter/shared/src/channels/instagram.adapter";
 
 const job = (echo: Record<string, unknown> = {}) => ({
   name: "process-echo",
@@ -63,6 +71,9 @@ const created = () => prisma.message.create.mock.calls.map((c: any[]) => c[0].da
 describe("★ Instagram app echo", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    remembered.clear();
+    clearFlowTextCache();
+    prisma.chatbotFlow.findMany.mockResolvedValue([]);
     delete process.env.META_APP_ID;
     prisma.tenant.findUnique.mockResolvedValue({ status: "ACTIVE" });
     prisma.message.findFirst.mockResolvedValue(null);
@@ -112,5 +123,56 @@ describe("★ Instagram app echo", () => {
     const q = (db.message.findFirst.mock.calls as any[])[0][0].where;
     expect(q).toMatchObject({ conversationId: "c1", direction: "OUTBOUND", externalMessageId: null, body: "x" });
     expect(q.createdAt.gte.toISOString()).toBe("2026-12-15T09:58:00.000Z");
+  });
+
+  // The real case (prod 2026-12-17 07:55:06, Shani Social, flow cmx4jrq5k): a comment reply sent as a private reply
+  // with a button template; Meta's echo of it came back with no app id we know, no mid stored, and the text
+  // "[template attachment]". It took the conversation over and the waiting run never resumed on the click.
+  const REAL_TEMPLATE_ECHO = {
+    object: "instagram",
+    entry: [{ id: "17841400000000000", time: 1765958106000, messaging: [{
+      sender: { id: "17841400000000000" }, recipient: { id: "17840000000000001" }, timestamp: 1765958106064,
+      message: { mid: "aWdfZAG1faXRlbToxOklHTWVzc2FnZAUlEOjE3ODEXAMPLE", is_echo: true, attachments: [{ type: "template", payload: { template_type: "button", text: "היי אהובה! איזה כיף שאת כאן", buttons: [{ type: "postback", title: "כן", payload: "btn:yes" }] } }] },
+    }] }],
+  };
+
+  it("★ P0 12-18: the echo of our button template (the real payload): never a person, no row, no hand-over", async () => {
+    const [e] = instagramInboundAdapter.extractOutboundEchoes!(REAL_TEMPLATE_ECHO as any);
+    expect(e.content).toMatchObject({ type: "text", text: "[template attachment]" });
+    await processOutboundEcho(job({ externalMessageId: e.externalMessageId, body: e.content.text, timestamp: e.timestamp.toISOString() }));
+    expect(prisma.message.create).not.toHaveBeenCalled();
+    expect(recordHandover).not.toHaveBeenCalled();
+    expect(prisma.conversation.update).not.toHaveBeenCalled();
+  });
+
+  it("★ P0 12-18: the comment automation's private reply (its mid remembered at send time, no row of ours): not a person", async () => {
+    remembered.add("aWdfZAG1fECHO1");
+    await processOutboundEcho(job({ body: "היוש! איזה כיף! מצרפת לך קישורים לאתרים" }));
+    expect(prisma.message.create).not.toHaveBeenCalled();
+    expect(recordHandover).not.toHaveBeenCalled();
+  });
+
+  it("★ P0 12-18: an echo whose text is the tenant's own automation message: not a person (with the links after it)", async () => {
+    prisma.chatbotFlow.findMany.mockResolvedValue([{ nodes: [{ id: "n1", type: "send_message", data: { text: "היוש!\nאיזה כיף! מצרפת לך קישורים לאתרים שכל כלה צריכה, {{first_name}} 🤍" } }] }]);
+    await processOutboundEcho(job({ body: "היוש!\nאיזה כיף! מצרפת לך קישורים לאתרים שכל כלה צריכה, דנה 🤍\n\nלאתר https://example.com" }));
+    expect(prisma.message.create).not.toHaveBeenCalled();
+    expect(recordHandover).not.toHaveBeenCalled();
+  });
+
+  it("the owner's own words from the app still take the conversation over (the flows hold other texts)", async () => {
+    prisma.chatbotFlow.findMany.mockResolvedValue([{ nodes: [{ data: { text: "היוש! איזה כיף! מצרפת לך קישורים לאתרים" } }] }]);
+    prisma.message.findFirst.mockImplementation(async (a: any) => (a?.where?.metadata?.equals === "whatsapp_business_app" ? { id: "earlier" } : null));
+    await processOutboundEcho(job({ body: "אני בודקת לך בנתיים אהובה אם יש צפי לחזרה למלאי" }));
+    expect(recordHandover).toHaveBeenCalledWith(expect.objectContaining({ conversationId: "c1", to: "human", reason: "human_replied" }));
+  });
+
+  it("an owner's shared post or story from the app is not an API-only attachment: still a person", async () => {
+    prisma.message.findFirst.mockImplementation(async (a: any) => (a?.where?.metadata?.equals === "whatsapp_business_app" ? { id: "earlier" } : null));
+    await processOutboundEcho(job({ body: "[ig_story attachment]" }));
+    expect(recordHandover).toHaveBeenCalled();
+  });
+
+  it("flowTextPieces: split at variables, short pieces and bare links left out", () => {
+    expect(flowTextPieces([{ data: { text: "שלום {{name}}, הנה המדריך המלא שלנו לכלות", url: "https://x.co/a", b: ["כן"] } }])).toEqual(["הנה המדריך המלא שלנו לכלות"]);
   });
 });

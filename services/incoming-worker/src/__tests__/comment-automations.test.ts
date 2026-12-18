@@ -25,6 +25,7 @@ const H = vi.hoisted(() => ({
   failGeneric: false,
   linkButtons: false as boolean | "refuse",
   queued: [] as any[],
+  remembered: [] as string[],
 }));
 
 vi.mock("../services/ai-bot.service", () => ({
@@ -32,6 +33,7 @@ vi.mock("../services/ai-bot.service", () => ({
   generateOneShotReply: vi.fn(async () => "AI says hi"),
   getBusinessHoursState: async () => ({ cfg: null, state: { configured: true, open: true, nextOpening: null, timezone: "UTC" } }),
 }));
+vi.mock("../services/own-sends", () => ({ rememberOwnSend: async (mid: string) => void H.remembered.push(mid), isRememberedOwnSend: async () => false }));
 vi.mock("../services/identity-link.service", () => ({ tryLinkIdentifierFromInbound: vi.fn() }));
 
 function m(row: any, where: any): boolean {
@@ -377,6 +379,14 @@ describe("★ Omer's comment flow on Instagram (2026-12-01): reply, Buttons with
     // Its own timeout (a day), inside Meta's 24 h bridge.
     expect(H.queued[0].data).toMatchObject({ resumeNodeId: "b", timeout: true });
     expect(H.queued[0].opts.delay).toBe(Math.min(1440 * 60_000, COMMENT_BRIDGE_WAIT_MAX_MS));
+  });
+  it("★ P0 12-18: the private reply's Meta id is remembered at send time, so its echo is never read as a person", async () => {
+    H.db.chatbotFlow = omer();
+    H.remembered = [];
+    await processCommentTrigger(job());
+    // The comment reply is public (not echoed as a DM); the private reply template is the one DM sent.
+    expect(H.remembered).toHaveLength(1);
+    expect(H.remembered[0]).toMatch(/^mid\.\d+$/);
   });
   it("★ a tap on the button (postback, payload = its id) takes btn:yes and 'Go Ahead!' is sent", async () => {
     H.db.chatbotFlow = omer();
