@@ -46,16 +46,21 @@ CLASSES = {
 # ---------------------------------------------------------------- lexicons
 HAND_LINE = re.compile(r"מעביר(?:ים|ה)? אות|נציג(?:ה)? (?:אנושי|יחזור|תחזור|יחזרו)|יחזרו אליך|נעביר לצוות|הצוות יחזור|a (?:team member|person) will")
 NEED_HUMAN = [
+    ("asked_for_person", re.compile(r"נציג|לדבר עם (?:מישהו|בן אדם|אדם)|לשוחח עם|ליצ(?:ו)?ר (?:איתי )?קשר|קשר טלפו|טלפנוי|מה (?:ה)?טלפון שלכם|מספר הטלפון שלכם|speak to (?:a )?(?:person|human|agent)")),
+    ("missing_confirmation", re.compile(r"לא קיבלתי (?:אישור|קישור|חשבונית)|מחכה כבר|ממתינה כבר|ממתין כבר")),
     ("callback", re.compile(r"תחזרו אלי|שיחזרו אלי|תתקשרו|להתקשר אלי|שיתקשרו|חזרה טלפונית|שיחה טלפונית|call me( back)?")),
     ("pickup_today", re.compile(r"(?:אגיע|נגיע|אבוא|אעבור).{0,40}(?:לאסוף|איסוף)|(?:לאסוף|איסוף).{0,30}היום")),
     ("order_cancel", re.compile(r"לבטל (?:את )?ה?הזמנה|ביטול (?:ה)?הזמנה|cancel (?:my )?order")),
     ("order_change", re.compile(r"לשנות (?:את )?(?:ה?הזמנה|ה?כתובת|ה?מידה)|להחליף (?:את )?ה?(?:מידה|צבע) בהזמנה")),
     ("refund", re.compile(r"החזר כספי|זיכוי|להחזיר את הכסף|refund")),
-    ("damage", re.compile(r"הגיע (?:שבור|פגום|הרוס|קרוע)|נשבר|שבור|פגום|קרוע|damaged|broken")),
+    ("damage", re.compile(r"הגיע(?:ה)? (?:שבור|פגומ|הרוס|קרוע|סדוק)|סדוק|פגומה|נשבר|שבור|פגום|קרוע|damaged|broken")),
     ("complaint", re.compile(r"הפסדתם|שערורי|לא מקצועי|חוצפה|מאוכזב|נמאס לי|גרוע|disappointed|unacceptable")),
 ]
 SMALL_TALK = re.compile(r"^(?:היי+|הי+|שלום|בוקר טוב|ערב טוב|תודה(?: רבה)?|מעולה|סבבה|אחלה|יופי|מושלם|בשמחה|thanks?|thank you|ok|אוקי|👍|❤️|🙏|[\s!.,?]*)[\s!.,?:)]*$", re.I)
-EMOJI_ONLY = re.compile(r"^[\s\W\u200d\ufe0f\U0001F000-\U0001FAFF\u2600-\u27BF]+$")
+EMOJI_ONLY = re.compile(r"^[\s!?.,\u200d\ufe0f\U0001F000-\U0001FAFF\u2600-\u27BF]+$")
+IDENTIFIER_ONLY = re.compile(r"^[\s#\d+\-()<>.@\w]*(?:#######|<email>|\d{7,}|@)[\s#\d+\-()<>.@\w]*$")
+EN_LEAK = re.compile(r"[\u0590-\u05FF]-[a-z]{2,}\b|\b[a-z]{2,}-[\u0590-\u05FF]")
+INFRA_ESC = ("agent_paused", "ai_service_failure")
 END_LINE = re.compile(r"תודה|תודה רבה|ביי|להתראות|מעולה|סגור|אחלה|thanks|bye", re.I)
 NOT_CARRIED = re.compile(r"לא מופיע(?:ים|ה|ות)? (?:כאן|פה)|אין לנו (?:את ה|כזה|כזו|כאלה|את זה|במלאי|בקטלוג)|לא מחזיקים|לא קיים אצלנו|לא מופיע(?:ים|ה)? (?:אצלנו|בקטלוג|בחנות|באתר|בין)|לא מצאתי|אין במלאי|לא נמצא(?:ו|ה)?|אין כרגע|we don'?t (?:carry|have|stock)|not available in our")
 CATALOGUE_TOOL = re.compile(r"search_products|list_products|get_product|product_variations|catalog|catalogue")
@@ -113,6 +118,9 @@ class Turn:
     now_iso: str | None = None
     open_now: bool | None = None
     traced: bool = True
+    esc: str | None = None  # messages.metadata.escalationCase of the hand-over line, when exported
+    owner_question: str | None = None
+    soft: list[str] = field(default_factory=list)  # soft metrics, never a zero-fault finding
     after: list[dict] = field(default_factory=list)  # the messages after this reply, until the next inbound
     before: list[dict] = field(default_factory=list)  # AI messages sent between the inbound and this reply (cards first)
 
@@ -130,7 +138,8 @@ def v3_turn(r: dict, inbound: list[str]) -> Turn:
     t = r.get("trace") or {}
     body = r.get("body") or ""
     handed = bool(HAND_LINE.search(body)) or t.get("outcome") == "handoff"
-    flags = [k for k in ("notStatedCut", "lastGateCut", "cardTalkCut", "emojiCut", "salvaged", "voiceFixed") if t.get(k)]
+    flags = [k for k in ("notStatedCut", "lastGateCut", "cardTalkCut", "salvaged") if t.get(k)]
+    soft = [k for k in ("emojiCut", "voiceFixed") if t.get(k)]
     if t.get("tooLong") and not t.get("lengthAccepted"):
         flags.append("tooLong")
     tools = [{"name": x.get("tool", ""), "ok": x.get("outcome") in ("ok", "empty"), "results": (0 if x.get("outcome") == "empty" else (1 if x.get("outcome") == "ok" else None)), "error": None if x.get("outcome") in ("ok", "empty") else x.get("outcome")} for x in (t.get("tools") or [])]
@@ -139,6 +148,7 @@ def v3_turn(r: dict, inbound: list[str]) -> Turn:
         engine="v3", status="handoff" if handed else "continue",
         handoff_reason=(t.get("handoffWhy") or ("edge" if handed and not t else None)),
         wanted_handoff=t.get("handoffDroppedForAnswer"), tools=tools, gate_flags=flags, traced=bool(t),
+        esc=r.get("esc"), soft=soft,
     )
 
 
@@ -160,6 +170,7 @@ def v4_turn(tr: dict, base: Turn | None, conv_tenant: str, channel: str, inbound
         tools=tools, draft=out.get("reply"), claims=out.get("claims") or [], commitments=out.get("commitments") or [],
         awaiting=fin.get("awaitingCustomer"), close_after=fin.get("closeAfterMinutes"),
         now_iso=ctx.get("now"), open_now=ctx.get("openNow"), traced=True,
+        owner_question=fin.get("ownerQuestion") or out.get("owner_question"),
     )
 
 
@@ -247,8 +258,10 @@ def check(t: Turn) -> list[Finding]:
     add = lambda c, ev: f.append(Finding(c, t.conv, t.tenant, t.at, mask(ev)[:300]))
 
     # 9: no trace
-    if not t.traced:
+    if not t.traced and not (t.esc and t.esc.startswith(INFRA_ESC)):
         add(9, f"AI reply with no trace: {reply[:80]!r}")
+    if t.esc and t.esc.startswith(INFRA_ESC):
+        add(9, f"infra hand-over ({t.esc}): the AI did not run")
 
     # 1: needed hand-over dropped
     if t.status != "handoff":
@@ -260,10 +273,17 @@ def check(t: Turn) -> list[Finding]:
                     add(1, f"needs a person ({kind}), no hand-over | in: {inb[:80]!r} | out: {reply[:80]!r}")
                     break
 
+    if t.engine == "v4" and t.policy_rule == "missing_fact" and t.status != "handoff" and not t.owner_question:
+        add(1, f"missing fact with no owner question (the customer is left without a follow-up) | in: {inb[:80]!r}")
+
     # 2: needless hand-over
-    if t.status == "handoff":
+    esc = t.esc or ""
+    excused = esc.startswith(("owner rule", "owner_rule", "the customer asked")) or esc.startswith(INFRA_ESC)
+    if t.status == "handoff" and not excused:
         last = (t.inbound[-1] if t.inbound else "").strip()
-        if last and (SMALL_TALK.match(last) or EMOJI_ONLY.match(last)):
+        if last and IDENTIFIER_ONLY.match(last) and not SMALL_TALK.match(last):
+            pass  # a phone, an order number or an email: the customer answered a question, not small talk
+        elif last and (SMALL_TALK.match(last) or EMOJI_ONLY.match(last)):
             add(2, f"hand-over on small talk: {last[:60]!r}")
         elif not any(rx.search(inb) for _, rx in NEED_HUMAN) and (t.handoff_reason or "").startswith(("missing_fact", "edge", "nothing known")):
             searched = any(x["name"] in ("search_knowledge",) or CATALOGUE_TOOL.search(x["name"]) for x in t.tools)
@@ -286,8 +306,10 @@ def check(t: Turn) -> list[Finding]:
     if reply:
         if CUT_START.match(reply.strip()):
             add(4, f"starts mid-thought: {reply[:80]!r}")
-        if NOT_STATED.search(reply):
+        if NOT_STATED.search(reply) and not t.owner_question and t.status != "handoff":
             add(4, f"'not stated' residue: {reply[:80]!r}")
+        if EN_LEAK.search(reply):
+            add(4, f"an English word glued into Hebrew: {EN_LEAK.search(reply).group(0)!r}")
         if t.gate_flags:
             add(4, f"v3 gate rewrote the reply ({','.join(t.gate_flags)}): {reply[:80]!r}")
         if t.draft and t.draft.strip() != reply.strip() and t.status != "handoff":
@@ -438,6 +460,10 @@ def main() -> int:
             print(f"    {ten}: {len(ys)}")
             for y in ys[: a.show]:
                 print(f"        {y.conv} {y.at}  {y.evidence}")
+
+    soft = collections.Counter(k for t in turns for k in t.soft)
+    if soft:
+        print(f"\nsoft (not zero-fault): voice altered by code: {dict(soft)}")
 
     rc = 0
     if a.fixtures:
