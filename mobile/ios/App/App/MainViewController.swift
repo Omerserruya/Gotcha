@@ -11,6 +11,8 @@ class MainViewController: CAPBridgeViewController {
     /// Under the web view, between where the page ends and the screen's edge.
     private let bottomStrip = UIView()
     private var webBottom: NSLayoutConstraint?
+    /// The web view holds its uiDelegate weakly: the gate lives as long as this controller.
+    private var mediaCaptureGate: MediaCaptureGate?
 
     /// How much of the bottom safe area the page keeps clear of: half of it.
     /// The whole of it (builds 3 and 4, 34pt on a Face ID iPhone) lifted the
@@ -20,6 +22,12 @@ class MainViewController: CAPBridgeViewController {
 
     override open func capacitorDidLoad() {
         bridge?.registerPluginInstance(NavigationPolicyPlugin())
+        bridge?.registerPluginInstance(GotchaVoicePlugin())
+        if let web = webView, let inner = web.uiDelegate, let appURL = bridge?.config.serverURL {
+            let gate = MediaCaptureGate(inner: inner, appURL: appURL)
+            mediaCaptureGate = gate
+            web.uiDelegate = gate
+        }
         let content = webView?.configuration.userContentController
         content?.addUserScript(
             WKUserScript(source: Self.viewportScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
@@ -217,5 +225,54 @@ private final class EdgeColorHandler: NSObject, WKScriptMessageHandler {
         let edge = String(body[..<bar])
         let css = String(body[body.index(after: bar)...])
         DispatchQueue.main.async { [weak owner] in owner?.setEdgeColor(edge: edge, css: css) }
+    }
+}
+
+/// ★ The microphone, for the in-app phone (Omer, 2026-12-13): only the app's own
+/// origin, and only the microphone.
+///
+/// Capacitor's delegation handler answers `.grant` to every origin and every
+/// capture type. This gate stands in front of it as the web view's uiDelegate:
+/// it answers the media-capture question itself and forwards everything else
+/// (alerts, confirms, new windows) to Capacitor's handler untouched. `.grant`
+/// only skips WebKit's own per-site prompt; iOS still asks once for the
+/// microphone (NSMicrophoneUsageDescription) the first time a call starts.
+final class MediaCaptureGate: NSObject, WKUIDelegate {
+    private let inner: WKUIDelegate
+    private let appURL: URL
+
+    init(inner: WKUIDelegate, appURL: URL) {
+        self.inner = inner
+        self.appURL = appURL
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+        initiatedByFrame frame: WKFrameInfo,
+        type: WKMediaCaptureType,
+        decisionHandler: @escaping (WKPermissionDecision) -> Void
+    ) {
+        decisionHandler(Self.allows(origin: origin, frameIsMain: frame.isMainFrame, type: type, appURL: appURL) ? .grant : .deny)
+    }
+
+    /// The page the shell loads (server.url): https, same host, default port; the
+    /// main frame; the microphone alone.
+    static func allows(origin: WKSecurityOrigin, frameIsMain: Bool, type: WKMediaCaptureType, appURL: URL) -> Bool {
+        guard type == .microphone, frameIsMain else { return false }
+        guard origin.protocol == "https", appURL.scheme == "https" else { return false }
+        guard let host = appURL.host, origin.host.caseInsensitiveCompare(host) == .orderedSame else { return false }
+        // WebKit reports a default port as 0; URL reports it as nil.
+        let originPort = origin.port == 0 ? 443 : origin.port
+        return originPort == (appURL.port ?? 443)
+    }
+
+    // Everything this gate does not answer goes to Capacitor's handler.
+    override func responds(to aSelector: Selector!) -> Bool {
+        super.responds(to: aSelector) || inner.responds(to: aSelector)
+    }
+
+    override func forwardingTarget(for aSelector: Selector!) -> Any? {
+        inner.responds(to: aSelector) ? inner : super.forwardingTarget(for: aSelector)
     }
 }

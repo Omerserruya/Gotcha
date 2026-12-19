@@ -7,7 +7,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-        // Override point for customization after application launch.
+        // ★ Incoming calls (13.12): PushKit must be listening before the first
+        // VoIP push of this launch is delivered (VoiceCalls.swift).
+        VoiceCalls.shared.start()
         return true
     }
 

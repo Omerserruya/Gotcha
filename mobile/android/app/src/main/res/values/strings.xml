@@ -4,4 +4,13 @@
     <string name="title_activity_main">GOTCHA</string>
     <string name="package_name">il.co.gotcha.app</string>
     <string name="custom_url_scheme">gotcha</string>
+    <!-- Incoming calls (13.12). PENDING Omer's approval of the copy. -->
+    <string name="calls_channel">שיחות נכנסות</string>
+    <string name="calls_channel_ongoing">שיחה פעילה</string>
+    <string name="calls_incoming">שיחה נכנסת</string>
+    <string name="calls_incoming_on">שיחה נכנסת · %1$s</string>
+    <string name="calls_answer">מענה</string>
+    <string name="calls_decline">דחייה</string>
+    <string name="calls_ongoing">בשיחה</string>
+    <string name="calls_hangup">ניתוק</string>
 </resources>

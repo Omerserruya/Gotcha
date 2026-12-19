@@ -1,8 +1,11 @@
 package il.co.gotcha.app;
 
+import android.content.Intent;
+import android.os.Build;
 import android.os.Bundle;
 import android.webkit.CookieManager;
 import com.getcapacitor.BridgeActivity;
+import il.co.gotcha.app.voice.GotchaVoicePlugin;
 
 public class MainActivity extends BridgeActivity {
 
@@ -10,10 +13,31 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         // Local plugins must be registered BEFORE super.onCreate() builds the bridge.
         registerPlugin(NavigationPolicyPlugin.class);
+        registerPlugin(GotchaVoicePlugin.class);
         super.onCreate(savedInstanceState);
+        onCallIntent(getIntent());
         // The image button opens the gallery (GotchaWebChromeClient). Set here,
         // in onCreate, because it registers activity-result launchers.
         getBridge().getWebView().setWebChromeClient(new GotchaWebChromeClient(getBridge()));
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        onCallIntent(intent);
+    }
+
+    /**
+     * A ring's full-screen intent or its Answer opened the app: show it over the
+     * lock screen and wake the screen, and hand an Answer to the call (13.12).
+     */
+    private void onCallIntent(Intent intent) {
+        if (!GotchaVoicePlugin.isCallIntent(intent)) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true);
+            setTurnScreenOn(true);
+        }
+        GotchaVoicePlugin.handleIntent(getApplicationContext(), intent);
     }
 
     /*

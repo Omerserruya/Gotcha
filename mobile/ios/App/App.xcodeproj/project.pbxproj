@@ -18,6 +18,9 @@
 		9582B6832FE993A70072D4E8 /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9582B6822FE993A50072D4E8 /* SceneDelegate.swift */; };
 		A1C0DE010000000000000002 /* NavigationPolicyPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE010000000000000001 /* NavigationPolicyPlugin.swift */; };
 		A1C0DE010000000000000004 /* MainViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE010000000000000003 /* MainViewController.swift */; };
+		A1C0DE020000000000000002 /* VoiceCalls.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE020000000000000001 /* VoiceCalls.swift */; };
+		A1C0DE020000000000000004 /* GotchaVoicePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE020000000000000003 /* GotchaVoicePlugin.swift */; };
+		A1C0DE020000000000000007 /* TwilioVoice in Frameworks */ = {isa = PBXBuildFile; productRef = A1C0DE020000000000000006 /* TwilioVoice */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -34,6 +37,8 @@
 		958DCC722DB07C7200EA8C5F /* debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = debug.xcconfig; path = ../debug.xcconfig; sourceTree = SOURCE_ROOT; };
 		A1C0DE010000000000000001 /* NavigationPolicyPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavigationPolicyPlugin.swift; sourceTree = "<group>"; };
 		A1C0DE010000000000000003 /* MainViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainViewController.swift; sourceTree = "<group>"; };
+		A1C0DE020000000000000001 /* VoiceCalls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceCalls.swift; sourceTree = "<group>"; };
+		A1C0DE020000000000000003 /* GotchaVoicePlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GotchaVoicePlugin.swift; sourceTree = "<group>"; };
 		A1C0DE010000000000000005 /* App.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = App.entitlements; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -43,6 +48,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				4D22ABE92AF431CB00220026 /* CapApp-SPM in Frameworks */,
+				A1C0DE020000000000000007 /* TwilioVoice in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -74,6 +80,8 @@
 				504EC3071FED79650016851F /* AppDelegate.swift */,
 				A1C0DE010000000000000003 /* MainViewController.swift */,
 				A1C0DE010000000000000001 /* NavigationPolicyPlugin.swift */,
+				A1C0DE020000000000000001 /* VoiceCalls.swift */,
+				A1C0DE020000000000000003 /* GotchaVoicePlugin.swift */,
 				A1C0DE010000000000000005 /* App.entitlements */,
 				504EC30B1FED79650016851F /* Main.storyboard */,
 				504EC30E1FED79650016851F /* Assets.xcassets */,
@@ -103,6 +111,7 @@
 			name = App;
 			packageProductDependencies = (
 				4D22ABE82AF431CB00220026 /* CapApp-SPM */,
+				A1C0DE020000000000000006 /* TwilioVoice */,
 			);
 			productName = App;
 			productReference = 504EC3041FED79650016851F /* App.app */;
@@ -135,6 +144,7 @@
 			mainGroup = 504EC2FB1FED79650016851F;
 			packageReferences = (
 				D4C12C0A2AAA248700AAC8A2 /* XCLocalSwiftPackageReference "CapApp-SPM" */,
+				A1C0DE020000000000000005 /* XCRemoteSwiftPackageReference "twilio-voice-ios" */,
 			);
 			productRefGroup = 504EC3051FED79650016851F /* Products */;
 			projectDirPath = "";
@@ -170,6 +180,8 @@
 				9582B6832FE993A70072D4E8 /* SceneDelegate.swift in Sources */,
 				A1C0DE010000000000000004 /* MainViewController.swift in Sources */,
 				A1C0DE010000000000000002 /* NavigationPolicyPlugin.swift in Sources */,
+				A1C0DE020000000000000002 /* VoiceCalls.swift in Sources */,
+				A1C0DE020000000000000004 /* GotchaVoicePlugin.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -310,6 +322,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = App/App.entitlements;
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				INFOPLIST_FILE = App/Info.plist;
@@ -333,6 +346,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = App/App.entitlements;
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				INFOPLIST_FILE = App/Info.plist;
@@ -380,11 +394,27 @@
 		};
 /* End XCLocalSwiftPackageReference section */
 
+/* Begin XCRemoteSwiftPackageReference section */
+		A1C0DE020000000000000005 /* XCRemoteSwiftPackageReference "twilio-voice-ios" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/twilio/twilio-voice-ios";
+			requirement = {
+				kind = exactVersion;
+				version = 7.0.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
 /* Begin XCSwiftPackageProductDependency section */
 		4D22ABE82AF431CB00220026 /* CapApp-SPM */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = D4C12C0A2AAA248700AAC8A2 /* XCLocalSwiftPackageReference "CapApp-SPM" */;
 			productName = "CapApp-SPM";
+		};
+		A1C0DE020000000000000006 /* TwilioVoice */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A1C0DE020000000000000005 /* XCRemoteSwiftPackageReference "twilio-voice-ios" */;
+			productName = TwilioVoice;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
