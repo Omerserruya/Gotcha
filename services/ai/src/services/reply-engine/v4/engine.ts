@@ -391,7 +391,11 @@ async function runTurn(input: V4TurnInput, d: V4Deps, trace: V4Trace, lane: Stat
       const t: V4ToolCall = { id, tool: final.tool, ok, retried: !!second, ms: (final as any).ms ?? 0, results: search ? results : null, ...(searchState ? { searchState } : {}), error: code, action };
       trace.tools.push(t);
       sources.set(id, { id, kind: "tool", text: String(final.content ?? ""), ok, action, search, results: search ? results : null, searchState });
-      const note = ok ? "" : "\n(This lookup failed twice. Tell the customer you could not check it right now; it rules nothing out. Never say it is not there.)";
+      // The search's state, in words the model can act on (the keyed summary alone does not say it).
+      const note = !ok ? "\n(This lookup failed twice. Tell the customer you could not check it right now; it rules nothing out. Never say it is not there.)"
+        : searchState === "miss" ? `\n(The store answered: ${results ?? "some"} products came back, none of them is what was asked for. You may say we do not carry it (claim not_carried with this source), and offer the closest product from these results only if one truly fits. No owner question for this.)`
+        : searchState === "empty" ? "\n(The store answered: no products match. You may say we do not carry it (claim not_carried with this source). No owner question for this.)"
+        : "";
       return { callId: r.callId, content: `[${id}] ${String(final.content ?? "")}${note}` };
     });
   };
@@ -488,11 +492,16 @@ async function runTurn(input: V4TurnInput, d: V4Deps, trace: V4Trace, lane: Stat
     reply = handoffLine(locale, { openNow: eta?.openNow ?? true, nextOpeningText });
   }
   if (policy.action === "owner_question" && !ownerQuestion) ownerQuestion = incoming.slice(0, 500);
+  // A lookup that failed even after its retry: the customer was told it could not be checked, so someone must follow
+  // up. Unless a person takes over, the owner is always asked (Supervisor 12-19, row cmxuolggx: no follow-up).
+  const lookupFailed = trace.tools.some((t) => !t.ok && !t.action);
+  if (lookupFailed && policy.action !== "handoff" && !ownerQuestion) ownerQuestion = incoming.slice(0, 500);
   trace.policy = policy;
 
   // ── Final ──
   const status: V4TurnResult["status"] = policy.action === "handoff" ? "handoff"
     : output.status === "handoff" ? "continue"
+    : output.status === "resolved" && ownerQuestion ? "continue" // an open owner question is not resolved
     : output.status;
   const resolvedOk = status === "resolved";
   const awaiting = status === "continue" && !smallTalk && !bye && output.awaiting_customer;
