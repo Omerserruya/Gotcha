@@ -5229,6 +5229,9 @@ describe("\"we don't have it\" only on a search that ran (AMITTA prod 12-14 09:4
     const r = await runV3Turn(say(ASK), d);
     expect(r.reply).toMatch(/לא מצאתי/);
     expect(r.trace.reasked).toBe(false);
+  });
+});
+
 
 describe("★ what goes with it on v3 (Supervisor 12-14: the complementary tool on every channel, behind the tenant's toggle)", () => {
   // The model asks the complementary tool; the runner is the engine's own runAdapterTool, as the live one calls it.
