@@ -55,6 +55,8 @@ import {
   WEBCHAT_COPY,
   releasePrimaryIfRemoved,
   writeAudit,
+  readSiteChatFacts,
+  siteChatRefusalOf,
 } from "@chatcenter/shared";
 import { startPageSession, readPageSession, endPageSession, type PageCandidate } from "../services/messenger/page-session";
 
@@ -2859,6 +2861,17 @@ router.post("/webchat/create", authenticate, resolveTenant, requirePermission("c
     // its id is in the customer's embed code. PENDING, as a fresh create, since
     // /bootstrap and /init (ai embedded-chat) accept only PENDING or CONNECTED
     // and flip PENDING to CONNECTED on the first real load (2026-10-10).
+    // One site chat per workspace (2026-12-16): bringing the web chat back, or making it, while another site chat
+    // is on - or on a Shopify workspace, which uses the app embed - is refused with what to do instead.
+    const turningOn = !existing || existing.connectionStatus === "DISCONNECTED";
+    if (turningOn) {
+      const refusal = siteChatRefusalOf(await readSiteChatFacts(prisma, req.tenantId!), { channel: "WEBCHAT", accountId: existing?.id ?? null });
+      if (refusal) {
+        res.status(409).json(refusal);
+        return;
+      }
+    }
+
     if (existing && existing.connectionStatus === "DISCONNECTED") {
       const revived = await prisma.channelAccount.update({
         where: { id: existing.id },

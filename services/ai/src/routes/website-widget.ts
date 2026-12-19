@@ -15,11 +15,13 @@ import {
   POWERED_BY_LOCKED_CODE,
   WEBCHAT_NAME_SOURCES,
   handleEntitlementError,
+  SiteChatRefusedError,
 } from "@chatcenter/shared";
 import { getWidget, putWidget, installOf, WidgetInputError, connectedWooStore, type WidgetSettings } from "../services/website-widget.service";
 import { storeCoupons, personalCouponIds } from "../services/widget-promotions.service";
 import { resolveWooCurrency } from "../services/discovery-integration.service";
 import { readAssignment, writeAssignment, AssignmentError } from "../services/widget-assignment.service";
+import { switchSiteChat, SiteChatSwitchError } from "../services/site-chat.service";
 
 const router = Router();
 
@@ -103,6 +105,29 @@ router.put("/", requirePermission("channels:manage:update"), async (req: Request
     if (handleEntitlementError(err, res)) return;
     console.error("[website-widget] put failed:", (err as Error)?.message);
     res.status(500).json({ error: "Could not save the widget" });
+  }
+});
+
+/**
+ * POST /site-chat/switch { accountId } | { channel: "WEBCHAT" } - make one site chat the workspace's one (contract
+ * v1.1, 2026-12-16). 200 { data: { siteChat, cleanup } }; idempotent. 409 site_chat_shopify_app_embed for the web
+ * chat on a Shopify workspace; 404 site_chat_not_found; 422 site_chat_not_ready; 400 site_chat_switch_invalid.
+ */
+router.post("/site-chat/switch", requirePermission("channels:manage:update"), async (req: Request & { tenantId?: string }, res: Response) => {
+  try {
+    const actorId = (req as any).user?.userId ?? null;
+    res.json({ data: await switchSiteChat(req.tenantId!, actorId, req.body ?? {}) });
+  } catch (err) {
+    if (err instanceof SiteChatRefusedError) {
+      res.status(409).json(err.body);
+      return;
+    }
+    if (err instanceof SiteChatSwitchError) {
+      res.status(err.status).json({ error: err.code, code: err.code });
+      return;
+    }
+    console.error("[website-widget] site chat switch failed:", (err as Error)?.message);
+    res.status(500).json({ error: "Could not switch the site chat" });
   }
 });
 

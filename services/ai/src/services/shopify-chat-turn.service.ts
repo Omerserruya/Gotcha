@@ -21,7 +21,8 @@ import {
   type SendShopifyProductsResult,
   type StorefrontContext,
 } from "@chatcenter/shared";
-import { prisma } from "@chatcenter/shared";
+import { prisma, normalizeWebchatConfig, normalizeShopifyLiveChatConfig, defaultShopifyLiveChatConfig } from "@chatcenter/shared";
+import { connectedWooStore } from "./website-widget.service";
 import {
   loadChannelForConversation,
   isProductMessagingAllowed,
@@ -59,7 +60,7 @@ export async function prepareShopifyTurn(opts: {
   conversationId: string;
 }): Promise<ShopifyTurn | null> {
   const found = await loadChannelForConversation(opts.tenantId, opts.conversationId);
-  if (!found) return null;
+  if (!found) return prepareWebchatShopifyTurn(opts);
   const { channel } = found;
 
   const storeResolution = await resolveShopifyStore(opts.tenantId);
@@ -104,6 +105,53 @@ export async function prepareShopifyTurn(opts: {
   if (productMessagingEnabled) {
     turn.sendShopifyProducts = (args) => stageProducts(turn, opts.tenantId, args);
   }
+  return turn;
+}
+
+/**
+ * The GOTCHA web chat on a Shopify store (2026-12-16, Omer: "the chat is ONE"). A web chat got cards only from a
+ * connected Woo store, so a Shopify store on the GOTCHA widget had none (AMITTA: no_card_channel). Same staging,
+ * same records and the same product-messaging rule as the Shopify chat; the web chat's own switches decide.
+ *
+ * Not here: the storefront page context (only the Shopify app embed reports the page), and add to cart. The web
+ * chat's add-to-cart goes through the widget's /cart/validate and the store's ?add-to-cart= link, which are Woo
+ * only, so these cards show the product and link to it.
+ *
+ * Null when this is not a web chat, products are off on it, a Woo store is connected (the Woo turn answers), or no
+ * Shopify store is connected.
+ */
+export async function prepareWebchatShopifyTurn(opts: { tenantId: string; conversationId: string }): Promise<ShopifyTurn | null> {
+  const conv = await prisma.conversation.findFirst({
+    where: { id: opts.conversationId, tenantId: opts.tenantId },
+    select: { channel: true, channelAccountId: true },
+  });
+  if (!conv || String(conv.channel) !== "WEBCHAT" || !conv.channelAccountId) return null;
+  const account = await prisma.channelAccount.findFirst({
+    where: { id: conv.channelAccountId, tenantId: opts.tenantId, channel: "WEBCHAT" as any },
+    select: { id: true, tenantId: true, externalId: true, displayName: true, connectionStatus: true, credentials: true, createdAt: true, updatedAt: true },
+  });
+  if (!account) return null;
+  const web = normalizeWebchatConfig(account.credentials);
+  if (!web.commerce.productMessagingEnabled) return null;
+  if (await connectedWooStore(opts.tenantId)) return null;
+  const resolution = await resolveShopifyStore(opts.tenantId);
+  if (!resolution.ok) return null;
+  const store = resolution.store;
+  const config = normalizeShopifyLiveChatConfig({}, { ...defaultShopifyLiveChatConfig(), shopDomain: store.shopDomain, enabled: true });
+  config.commerce = { ...config.commerce, productMessagingEnabled: true, addToCartEnabled: false };
+  const channel: ShopifyLiveChatChannel = {
+    id: account.id,
+    tenantId: account.tenantId,
+    publicKey: account.externalId,
+    displayName: account.displayName,
+    connectionStatus: String(account.connectionStatus),
+    config,
+    createdAt: account.createdAt,
+    updatedAt: account.updatedAt,
+  };
+  const productMessagingEnabled = await isProductMessagingAllowed(opts.tenantId, config);
+  const turn: ShopifyTurn = { channel, store, productMessagingEnabled, staged: [] };
+  if (productMessagingEnabled) turn.sendShopifyProducts = (args) => stageProducts(turn, opts.tenantId, args);
   return turn;
 }
 

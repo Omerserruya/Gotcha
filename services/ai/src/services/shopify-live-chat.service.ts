@@ -1,4 +1,4 @@
-import { SHOPIFY_OPERATION } from "@chatcenter/shared";
+import { SHOPIFY_OPERATION , assertSiteChatMayActivate } from "@chatcenter/shared";
 /**
  * Shopify Live Chat - channel service.
  *
@@ -95,6 +95,17 @@ export async function saveChannelConfig(
   patch: unknown,
 ): Promise<ShopifyLiveChatChannel> {
   const next = normalizeShopifyLiveChatConfig(patch, channel.config);
+  // Turning the chat on while another site chat is on is refused, not solved by switching the other off
+  // (one site chat per workspace, 2026-12-16). Re-saving a chat that is already on is not turning it on.
+  const wasOn = channel.config.enabled && channel.connectionStatus === "CONNECTED";
+  if (next.enabled && !wasOn) {
+    const drafts = await assertSiteChatMayActivate(prisma, channel.tenantId, { channel: "SHOPIFY_LIVE_CHAT", accountId: channel.id });
+    // A Shopify workspace never uses the web chat: a draft that never ran on a site goes off with this turn-on.
+    for (const d of drafts) {
+      await prisma.channelAccount.update({ where: { id: d.id }, data: { connectionStatus: "DISCONNECTED", isActive: false } });
+      console.log(`[shopify-live-chat] tenant=${channel.tenantId}: web chat draft ${d.id} off, the Shopify chat ${channel.id} is the site chat`);
+    }
+  }
   const row = await prisma.channelAccount.update({
     where: { id: channel.id },
     data: {

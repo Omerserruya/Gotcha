@@ -57,7 +57,7 @@ vi.mock("axios", () => {
   return { default: axiosMock, ...axiosMock };
 });
 
-const DB = vi.hoisted(() => ({ rows: [] as any[], seq: 0, locale: "en", full: false }));
+const DB = vi.hoisted(() => ({ rows: [] as any[], seq: 0, locale: "en", full: false, integrations: [] as any[] }));
 
 const isPlain = (v: unknown) => !!v && typeof v === "object" && !Array.isArray(v) && !(v instanceof Date);
 const cond = (actual: unknown, v: any): boolean => {
@@ -110,6 +110,7 @@ vi.mock("@chatcenter/shared", async () => {
         },
       },
       tenant: { findUnique: async () => ({ defaultLocale: DB.locale }) },
+      tenantIntegration: { findMany: async () => DB.integrations },
       conversation: { groupBy: async () => [] },
       routerRule: { findMany: async () => [], create: async (a: any) => a.data, update: async (a: any) => a.data },
       $transaction: async (ops: any[]) => Promise.all(ops),
@@ -413,5 +414,42 @@ describe("★ W: the website widget survives a disconnect", () => {
     await request(app).post(`/api/channels/${row.id}/disconnect`);
     expect(DB.rows[0]).toMatchObject({ connectionStatus: "DISCONNECTED", isActive: false });
     expect(DB.rows[0].credentials).toEqual({});
+  });
+});
+
+describe("★ one site chat (2026-12-16): the web chat create is refused while another site chat is on", () => {
+  const shopChat = (enabled: boolean, shopDomain: string | null) => ({
+    id: "sc_1", tenantId: "tenant_a", channel: "SHOPIFY_LIVE_CHAT", externalId: "sfy_1", isActive: enabled,
+    connectionStatus: enabled ? "CONNECTED" : "DISCONNECTED", platformMeta: { shopifyLiveChat: { shopDomain, enabled } },
+  });
+
+  it("a Shopify workspace: refused, pointing to the app embed; nothing made", async () => {
+    DB.integrations = [{ status: "CONNECTED", config: { shopDomain: "demo.myshopify.com" }, integration: { slug: "shopify" } }];
+    try {
+      const r = await request(app).post("/api/channels/webchat/create").send({});
+      expect(r.status).toBe(409);
+      expect(r.body).toEqual({ error: "site_chat_shopify_app_embed", code: "site_chat_shopify_app_embed", shopDomain: "demo.myshopify.com" });
+      expect(DB.rows.filter((x) => x.channel === "WEBCHAT")).toHaveLength(0);
+    } finally {
+      DB.integrations = [];
+    }
+  });
+
+  it("another site chat on (not bound to a shop): 409 site_chat_in_use naming it; a disconnected widget stays off", async () => {
+    DB.rows.push(shopChat(true, null));
+    const made = DB.rows.length;
+    const r = await request(app).post("/api/channels/webchat/create").send({});
+    expect(r.status).toBe(409);
+    expect(r.body).toMatchObject({ code: "site_chat_in_use", active: { channel: "SHOPIFY_LIVE_CHAT", accountId: "sc_1" } });
+    expect(DB.rows).toHaveLength(made);
+  });
+
+  it("the web chat that is already on is returned as before (not a turn-on)", async () => {
+    const created = await request(app).post("/api/channels/webchat/create").send({});
+    expect(created.status).toBe(201);
+    DB.rows.push(shopChat(false, null));
+    const again = await request(app).post("/api/channels/webchat/create").send({});
+    expect(again.status).toBe(200);
+    expect(again.body.data.id).toBe(created.body.data.id);
   });
 });
