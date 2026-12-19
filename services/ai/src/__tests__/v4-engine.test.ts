@@ -222,6 +222,23 @@ describe("v4 engine", () => {
     expect(r.trace.outcome).toBe("answered");
   });
 
+  it("a lookup that failed after its retry always opens an owner question (never resolved)", async () => {
+    const d = deps([toolCall("woocommerce.list_products", { query: "מגבת" }), respond({ reply: "לא הצלחתי לבדוק כרגע, נבדוק ונחזור.", status: "resolved", owner_question: null })], { toolFail: true });
+    const r = await turn(d);
+    expect(r.trace.tools[0].ok).toBe(false);
+    expect(r.trace.final.ownerQuestion).toBeTruthy();
+    expect(r.trace.final.status).toBe("continue");
+  });
+
+  it("a clean miss tells the model the store answered without the item", async () => {
+    const d = deps([toolCall("woocommerce.list_products", { query: "מגבת חוף" }), respond({ reply: "אין לנו מגבות חוף.", claims: [{ kind: "not_carried", value: "מגבות חוף", sourceId: "tool:1" }] })],
+      { toolContent: "PRODUCT_1: כובע קש", record: { resultCount: 7, searchState: "miss" } });
+    const r = await turn(d);
+    expect(JSON.stringify(d.seen[1])).toContain("The store answered: 7 products came back");
+    expect(r.trace.final.ownerQuestion).toBeNull();
+    expect(r.trace.outcome).toBe("answered");
+  });
+
   it("cutAt keeps rows up to the cut, same instant by id", () => {
     const t = new Date(T0);
     const rows = [{ id: "b", createdAt: t }, { id: "a", createdAt: t }, { id: "c", createdAt: t }, { id: "z", createdAt: new Date(T0 - 1) }];
