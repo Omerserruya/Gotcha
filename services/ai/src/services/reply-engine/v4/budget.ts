@@ -10,7 +10,9 @@ import { getRedis } from "@chatcenter/shared/src/lib/redis";
  * tokens are added when it ends. Redis down: the shadow does not run (fail closed).
  */
 export function shadowDailyTokens(env: NodeJS.ProcessEnv = process.env): number {
-  const n = Number(env.ENGINE_V4_SHADOW_DAILY_TOKENS);
+  const raw = String(env.ENGINE_V4_SHADOW_DAILY_TOKENS ?? "").trim();
+  if (!raw) return 300_000; // blank = the default, never 0 (a compose `${X:-}` line passes "")
+  const n = Number(raw);
   return Number.isFinite(n) && n >= 0 ? Math.round(n) : 300_000;
 }
 

@@ -64,6 +64,16 @@ describe("replay usage is never the tenant's", () => {
     expect(matches(row("catalog_semantic_replay", 1), NOT_REPLAY)).toBe(false);
     // The relevance classifier is platform-paid too.
     expect(matches(row("conversation_relevance_classify", 1), NOT_REPLAY)).toBe(false);
+    // Reply engine v4 shadow turns (2026-12-19) are platform-paid: never the tenant's caps.
+    expect(matches(row("ai_bot_v4_shadow", 1), NOT_REPLAY)).toBe(false);
+  });
+
+  it("★ a v4 shadow turn's usage is marked _shadow (excluded from the tenant's caps and figures)", async () => {
+    const { platformPaidScope, laneFeature, inReplayLane } = await import("../services/ai.service");
+    platformPaidScope.run({ reason: "reply_engine_v4_shadow" }, () => {
+      expect(laneFeature("ai_bot_v4")).toBe("ai_bot_v4_shadow");
+      expect(inReplayLane()).toBe(false);
+    });
   });
 
   it("★ inside the replay lane every usage feature is marked; outside it, nothing changes", async () => {

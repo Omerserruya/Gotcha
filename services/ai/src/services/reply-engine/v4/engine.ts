@@ -163,7 +163,7 @@ export async function runV4Turn(input: V4TurnInput, depsIn: Partial<V4Deps> = {}
   const live = () => { if (input.signal?.aborted) throw new V4Aborted(); };
   try {
     const body = () => runTurn(input, d, trace, lane, deadline, live, (n) => { tokens += n; });
-    if (input.mode === "shadow") await platformPaidScope.run({ reason: "v4_shadow" } as any, body);
+    if (input.mode === "shadow") await platformPaidScope.run({ reason: "reply_engine_v4_shadow" }, body);
     else await body();
   } catch (err: any) {
     if (err?.name === "AbortError" || input.signal?.aborted) trace.outcome = "aborted";
@@ -320,7 +320,7 @@ async function runTurn(input: V4TurnInput, d: V4Deps, trace: V4Trace, lane: Stat
         tenantId: input.tenantId, model, messages, tools,
         toolChoice: force ? { type: "function", function: { name: "v4_respond" } } : "auto",
         sessionId: `v4:${input.tenantId}:${config.id}`, signal: ac.signal, maxTokens: 1600,
-        metadata: { type: lane === "live" ? "ai_bot" : "ai_bot_shadow", conversationId: input.conversationId, aiAgentId: config.id, engine: "v4", turnId: input.turnId } as any,
+        metadata: { type: lane === "live" ? "ai_bot" : "ai_bot_v4", conversationId: input.conversationId, aiAgentId: config.id, engine: "v4", turnId: input.turnId } as any,
       });
       const u: any = r.usage ?? {};
       round++;

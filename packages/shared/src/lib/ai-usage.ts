@@ -97,7 +97,7 @@ export function computeAICostUsd(opts: {
  */
 // The relevance classifier's calls ("_classify", 2026-11-17) are platform-paid too, and so is a history
 // import run with HISTORICAL_IMPORT_PLATFORM_PAID ("_import", 2026-11-18).
-export const NOT_REPLAY_USAGE = { OR: [{ feature: null }, { AND: [{ NOT: { feature: { endsWith: "_replay" } } }, { NOT: { feature: { endsWith: "_classify" } } }, { NOT: { feature: { endsWith: "_import" } } }] }] };
+export const NOT_REPLAY_USAGE = { OR: [{ feature: null }, { AND: [{ NOT: { feature: { endsWith: "_replay" } } }, { NOT: { feature: { endsWith: "_classify" } } }, { NOT: { feature: { endsWith: "_import" } } }, { NOT: { feature: { endsWith: "_shadow" } } }] }] };
 
 export interface AIUsageEvent {
   tenantId: string;
