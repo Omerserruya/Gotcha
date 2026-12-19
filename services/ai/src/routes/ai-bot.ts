@@ -14,6 +14,8 @@ import { generateAIBotReply, generateAIBotOneshot, generateExecutionMessage } fr
 import { runV3Turn } from "../services/reply-engine/v3/engine";
 import { runLateMatch } from "../services/reply-engine/v3/late-match";
 import { v3Enabled } from "../services/reply-engine/v3/flags";
+import { v4Mode } from "../services/reply-engine/v4/flags";
+import { runV4Shadow, runV4On } from "../services/reply-engine/v4/route";
 import { tagBotReply } from "../services/commerce-measure/egress";
 
 const router = Router();
@@ -75,11 +77,20 @@ router.post("/v3/turn", async (req: Request, res: Response) => {
   const ac = new AbortController();
   res.on("close", () => { if (!res.writableFinished) ac.abort(); });
   try {
+    // Reply engine v4 "on" for this tenant (ENGINE_V4=on + ENGINE_V4_TENANTS): v4 answers instead of v3.
+    const v4 = v4Mode(String(tenantId));
+    if (v4 === "on") {
+      const out = await runV4On({ tenantId, conversationId, aiAgentId, inboundIds: inboundIds.map(String), turnId, signal: ac.signal });
+      res.json(await tagBotReply(tenantId, conversationId, out));
+      return;
+    }
     const r = await runV3Turn({ tenantId, conversationId, aiAgentId, inboundIds: inboundIds.map(String), turnId, closedHours, pipelineMs, signal: ac.signal });
     const { result: _legacy, ...out } = r;
     // Store links carry our tracking (commerce-measure/egress.ts), on the text as it goes out: after the last gate
     // and the audit, on a copy, never in the reply's way.
     res.json(await tagBotReply(tenantId, conversationId, out));
+    // v4 shadow: detached, after v3 has answered (v3's latency unchanged); never sends, never writes state.
+    if (v4 === "shadow") runV4Shadow({ tenantId, conversationId, aiAgentId, inboundIds: inboundIds.map(String), turnId, v3: { reply: r.reply ?? null, handoffWhy: r.trace?.handoffWhy ?? null, outcome: String(r.trace?.outcome ?? "") } });
   } catch (err: any) {
     if (err?.name === "AbortError" || String(err?.code ?? "").startsWith("v3_turn_") || ac.signal.aborted) {
       console.log(`[ai-bot/v3] aborted conv=${conversationId} turn=${turnId} (superseded)`);
