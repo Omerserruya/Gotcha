@@ -308,7 +308,7 @@ async function runTurn(input: V4TurnInput, d: V4Deps, trace: V4Trace, lane: Stat
   };
   const callOnce = async (force: boolean) => {
     live();
-    const left = deadline - Date.now();
+    const left = deadline - d.now().getTime();
     if (left < 1500) throw new Error("turn time over");
     const ac = new AbortController();
     const onAbort = () => ac.abort();

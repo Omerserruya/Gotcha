@@ -46,7 +46,7 @@ const linkKey = (u: string) => { try { return decodeURI(u); } catch { return u; 
 const keyOf = (u: string) => linkKey(u).toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/[/.,!?]+$/, "");
 
 /** A price in the reply: a number next to a currency sign or word. */
-const PRICE = /(?:₪\s*\d[\d,]*(?:\.\d+)?|\d[\d,]*(?:\.\d+)?\s*(?:₪|ש["״]?ח|שקל(?:ים)?|nis|ils)\b|\$\s*\d[\d,]*(?:\.\d+)?|\d[\d,]*(?:\.\d+)?\s*(?:usd|dollars?)\b)/giu;
+const PRICE = /(?:₪\s*\d[\d,]*(?:\.\d+)?|\d[\d,]*(?:\.\d+)?\s*(?:₪|(?:ש["״]?ח|שקל(?:ים)?|nis|ils|usd|dollars?)(?![\p{L}\p{N}]))|\$\s*\d[\d,]*(?:\.\d+)?)/giu;
 /** "We don't have / carry / sell it" in the reply. */
 const NOT_CARRIED = /(?:אין\s+לנו|לא\s+(?:מוכרים|מחזיקים|קיים|קיימת|קיימים|קיימות)\s*(?:אצלנו|בחנות|במלאי)?|לא\s+מופיע(?:ה|ים|ות)?\s+(?:אצלנו|בחנות|בין\s+המוצרים|בקטלוג)|אין\s+בקטלוג|אין\s+במלאי|לא\s+במלאי|we\s+(?:do\s+not|don['’]t)\s+(?:have|carry|sell|stock)|not\s+(?:in\s+stock|available|in\s+our\s+catalog(?:ue)?)|out\s+of\s+stock)/iu;
 /** A promise in the reply. */
