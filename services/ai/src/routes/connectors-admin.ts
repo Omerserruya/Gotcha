@@ -58,6 +58,7 @@ import { loadConnection, refreshCapabilityState, getAdapter, withFreshCredential
 import { reconcileAgentToolPermissions } from "../services/tool-permission-reconcile.service";
 import {
   SHOPIFY_OAUTH_SCOPES,
+  shopifyOAuthScopesFor,
   linkShopifyShopToTenant,
   pendingStoreReplacement,
   currentStoreOf,
@@ -736,7 +737,7 @@ router.get(
     const url = buildShopifyAuthorizeUrl({
       shop,
       clientId: app.clientId,
-      scopes: SHOPIFY_OAUTH_SCOPES,
+      scopes: shopifyOAuthScopesFor(app.kind),
       redirectUri: identity.redirectUri,
       state,
     });
