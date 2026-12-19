@@ -46,6 +46,7 @@ function deps(gen: any[], extra: any = {}) {
   return {
     seen,
     generate,
+    adapter: vi.fn(async () => ({ ok: true, result: { products: [] } })),
     runTools: vi.fn(async (_env: any, calls: any[]) => calls.map((c) => ({ callId: c.id, tool: c.function.name, args: {}, content: extra.toolContent ?? '{"products":[{"title":"מגבת חוף","price":"49"}]}', decision: "allow", ms: 5, ...(extra.toolFail ? { outcome: "timeout" } : {}) }))),
     surface: vi.fn(async () => ({ tools: [{ type: "function", function: { name: "search_knowledge" } }, { type: "function", function: { name: "woocommerce.list_products" } }], names: [], dropped: { policy: [], cap: [] } })),
     knowledge: vi.fn(async () => extra.kb ?? "החזרות: עד 14 יום מיום הקנייה."),
@@ -197,6 +198,19 @@ describe("v4 engine", () => {
     expect(all).not.toContain("V3 REPLY");
     expect(all).not.toContain("LATER");
     expect(all).toContain("היי! איך אפשר לעזור?");
+  });
+
+  it("store tools reach the store on the shadow lane for reads only; a write never does", async () => {
+    const d = deps([toolCall("woocommerce.list_products", { query: "מגבת" }), respond({ reply: "יש!", claims: [{ kind: "product", value: "מגבת חוף", sourceId: "tool:1" }] })]);
+    await turn(d);
+    const env: any = d.runTools.mock.calls[0][0];
+    expect(typeof env.ctx.runAdapterTool).toBe("function");
+    const w = await env.ctx.runAdapterTool({ toolFunctionName: "woocommerce.create_order", args: { x: 1 } });
+    expect(w).toMatchObject({ simulated: true });
+    expect(d.adapter).not.toHaveBeenCalled();
+    await env.ctx.runAdapterTool({ toolFunctionName: "woocommerce.list_products", args: { query: "מגבת" } });
+    expect(d.adapter).toHaveBeenCalledTimes(1);
+    expect(d.adapter.mock.calls[0][0]).toMatchObject({ toolFunctionName: "woocommerce.list_products", accessScope: "customer", args: { query: "מגבת", lang: "he" } });
   });
 
   it("cutAt keeps rows up to the cut, same instant by id", () => {

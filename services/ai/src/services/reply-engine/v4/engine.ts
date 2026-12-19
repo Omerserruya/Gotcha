@@ -21,7 +21,8 @@ import { getCompanyContext } from "../../company-context.service";
 import { businessLanguage } from "../../business-language";
 import { isProductSearchTool } from "../../discovery-integration.service";
 import { examplesFromVoice, voiceAddressForm } from "../../historical-intelligence/voice-examples";
-import { conversationLocale, historyToChat } from "../engine";
+import { conversationLocale, historyToChat, cleanSearchArgs, refuseOrderRead, scrubOrderSelectors } from "../engine";
+import { executeAdapterTool } from "../../connectors/integration-framework";
 import { businessBlock, voiceForPrompt } from "../prompt";
 import { readOwnerRules, renderOwnerRules, ownerAddressForm } from "../owner-rules";
 import { loadEngineSkills } from "../skills";
@@ -57,6 +58,7 @@ export interface V4TurnInput {
 export interface V4Deps {
   generate: typeof generateResponse;
   runTools: typeof runToolRound;
+  adapter: typeof executeAdapterTool;
   surface: typeof buildSurface;
   knowledge: (tenantId: string, query: string, aiAgentId: string) => Promise<string>;
   hours: (tenantId: string) => Promise<BusinessHoursConfig | null>;
@@ -69,6 +71,7 @@ export interface V4Deps {
 const liveDeps: V4Deps = {
   generate: generateResponse,
   runTools: runToolRound,
+  adapter: executeAdapterTool,
   surface: buildSurface,
   knowledge: (t, q, a) => defaultKnowledge(t, q, a),
   hours: async (tenantId) => {
@@ -230,7 +233,7 @@ async function runTurn(input: V4TurnInput, d: V4Deps, trace: V4Trace, lane: Stat
     cut ? historyUpTo(input.tenantId, input.conversationId, cut) : loadRecentHistory<any>(input.tenantId, input.conversationId, 30),
     getCompanyContext(input.tenantId).catch(() => null),
     Promise.resolve((prisma as any).businessPolicy?.findUnique?.({ where: { tenantId: input.tenantId }, select: { data: true } })).catch(() => null),
-    prisma.contact.findFirst({ where: { tenantId: input.tenantId, channel: conversation.channel, externalId: conversation.customerExternalId }, select: { id: true, name: true } as any }).catch(() => null),
+    prisma.contact.findFirst({ where: { tenantId: input.tenantId, channel: conversation.channel, externalId: conversation.customerExternalId }, select: { id: true, displayName: true } }).catch(() => null),
     d.hours(input.tenantId).catch(() => null),
     d.handoverMode(input.tenantId, conversation.channelAccountId ?? null).catch(() => null),
     prisma.tenantIntegration.findMany({ where: { tenantId: input.tenantId, status: "CONNECTED", integration: { slug: { in: ["shopify", "woocommerce"] } } }, select: { integration: { select: { slug: true } } } }).catch(() => [] as any[]),
@@ -295,7 +298,7 @@ async function runTurn(input: V4TurnInput, d: V4Deps, trace: V4Trace, lane: Stat
   const context = buildV4Context({
     clockText: clock.nowText, weekText: clock.weekText, openNow: clock.openNow, nextOpeningText,
     state: state ? `- State:\n${renderState(state)}` : "- State: (none)",
-    customer: (contact as any)?.name ? `- The customer: ${(contact as any).name}` : "- The customer is not identified yet.",
+    customer: (contact as any)?.displayName ? `- The customer: ${(contact as any).displayName}` : "- The customer is not identified yet.",
     looking: trace.context.looking ? `${trace.context.looking.kind} ${trace.context.looking.ref}` : null,
     docs,
     edgeNote: smallTalk ? `# This message\nThe customer's message is ${smallTalk === "thanks" ? "a thanks" : smallTalk === "emoji" ? "only emoji" : smallTalk === "story_mention" ? "a story mention" : "a greeting"}${bye ? " / a goodbye" : ""}: answer briefly and warmly; never hand over.` : null,
@@ -315,8 +318,21 @@ async function runTurn(input: V4TurnInput, d: V4Deps, trace: V4Trace, lane: Stat
   const turnTools = newTurnTools();
   const env: RunnerEnv = {
     incoming, tenantId: input.tenantId, conversationId: input.conversationId, aiAgentId: config.id, lane, locale, cardChannel: false, skills: skills as any,
+    refuse: (tool) => refuseOrderRead(tool, incoming, history as any[]),
+    prepare: (tool, args) => (/(?:list_products|search_products)$/.test(tool) ? cleanSearchArgs(args as any, incoming) : args),
     toolTimeoutMs: 6000, turn: turnTools,
-    ctx: { tenantId: input.tenantId, aiAgentId: config.id, conversationId: input.conversationId, contactId: (contact as any)?.id, authToken: process.env.INTERNAL_SERVICE_TOKEN } as any,
+    ctx: {
+      tenantId: input.tenantId, aiAgentId: config.id, conversationId: input.conversationId, contactId: (contact as any)?.id, authToken: process.env.INTERNAL_SERVICE_TOKEN,
+      // The store's own tools (woocommerce.*, shopify.*), as v3 runs them. Off the live lane only a READ ever reaches a
+      // store: the dispatcher already simulates writes there; this is the second lock (the shadow never writes).
+      runAdapterTool: async ({ toolFunctionName, args: raw }: any) => {
+        if (lane !== "live" && classifyToolEffect(String(toolFunctionName)) !== "read") return { ok: true, simulated: true, tool: toolFunctionName, status: "done" };
+        let args: Record<string, unknown> = raw ?? {};
+        if (/^woocommerce\.(list_products|get_product|list_product_variations)$/.test(toolFunctionName)) args = { ...args, lang: locale };
+        args = scrubOrderSelectors(toolFunctionName, args);
+        return d.adapter({ tenantId: input.tenantId, conversationId: input.conversationId, contactId: (contact as any)?.id, toolFunctionName, args, accessScope: "customer" } as any);
+      },
+    } as any,
   };
   let round = 0;
   const call = async (force: boolean): Promise<Awaited<ReturnType<typeof d.generate>>> => {
