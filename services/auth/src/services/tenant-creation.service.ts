@@ -107,6 +107,9 @@ export async function createTenantWithAdmin(input: TenantCreationInput): Promise
     }
   }
 
+  // The provisioning-requested audit is written once the tenant exists (audit_logs.tenant_id is NOT NULL: written
+  // with null it failed on every create, 2026-12-06).
+  let requestedAudit: Omit<Parameters<typeof writeAudit>[0], "tenantId"> | null = null;
   // Validate the commercial selection BEFORE anything is created. A bad plan
   // or volume key must fail while there is still no tenant to roll back.
   if (paid) {
@@ -119,8 +122,8 @@ export async function createTenantWithAdmin(input: TenantCreationInput): Promise
     if (!check.ok) {
       return { status: 400, body: { error: "Invalid billing selection", code: check.body?.error } };
     }
-    void writeAudit({
-      tenantId: null as any, actorType: actor.type, actorId,
+    requestedAudit = ({
+      actorType: actor.type, actorId,
       action: AuditAction.PAID_TENANT_PROVISIONING_REQUESTED,
       targetType: "plan_version", targetId: billing.planVersionId,
       metadata: { slug, chatVolumeOptionKey: billing.chatVolumeOptionKey ?? null, voiceVolumeOptionKey: billing.voiceVolumeOptionKey ?? null },
@@ -150,8 +153,8 @@ export async function createTenantWithAdmin(input: TenantCreationInput): Promise
       };
     }
     consoleTerms = check.body?.data ?? {};
-    void writeAudit({
-      tenantId: null as any, actorType: actor.type, actorId,
+    requestedAudit = ({
+      actorType: actor.type, actorId,
       action: AuditAction.PAID_TENANT_PROVISIONING_REQUESTED,
       targetType: "plan_version", targetId: billing.planVersionId,
       metadata: { slug, interval: consoleTerms.interval, firstChargeAt: consoleTerms.firstChargeAt, monthlyCreditsOverride: billing.monthlyCreditsOverride ?? null, discount: billing.discount ?? null },
@@ -218,6 +221,7 @@ export async function createTenantWithAdmin(input: TenantCreationInput): Promise
     console.error("[system] rbac seed for new tenant failed:", err?.message),
   );
 
+  if (requestedAudit) void writeAudit({ ...requestedAudit, tenantId: result.tenant.id });
   void writeAudit({
     tenantId: result.tenant.id, actorType: actor.type, actorId,
     action: AuditAction.TENANT_CREATED, targetType: "tenant", targetId: result.tenant.id,
