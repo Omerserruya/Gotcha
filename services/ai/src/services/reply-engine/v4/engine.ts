@@ -212,7 +212,7 @@ async function runTurn(input: V4TurnInput, d: V4Deps, trace: V4Trace, lane: Stat
   // ── Load ──
   const conversation: any = await prisma.conversation.findFirst({ where: { id: input.conversationId, tenantId: input.tenantId } });
   if (!conversation) throw new Error("conversation not found");
-  const aiAgentId = input.aiAgentId ?? conversation.aiAgentId;
+  const aiAgentId = input.aiAgentId ?? conversation.assignedAiAgentId ?? null;
   const config: any = aiAgentId ? await prisma.aIAgent.findUnique({ where: { id: aiAgentId } }) : null;
   if (!config || config.tenantId !== input.tenantId) throw new Error("ai agent not found for tenant");
   trace.context.channel = String(conversation.channel ?? "");

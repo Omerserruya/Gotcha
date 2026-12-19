@@ -13,7 +13,8 @@
  *     knowledge, state and the employee's settings are TODAY's (a paused employee now gives "silent").
  *   - Strictly one turn at a time in one process, ENGINE_V4_REPLAY_GAP_MS between turns (default 300).
  *   - Its own cap for the whole run: ENGINE_V4_REPLAY_MAX_TOKENS (default 25000000); at the cap it stops cleanly.
- *   - Resumable: a turnId that already has an ai.v4.turn row is skipped.
+ *   - Resumable: a turnId that already has an ai.v4.turn row is skipped (unless that row's outcome is error).
+ *   - The employee: the conversation's assigned AI employee, else the tenant's first ACTIVE one (as replay-v2).
  *   - --dry-run counts the turns (and the ones already done) and calls no model.
  * The console prints numbers and ids only (no customer text).
  */
@@ -41,17 +42,24 @@ function parseArgs(argv: string[]): Args {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-async function turnsOf(conversationId: string): Promise<{ tenantId: string; turns: ReplayTurn[]; done: Set<string> } | null> {
-  const conv = await withCrossTenantAccess(() => prisma.conversation.findFirst({ where: { id: conversationId }, select: { id: true, tenantId: true } }));
+async function turnsOf(conversationId: string): Promise<{ tenantId: string; aiAgentId: string | null; turns: ReplayTurn[]; done: Set<string> } | null> {
+  const conv: any = await withCrossTenantAccess(() => prisma.conversation.findFirst({ where: { id: conversationId }, select: { id: true, tenantId: true, assignedAiAgentId: true } }));
   if (!conv) return null;
   const tenantId = conv.tenantId;
+  // The employee, as replay-v2: the conversation's assigned AI employee, else the tenant's first ACTIVE one, else its
+  // first one at all (a paused employee then gives "silent", as live would today).
+  const aiAgentId: string | null = conv.assignedAiAgentId
+    ?? (await prisma.aIAgent.findFirst({ where: { tenantId, status: "ACTIVE" }, orderBy: { createdAt: "asc" }, select: { id: true } }))?.id
+    ?? (await prisma.aIAgent.findFirst({ where: { tenantId }, orderBy: { createdAt: "asc" }, select: { id: true } }))?.id
+    ?? null;
   const [messages, v3Rows, v4Rows] = await Promise.all([
     prisma.message.findMany({ where: { tenantId, conversationId }, orderBy: [{ createdAt: "asc" }, { id: "asc" }], select: { id: true, direction: true, body: true, createdAt: true, metadata: true, mediaUrl: true } as any }),
     prisma.auditLog.findMany({ where: { tenantId, action: "ai.reply_engine_v3", targetId: conversationId }, orderBy: { createdAt: "asc" }, select: { id: true, createdAt: true, metadata: true } }),
     prisma.auditLog.findMany({ where: { tenantId, action: "ai.v4.turn", targetId: conversationId }, select: { metadata: true } }),
   ]);
-  const done = new Set<string>((v4Rows as any[]).map((r) => String(r.metadata?.turnId ?? "")).filter((x) => x.startsWith("replay:")));
-  return { tenantId, turns: extractTurns(conversationId, messages as any[], v3Rows as any[]), done };
+  // Done = a replay row that did not end in error (an errored turn runs again on the next run).
+  const done = new Set<string>((v4Rows as any[]).filter((r) => r.metadata?.outcome !== "error").map((r) => String(r.metadata?.turnId ?? "")).filter((x) => x.startsWith("replay:")));
+  return { tenantId, aiAgentId, turns: extractTurns(conversationId, messages as any[], v3Rows as any[]), done };
 }
 
 async function main() {
@@ -96,7 +104,7 @@ async function main() {
       }
       try {
         const r = await runV4Turn(
-          { tenantId: got.tenantId, conversationId, inboundIds: turn.inboundIds, turnId: turn.turnId, mode: "shadow", v3: turn.v3, replay: true },
+          { tenantId: got.tenantId, ...(got.aiAgentId ? { aiAgentId: got.aiAgentId } : {}), conversationId, inboundIds: turn.inboundIds, turnId: turn.turnId, mode: "shadow", v3: turn.v3, replay: true },
           { budget, now: replayClock(turn.at) },
         );
         counts.ran++;
