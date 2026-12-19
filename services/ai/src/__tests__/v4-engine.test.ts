@@ -41,8 +41,10 @@ const hours: any = { enabled: true, timezone: "Asia/Jerusalem", schedule: { sund
 
 function deps(gen: any[], extra: any = {}) {
   const generate = vi.fn();
-  for (const g of gen) generate.mockImplementationOnce(async () => { if (g instanceof Error) throw g; return g; });
+  const seen: any[][] = [];
+  for (const g of gen) generate.mockImplementationOnce(async (args: any) => { seen.push(JSON.parse(JSON.stringify(args.messages))); if (g instanceof Error) throw g; return g; });
   return {
+    seen,
     generate,
     runTools: vi.fn(async (_env: any, calls: any[]) => calls.map((c) => ({ callId: c.id, tool: c.function.name, args: {}, content: extra.toolContent ?? '{"products":[{"title":"מגבת חוף","price":"49"}]}', decision: "allow", ms: 5, ...(extra.toolFail ? { outcome: "timeout" } : {}) }))),
     surface: vi.fn(async () => ({ tools: [{ type: "function", function: { name: "search_knowledge" } }, { type: "function", function: { name: "woocommerce.list_products" } }], names: [], dropped: { policy: [], cap: [] } })),
@@ -189,7 +191,7 @@ describe("v4 engine", () => {
     ];
     const d = deps([respond({ reply: "בודקת!" })]);
     await turn(d);
-    const msgs: any[] = d.generate.mock.calls[0][0].messages;
+    const msgs: any[] = d.seen[0];
     const all = JSON.stringify(msgs);
     expect(msgs.at(-1)).toEqual({ role: "user", content: "יש מגבות חוף?" });
     expect(all).not.toContain("V3 REPLY");
