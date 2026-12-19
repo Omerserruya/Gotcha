@@ -163,6 +163,33 @@ def v4_turn(tr: dict, base: Turn | None, conv_tenant: str, channel: str, inbound
     )
 
 
+def build_turns_v4(traces: list[dict], tenants: dict[str, str]) -> list[Turn]:
+    """Shadow: one turn per V4Trace (traceVersion >= 2). What v4 WOULD send is
+    trace.sent; the customer's words are trace.inbound. v3's live messages are
+    not v4's, so they are not read here."""
+    turns: list[Turn] = []
+    for tr in sorted(traces, key=lambda x: (x.get("conversationId") or "", x.get("startedAt") or "")):
+        cid = tr.get("conversationId") or ""
+        at = (tr.get("startedAt") or "")[5:16].replace("T", " ")
+        inbound = [i.get("text") or "" for i in (tr.get("inbound") or [])]
+        ch = (tr.get("context") or {}).get("channel") or ""
+        t = v4_turn(tr, None, tenants.get(cid, tr.get("tenantId", "")), ch, inbound, at)
+        sent = tr.get("sent") or []
+        kinds = {"card": "product_card", "carousel": "product_carousel"}
+        first_text = next((i for i, x in enumerate(sent) if x.get("kind") == "text"), None)
+        for i, x in enumerate(sent):
+            m = {"src": "ai_bot", "type": kinds.get(x.get("kind"), x.get("kind")), "body": x.get("text") or ""}
+            if first_text is not None and i == first_text:
+                continue
+            (t.before if first_text is not None and i < first_text else t.after).append(m)
+        if tr.get("outcome") in ("silent", "aborted"):
+            continue
+        if tr.get("outcome") == "error" or tr.get("error"):
+            t.traced = False
+        turns.append(t)
+    return turns
+
+
 def build_turns(rows: list[dict], v4: dict[str, list[dict]]) -> list[Turn]:
     by = collections.defaultdict(list)
     for r in rows:
@@ -361,10 +388,11 @@ def load_jsonl(path: str) -> list[dict]:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--messages", required=True)
+    ap.add_argument("--messages", required=True, help="the messages export (for tenant names, and v3's turns)")
     ap.add_argument("--v4")
     ap.add_argument("--ids")
     ap.add_argument("--fixtures")
+    ap.add_argument("--inbound-ids", help="v4 shadow: 'convId messageId' per allowlisted inbound, for class 9")
     ap.add_argument("--mode", choices=["baseline", "gate"], default="gate")
     ap.add_argument("--json", help="write findings as JSON here")
     ap.add_argument("--show", type=int, default=3, help="evidence lines per class and tenant")
@@ -380,7 +408,18 @@ def main() -> int:
             tr = tr.get("trace", tr)
             v4[tr.get("conversationId", "")].append(tr)
 
-    turns = build_turns(rows, v4)
+    if a.v4:
+        tenants = {r["c"]: r["t"] for r in rows}
+        turns = build_turns_v4([x for xs in v4.values() for x in xs], tenants)
+        # class 9 in shadow: an inbound customer message in an allowlisted conversation with no v4 trace
+        if a.inbound_ids:
+            seen = {i for xs in v4.values() for x in xs for i in (x.get("inboundIds") or [])}
+            for line in open(a.inbound_ids):
+                parts = line.split()
+                if len(parts) >= 2 and parts[1] not in seen:
+                    turns.append(Turn(parts[0], tenants.get(parts[0], ""), "", "", [], None, "v4", "continue", traced=False))
+    else:
+        turns = build_turns(rows, v4)
     findings = [x for t in turns for x in check(t)]
     convs = {t.conv for t in turns}
 
