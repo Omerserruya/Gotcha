@@ -43,7 +43,7 @@ export function extractTurns(conversationId: string, messagesIn: ReplayMessage[]
 
   for (const row of [...v3RowsIn].sort((a, b) => t(a.createdAt) - t(b.createdAt))) {
     const md = row.metadata ?? {};
-    const ids: string[] = (Array.isArray(md.inboundIds) ? md.inboundIds : []).map(String).filter((id: string) => byId.get(id)?.direction === "INBOUND");
+    const ids: string[] = (Array.isArray(md.inboundIds) ? md.inboundIds : []).map(String).filter((id: string) => { const m = byId.get(id); return !!m && m.direction === "INBOUND" && !isSystem(m); });
     if (md.turnId) v3TurnIds.add(String(md.turnId));
     if (!ids.length) continue;
     const sent = md.turnId ? messages.filter((m) => isAiOut(m) && String(m.metadata?.turnId ?? "") === String(md.turnId)) : [];
