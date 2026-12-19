@@ -9,7 +9,7 @@ const H = vi.hoisted(() => ({
 vi.mock("@chatcenter/shared", async (orig) => ({
   ...((await orig()) as any),
   prisma: {
-    conversation: { findFirst: vi.fn(async () => ({ id: "c1", tenantId: "t1", channel: "WHATSAPP", customerExternalId: "972500000000", aiAgentId: "a1", channelAccountId: "ch1", ...H.conv })) },
+    conversation: { findFirst: vi.fn(async () => ({ id: "c1", tenantId: "t1", channel: "WHATSAPP", customerExternalId: "972500000000", assignedAiAgentId: "a1", channelAccountId: "ch1", ...H.conv })) },
     aIAgent: { findUnique: vi.fn(async () => ({ id: "a1", tenantId: "t1", name: "Noa", role: "sales", model: null, status: "ACTIVE", ...H.agent })) },
     message: { findMany: vi.fn(async (a: any) => {
       if (a?.where?.id?.in) return H.history.filter((m) => a.where.id.in.includes(m.id));
