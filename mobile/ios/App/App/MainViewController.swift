@@ -13,6 +13,8 @@ class MainViewController: CAPBridgeViewController {
     private var webBottom: NSLayoutConstraint?
     /// The web view holds its uiDelegate weakly: the gate lives as long as this controller.
     private var mediaCaptureGate: MediaCaptureGate?
+    private var offsetWatch: NSKeyValueObservation?
+    private var keyboardUp = false
 
     /// How much of the bottom safe area the page keeps clear of: half of it.
     /// The whole of it (builds 3 and 4, 34pt on a Face ID iPhone) lifted the
@@ -60,6 +62,15 @@ class MainViewController: CAPBridgeViewController {
         super.viewDidLoad()
         guard let web = webView else { return }
 
+        // ★ No rubber band anywhere (Omer, 2026-11-25: the sign-in "moves").
+        // The page's own scroll areas (the inbox, a thread, long settings)
+        // scroll inside the page and keep working; only the web view's outer
+        // bounce, past the edge of a page that fits, is gone. Scrolling a page
+        // taller than the screen still scrolls.
+        web.scrollView.bounces = false
+        web.scrollView.alwaysBounceVertical = false
+        web.scrollView.alwaysBounceHorizontal = false
+
         let container = UIView(frame: web.frame)
         // The splash's colour until the page reports its own.
         let splash = UIColor(red: 0x12 / 255, green: 0x12 / 255, blue: 0x12 / 255, alpha: 1)
@@ -92,6 +103,47 @@ class MainViewController: CAPBridgeViewController {
             bottomStrip.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             bottomStrip.bottomAnchor.constraint(equalTo: container.bottomAnchor),
         ])
+
+        watchScrollOffset(web.scrollView)
+    }
+
+    /// ★ A screen that fits never stays scrolled (Omer, 2026-11-15).
+    ///
+    /// Every /m screen is exactly the web view's height (a 100dvh frame whose
+    /// lists scroll inside it), so the web view's own scroll view has nothing
+    /// to scroll. The keyboard still pushes it up to keep the composer in
+    /// view, and WebKit does not always bring it back: "customer info" then
+    /// opened with its 58px bar above the screen. Whenever the page fits, the
+    /// keyboard is down, no finger is on it and it is not pinch-zoomed (the
+    /// photo viewer pans a zoomed page), the offset goes back to the top. A
+    /// page taller than the screen (a sign-in on a small phone) keeps its own.
+    private func watchScrollOffset(_ scroll: UIScrollView) {
+        scroll.contentInsetAdjustmentBehavior = .never
+        offsetWatch = scroll.observe(\.contentOffset, options: [.new]) { [weak self] _, _ in
+            DispatchQueue.main.async { self?.settleScrollOffset() }
+        }
+        let center = NotificationCenter.default
+        center.addObserver(forName: UIResponder.keyboardWillShowNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.keyboardUp = true
+        }
+        center.addObserver(forName: UIResponder.keyboardWillHideNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.keyboardUp = false
+        }
+        center.addObserver(forName: UIResponder.keyboardDidHideNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.keyboardUp = false
+            self?.settleScrollOffset()
+        }
+    }
+
+    private func settleScrollOffset() {
+        guard !keyboardUp, let scroll = webView?.scrollView else { return }
+        guard !scroll.isTracking, !scroll.isDragging, !scroll.isDecelerating, !scroll.isZooming else { return }
+        guard scroll.zoomScale <= scroll.minimumZoomScale + 0.01 else { return }
+        let inset = scroll.adjustedContentInset
+        let fits = scroll.contentSize.height <= scroll.bounds.height - inset.top - inset.bottom + 1
+        let top = -inset.top
+        guard fits, abs(scroll.contentOffset.y - top) > 0.5 else { return }
+        scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: top), animated: false)
     }
 
     override open func viewSafeAreaInsetsDidChange() {
