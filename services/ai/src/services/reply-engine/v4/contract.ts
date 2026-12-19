@@ -7,7 +7,9 @@
  * This file is the contract the eval harness reads. Change it only with a traceVersion bump.
  */
 
-export const V4_TRACE_VERSION = 1 as const;
+export const V4_TRACE_VERSION = 2 as const;
+// 2 (12-19, the eval harness): sent[] (what goes on the wire, in order), inbound[] (the customer's words this turn
+// answered, masked), context.now always with the IL offset (never Z).
 
 /** ENGINE_V4: off (default) | shadow (compute + store, never send) | on (v4 answers). Per-tenant allowlist beside it. */
 export type V4Mode = "off" | "shadow" | "on";
@@ -132,7 +134,7 @@ export interface V4ToolCall {
 export interface V4ModelCall { round: number; model: string; ms: number; input: number; output: number; cached: number; tools: string[] }
 
 export interface V4Context {
-  /** Now, as an ISO string with the Asia/Jerusalem offset. */
+  /** Now, as an ISO string with the Asia/Jerusalem offset (+02:00 / +03:00), never "Z". */
   now: string;
   timeZone: "Asia/Jerusalem";
   /** Today's hours as text ("09:30-19:00"), null when the business has none saved; openNow null then too. */
@@ -160,6 +162,16 @@ export type V4Outcome =
   | "aborted"         // a newer customer message took over
   | "error";          // the turn threw; the trace says where
 
+export interface V4SentItem {
+  kind: "text" | "card" | "carousel" | "reaction";
+  /** For text: the message as sent. */
+  text?: string;
+  /** For cards and carousels: the products shown. */
+  productIds?: string[];
+  /** ISO with the IL offset: when it went (on) or when the turn finished (shadow). */
+  at: string;
+}
+
 export interface V4Trace {
   engine: "v4";
   traceVersion: typeof V4_TRACE_VERSION;
@@ -169,6 +181,8 @@ export interface V4Trace {
   turnId: string | null;
   /** The customer message ids this turn answered. */
   inboundIds: string[];
+  /** The customer's words this turn answered, in order, phones and emails masked (a voice note: its transcript). */
+  inbound: Array<{ id: string; text: string; type: string }>;
   startedAt: string;
   ms: number;
   model: string;
@@ -193,6 +207,8 @@ export interface V4Trace {
     /** resolved: the quiet close runs after this many minutes unless the customer writes again. */
     closeAfterMinutes: number | null;
   };
+  /** What the turn puts on the wire (on) or would (shadow), in order. One text item per message sent. */
+  sent: V4SentItem[];
   outcome: V4Outcome;
   /** Shadow only: what v3 sent for the same turn, for the daily comparison (null when v3 sent nothing). */
   v3?: { reply: string | null; handoffWhy: string | null; outcome: string } | null;
