@@ -21,6 +21,7 @@ const FB_API_URL = metaGraphBaseUrl(process.env.FACEBOOK_API_URL);
 // Intentionally OUTSIDE central Meta versioning: graph.instagram.com
 // (Instagram Login) rejects version-prefixed paths. See meta-graph-version.ts.
 const IG_API_URL = process.env.INSTAGRAM_API_URL || "https://graph.instagram.com";
+import { fetchMetaProfile } from "../services/meta-profile";
 const WA_API_URL = metaGraphBaseUrl(process.env.WHATSAPP_API_URL);
 import { avatarNeedsWork, isMetaCdnUrl, isStoredAvatar, metaLinkExpired, recentlyChecked, resolveStoredAvatar } from "../services/customer-avatar";
 import { savedContent, recordContent, requestContentMatch, type ContentDeps } from "../services/instagram-content.service";
@@ -46,65 +47,6 @@ if (!uploadsProbe.ok) {
   });
 } else {
   console.log(describeUploadsProbe(uploadsProbe, "incoming-worker"));
-}
-
-async function fetchMetaProfile(senderId: string, accessToken: string, channel: string, pageId?: string, igLogin?: boolean): Promise<{ name: string | null; username: string | null; avatarUrl: string | null }> {
-  let name: string | null = null;
-  // Instagram's handle, kept apart from the name (2026-10-11): it is how the
-  // customer is shown when they have no name, and it was being dropped.
-  let username: string | null = null;
-  let avatarUrl: string | null = null;
-
-  // Try direct profile lookup first
-  try {
-    // Instagram IGSID uses "profile_pic", Messenger uses "picture.type(large)"
-    const fields = channel === "INSTAGRAM"
-      ? "name,username,profile_pic"
-      : "first_name,last_name,name,picture.type(large)";
-    // Instagram-Login accounts hold an IG-user token that only works against
-    // graph.instagram.com; everything else (Messenger, legacy IG page tokens)
-    // uses graph.facebook.com.
-    const base = channel === "INSTAGRAM" && igLogin ? IG_API_URL : FB_API_URL;
-    const res = await axios.get(`${base}/${senderId}`, {
-      params: { fields, access_token: accessToken },
-    });
-    if (channel === "INSTAGRAM") {
-      username = typeof res.data.username === "string" && res.data.username ? res.data.username : null;
-      name = res.data.name || (username ? `@${username}` : null);
-      avatarUrl = res.data.profile_pic || null;
-    } else {
-      const { first_name, last_name, name: fullName, picture } = res.data;
-      if (first_name || last_name) name = [first_name, last_name].filter(Boolean).join(" ");
-      else if (fullName) name = fullName;
-      avatarUrl = picture?.data?.url || null;
-    }
-  } catch (err: any) {
-    console.warn(`[PROFILE] Direct lookup failed for ${senderId}:`, err.response?.data?.error?.message || err.message);
-  }
-
-  // Fallback for Messenger: use Conversations API to get participant name
-  if (!name && channel === "MESSENGER" && pageId) {
-    try {
-      const res = await axios.get(`${FB_API_URL}/${pageId}/conversations`, {
-        params: {
-          platform: "messenger",
-          user_id: senderId,
-          fields: "participants",
-          access_token: accessToken,
-        },
-      });
-      const participants = res.data?.data?.[0]?.participants?.data || [];
-      const sender = participants.find((p: any) => p.id === senderId);
-      if (sender?.name) {
-        console.log(`[PROFILE] Messenger name via conversations API: ${sender.name}`);
-        name = sender.name;
-      }
-    } catch (convErr: any) {
-      console.warn(`[PROFILE] Conversations API fallback failed:`, convErr.response?.data?.error?.message || convErr.message);
-    }
-  }
-
-  return { name, username, avatarUrl };
 }
 
 /**
