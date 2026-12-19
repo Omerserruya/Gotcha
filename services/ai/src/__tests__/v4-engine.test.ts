@@ -47,7 +47,7 @@ function deps(gen: any[], extra: any = {}) {
     seen,
     generate,
     adapter: vi.fn(async () => ({ ok: true, result: { products: [] } })),
-    runTools: vi.fn(async (_env: any, calls: any[]) => calls.map((c) => ({ callId: c.id, tool: c.function.name, args: {}, content: extra.toolContent ?? '{"products":[{"title":"מגבת חוף","price":"49"}]}', decision: "allow", ms: 5, ...(extra.toolFail ? { outcome: "timeout" } : {}) }))),
+    runTools: vi.fn(async (_env: any, calls: any[]) => calls.map((c) => ({ callId: c.id, tool: c.function.name, args: {}, content: extra.toolContent ?? '{"products":[{"title":"מגבת חוף","price":"49"}]}', decision: "allow", ms: 5, ...(extra.toolFail ? { outcome: "timeout" } : {}), ...(extra.record ?? {}) }))),
     surface: vi.fn(async () => ({ tools: [{ type: "function", function: { name: "search_knowledge" } }, { type: "function", function: { name: "woocommerce.list_products" } }], names: [], dropped: { policy: [], cap: [] } })),
     knowledge: vi.fn(async () => extra.kb ?? "החזרות: עד 14 יום מיום הקנייה."),
     hours: vi.fn(async () => hours),
@@ -211,6 +211,15 @@ describe("v4 engine", () => {
     await env.ctx.runAdapterTool({ toolFunctionName: "woocommerce.list_products", args: { query: "מגבת" } });
     expect(d.adapter).toHaveBeenCalledTimes(1);
     expect(d.adapter.mock.calls[0][0]).toMatchObject({ toolFunctionName: "woocommerce.list_products", accessScope: "customer", args: { query: "מגבת", lang: "he" } });
+  });
+
+  it("a store search's count and state come from the runner (the keyed summary is not JSON)", async () => {
+    const d = deps([toolCall("woocommerce.list_products", { query: "מגבת חוף" }), respond({ reply: "לא מצאתי אצלנו מגבות חוף.", claims: [{ kind: "not_carried", value: "מגבות חוף", sourceId: "tool:1" }] })],
+      { toolContent: "PRODUCT_1: כובע קש", record: { resultCount: 8, searchState: "miss" } });
+    const r = await turn(d);
+    expect(r.trace.tools[0]).toMatchObject({ results: 8, searchState: "miss", ok: true });
+    expect(r.trace.guards.every((g: any) => g.pass)).toBe(true);
+    expect(r.trace.outcome).toBe("answered");
   });
 
   it("cutAt keeps rows up to the cut, same instant by id", () => {

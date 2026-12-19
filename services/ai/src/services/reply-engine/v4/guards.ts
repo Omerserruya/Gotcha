@@ -23,6 +23,8 @@ export interface V4Source {
   search?: boolean;
   /** For a search: how many results came back; null = it did not return. */
   results?: number | null;
+  /** A store search's state (tools.ts): "hit" = a product named like the query came back. */
+  searchState?: "hit" | "miss" | "empty" | "unknown" | null;
 }
 
 export interface GuardInput {
@@ -72,6 +74,8 @@ export function factsGuard(i: GuardInput): V4GuardResult {
     const src = sourceFor(i.sources, c.sourceId);
     if (!src || !src.ok) { reasons.push(`${c.kind}:unsourced:${String(c.value).slice(0, 40)}`); continue; }
     if (c.kind === "not_carried" && !(src.search && src.results != null)) { reasons.push(`not_carried:no_returned_search:${String(c.value).slice(0, 40)}`); continue; }
+    // The search found a product named like what she asked for: "we don't carry it" contradicts it.
+    if (c.kind === "not_carried" && src.searchState === "hit") { reasons.push(`not_carried:search_hit:${String(c.value).slice(0, 40)}`); continue; }
     if (c.kind === "price") {
       const nums = numbersIn(c.value);
       const have = new Set(numbersIn(src.text));

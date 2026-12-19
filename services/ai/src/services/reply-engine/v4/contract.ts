@@ -130,6 +130,8 @@ export interface V4ToolCall {
   error: string | null;
   /** Writes: the action ran (backs a commitment). */
   action: boolean;
+  /** A store search: hit (a product named like the query), miss (results, none named so), empty, unknown (failed). */
+  searchState?: "hit" | "miss" | "empty" | "unknown" | null;
 }
 
 export interface V4ModelCall { round: number; model: string; ms: number; input: number; output: number; cached: number; tools: string[] }

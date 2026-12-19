@@ -115,6 +115,13 @@ describe("v4 guards", () => {
     const noClaim = runGuards({ ...base, sources: failed, output: out({ reply: "לא מופיע אצלנו" }) });
     expect(noClaim[0].reasons).toContain("not_carried:undeclared");
   });
+  it("\"not carried\" holds on a miss or an empty search, never on a hit", () => {
+    const claim = { kind: "not_carried" as const, value: "אין לנו מגבות חוף", sourceId: "tool:1" };
+    const miss = src([{ id: "tool:1", kind: "tool", text: "PRODUCT_1: כובע", ok: true, search: true, results: 8, searchState: "miss" }]);
+    expect(guardsPass(runGuards({ ...base, sources: miss, output: out({ reply: "אין לנו מגבות חוף", claims: [claim] }) }))).toBe(true);
+    const hit = src([{ id: "tool:1", kind: "tool", text: "PRODUCT_1: מגבת חוף", ok: true, search: true, results: 1, searchState: "hit" }]);
+    expect(runGuards({ ...base, sources: hit, output: out({ reply: "אין לנו מגבות חוף", claims: [claim] }) })[0].reasons.join()).toMatch(/not_carried:search_hit/);
+  });
   it("a claim of any kind but other needs a source", () => {
     const g = runGuards({ ...base, sources: src([]), output: out({ reply: "אפשר להחזיר תוך 14 יום", claims: [{ kind: "policy", value: "14 יום", sourceId: null }] }) });
     expect(g[0].pass).toBe(false);

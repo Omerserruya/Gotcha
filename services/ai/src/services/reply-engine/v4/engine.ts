@@ -383,11 +383,14 @@ async function runTurn(input: V4TurnInput, d: V4Deps, trace: V4Trace, lane: Stat
       const id = `tool:${n}`;
       const search = isProductSearchTool(final.tool) || final.tool === "search_knowledge";
       const ok = !code;
-      const results = ok ? resultCount(final.tool, String(final.content ?? "")) : null;
+      // The runner's own count and search state first (the store search's content is a keyed summary, not JSON).
+      const counted = typeof (final as any).resultCount === "number" ? (final as any).resultCount as number : null;
+      const results = ok ? (counted ?? resultCount(final.tool, String(final.content ?? ""))) : null;
+      const searchState = ((final as any).searchState ?? null) as V4ToolCall["searchState"];
       const action = ok && classifyToolEffect(final.tool) !== "read" && ((final as any).decision === "allow" || (final as any).decision === "simulated");
-      const t: V4ToolCall = { id, tool: final.tool, ok, retried: !!second, ms: (final as any).ms ?? 0, results: search ? results : null, error: code, action };
+      const t: V4ToolCall = { id, tool: final.tool, ok, retried: !!second, ms: (final as any).ms ?? 0, results: search ? results : null, ...(searchState ? { searchState } : {}), error: code, action };
       trace.tools.push(t);
-      sources.set(id, { id, kind: "tool", text: String(final.content ?? ""), ok, action, search, results: search ? results : null });
+      sources.set(id, { id, kind: "tool", text: String(final.content ?? ""), ok, action, search, results: search ? results : null, searchState });
       const note = ok ? "" : "\n(This lookup failed twice. Tell the customer you could not check it right now; it rules nothing out. Never say it is not there.)";
       return { callId: r.callId, content: `[${id}] ${String(final.content ?? "")}${note}` };
     });
