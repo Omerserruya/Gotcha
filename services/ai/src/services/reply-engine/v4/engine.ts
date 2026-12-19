@@ -38,7 +38,7 @@ import { turnClock, isoInZone } from "./clock";
 import { decideEdge, decideAfterModel, cuesOf, smallTalkOf } from "./policy";
 import { runGuards, guardsPass, retryNote, type V4Source } from "./guards";
 import { buildV4System, buildV4Context, V4_RESPOND_TOOL, V4_PROMPT_VERSION } from "./prompt";
-import { SAFE_LINE, handoffLine } from "./copy";
+import { SAFE_LINE, FAILURE_LINE, handoffLine } from "./copy";
 import { v4CloseMinutes, v4MaxRounds, v4TurnMs } from "./flags";
 import { redisShadowBudget, type ShadowBudget } from "./budget";
 
@@ -120,6 +120,11 @@ function parseOutput(raw: string | undefined): V4ModelOutput | null {
   };
 }
 
+/** The model failed on its retry too (an error or a timeout, not a newer message). */
+export class ModelFailure extends Error {
+  constructor(message: string, public attempts: number, public locale: "he" | "en", public incoming: string) { super(message); this.name = "ModelFailure"; }
+}
+
 class V4Aborted extends Error { constructor() { super("v4 turn aborted"); this.name = "AbortError"; } }
 
 export async function runV4Turn(input: V4TurnInput, depsIn: Partial<V4Deps> = {}): Promise<V4TurnResult> {
@@ -133,7 +138,7 @@ export async function runV4Turn(input: V4TurnInput, depsIn: Partial<V4Deps> = {}
     edge: null, calls: [], tools: [], guards: [], guardsRetry: null, output: null,
     policy: { rule: "model", action: "answer", handoffReason: null, overrodeModel: false, stage: "after_model", eta: null },
     final: { reply: null, status: "continue", handoffReason: null, ownerQuestion: null, awaitingCustomer: false, closeAfterMinutes: null },
-    sent: [], outcome: "error", v3: input.v3 ?? null, error: null,
+    sent: [], outcome: "error", v3: input.v3 ?? null, error: null, silentReason: null, failure: null,
   };
   (trace as any).promptVersion = V4_PROMPT_VERSION;
   let auditId: string | null = null;
@@ -162,7 +167,15 @@ export async function runV4Turn(input: V4TurnInput, depsIn: Partial<V4Deps> = {}
     else await body();
   } catch (err: any) {
     if (err?.name === "AbortError" || input.signal?.aborted) trace.outcome = "aborted";
-    else { trace.outcome = "error"; trace.error = String(err?.message ?? err).slice(0, 300); }
+    else if (err instanceof ModelFailure) {
+      // ai_service_failure: the honest line + an owner question; the error stays in the trace. Never a canned hand-over.
+      trace.error = err.message.slice(0, 300);
+      trace.failure = { stage: "model", attempts: err.attempts, error: err.message.slice(0, 300) };
+      const line = FAILURE_LINE[err.locale];
+      trace.final = { reply: line, status: "continue", handoffReason: null, ownerQuestion: err.incoming.slice(0, 500) || null, awaitingCustomer: false, closeAfterMinutes: null };
+      trace.sent = [{ kind: "text", text: line, at: isoInZone(new Date(), "Asia/Jerusalem") }];
+      trace.outcome = "safe_answer";
+    } else { trace.outcome = "error"; trace.error = String(err?.message ?? err).slice(0, 300); }
   }
   await write().catch((e) => console.warn(`[reply-engine:v4] trace not written conv=${input.conversationId}: ${String(e?.message ?? e).slice(0, 120)}`));
   return result();
@@ -176,6 +189,15 @@ async function runTurn(input: V4TurnInput, d: V4Deps, trace: V4Trace, lane: Stat
   const config: any = aiAgentId ? await prisma.aIAgent.findUnique({ where: { id: aiAgentId } }) : null;
   if (!config || config.tenantId !== input.tenantId) throw new Error("ai agent not found for tenant");
   trace.context.channel = String(conversation.channel ?? "");
+  // A paused (or any non-ACTIVE) employee: nothing is sent, no model call (Supervisor 12-19: &soul's paused employee
+  // sent the hand-over line on every inbound, emoji included). The worker routes the conversation to people.
+  if (config.status && config.status !== "ACTIVE") {
+    trace.inbound = [];
+    trace.final = { reply: null, status: "continue", handoffReason: null, ownerQuestion: null, awaitingCustomer: false, closeAfterMinutes: null };
+    trace.outcome = "silent";
+    trace.silentReason = config.status === "PAUSED" ? "agent_paused" : `agent_${String(config.status).toLowerCase()}`;
+    return;
+  }
   const [state, history, company, policyRow, contact, picked, hours, handover, stores] = await Promise.all([
     loadState(input.tenantId, input.conversationId, lane).catch(() => null as any),
     loadRecentHistory<any>(input.tenantId, input.conversationId, 30),
@@ -272,7 +294,19 @@ async function runTurn(input: V4TurnInput, d: V4Deps, trace: V4Trace, lane: Stat
     ctx: { tenantId: input.tenantId, aiAgentId: config.id, conversationId: input.conversationId, contactId: (contact as any)?.id, authToken: process.env.INTERNAL_SERVICE_TOKEN } as any,
   };
   let round = 0;
-  const call = async (force: boolean) => {
+  const call = async (force: boolean): Promise<Awaited<ReturnType<typeof d.generate>>> => {
+    try { return await callOnce(force); }
+    catch (e: any) {
+      if (e?.name === "AbortError" && input.signal?.aborted) throw e;
+      (trace as any).modelRetry = String(e?.message ?? e).slice(0, 200);
+      try { return await callOnce(force); }
+      catch (e2: any) {
+        if (e2?.name === "AbortError" && input.signal?.aborted) throw e2;
+        throw new ModelFailure(String(e2?.message ?? e2), 2, locale, incoming);
+      }
+    }
+  };
+  const callOnce = async (force: boolean) => {
     live();
     const left = deadline - Date.now();
     if (left < 1500) throw new Error("turn time over");
@@ -333,7 +367,7 @@ async function runTurn(input: V4TurnInput, d: V4Deps, trace: V4Trace, lane: Stat
       messages.push({ role: "assistant", content: null, tool_calls: [respond] });
       if (!output) { messages.push({ role: "tool", tool_call_id: respond.id, content: "Invalid JSON for v4_respond. Call it again with every field." }); if (round >= maxRounds) break; continue; }
       // Search first: a missing fact, a "not carried" or a hand-over with no reason, with no search this turn.
-      const searched = trace.tools.some((t) => t.ok && (isProductSearchTool(t.tool) || t.tool === "search_knowledge"));
+      const searched = trace.tools.some((t) => (isProductSearchTool(t.tool) || t.tool === "search_knowledge"));
       const wantsSearch = !searched && !smallTalk && (output.owner_question || output.claims.some((c) => c.kind === "not_carried") || (output.status === "handoff" && !output.handoff_reason));
       const canSearch = tools.some((t: any) => t?.function?.name === "search_knowledge" || isProductSearchTool(t?.function?.name));
       if (wantsSearch && canSearch && !searchNudged && round < maxRounds - 1) {

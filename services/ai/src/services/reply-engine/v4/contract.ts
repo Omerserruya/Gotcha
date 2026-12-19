@@ -7,7 +7,8 @@
  * This file is the contract the eval harness reads. Change it only with a traceVersion bump.
  */
 
-export const V4_TRACE_VERSION = 2 as const;
+export const V4_TRACE_VERSION = 3 as const;
+// 3 (12-19, the escalation audit): silentReason (agent_paused), failure (the model failed twice: an honest line + owner question).
 // 2 (12-19, the eval harness): sent[] (what goes on the wire, in order), inbound[] (the customer's words this turn
 // answered, masked), context.now always with the IL offset (never Z).
 
@@ -213,6 +214,10 @@ export interface V4Trace {
   /** Shadow only: what v3 sent for the same turn, for the daily comparison (null when v3 sent nothing). */
   v3?: { reply: string | null; handoffWhy: string | null; outcome: string } | null;
   error: string | null;
+  /** Why the turn sent nothing (outcome "silent"): "agent_paused" (the employee is not ACTIVE), "no_text"... */
+  silentReason: string | null;
+  /** The model failed twice (ai_service_failure): the turn sent the honest line + an owner question; error kept. */
+  failure: { stage: "model"; attempts: number; error: string } | null;
 }
 
 /** What /api/ai-bot/v4/turn returns, and what "on" mode maps onto the worker's v3 result. */

@@ -21,3 +21,9 @@ export function handoffLine(locale: "he" | "en", eta: { openNow: boolean; nextOp
     ? "I've passed this to our team, and someone will get back to you here shortly."
     : `I've passed this to our team, and someone will get back to you here ${eta.nextOpeningText}.`;
 }
+
+/** The model failed twice (Supervisor 12-19, the escalation audit): an honest line, never the canned hand-over. */
+export const FAILURE_LINE: Record<"he" | "en", string> = {
+  he: "רגע, בודקת ואחזור אליכם.",
+  en: "One moment, I'm checking and will get back to you.",
+};
