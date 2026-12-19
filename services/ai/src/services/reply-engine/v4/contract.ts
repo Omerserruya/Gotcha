@@ -215,6 +215,12 @@ export interface V4Trace {
   outcome: V4Outcome;
   /** Shadow only: what v3 sent for the same turn, for the daily comparison (null when v3 sent nothing). */
   v3?: { reply: string | null; handoffWhy: string | null; outcome: string } | null;
+  /**
+   * A replay of a past turn (2026-12-19): the clock is the turn's own time and the history is cut there, but the
+   * catalogue, knowledge, state and the employee's settings are today's. replayRanAt is when the replay ran.
+   */
+  replay?: true;
+  replayRanAt?: string;
   error: string | null;
   /** Why the turn sent nothing (outcome "silent"): "agent_paused" (the employee is not ACTIVE), "no_text"... */
   silentReason: string | null;

@@ -53,6 +53,8 @@ export interface V4TurnInput {
   signal?: AbortSignal;
   /** Shadow: what v3 sent for the same turn. */
   v3?: V4Trace["v3"];
+  /** A replay of a past turn (scripts/replay-v4.ts): marked in the trace. */
+  replay?: boolean;
 }
 
 export interface V4Deps {
@@ -163,6 +165,7 @@ export async function runV4Turn(input: V4TurnInput, depsIn: Partial<V4Deps> = {}
     policy: { rule: "model", action: "answer", handoffReason: null, overrodeModel: false, stage: "after_model", eta: null },
     final: { reply: null, status: "continue", handoffReason: null, ownerQuestion: null, awaitingCustomer: false, closeAfterMinutes: null },
     sent: [], outcome: "error", v3: input.v3 ?? null, error: null, silentReason: null, failure: null,
+    ...(input.replay ? { replay: true as const, replayRanAt: isoInZone(new Date(), "Asia/Jerusalem") } : {}),
   };
   (trace as any).promptVersion = V4_PROMPT_VERSION;
   let auditId: string | null = null;
