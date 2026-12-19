@@ -569,18 +569,42 @@ class HomeLogic extends React.Component {
     const en = this.EN_ON, L = (a, b) => en ? b : a, s = this.state;
     const cur = s.prCur || 'usd', yr = !!s.prYr;
     const TIERS = [10, 25, 50, 100, 200], CP = [39, 69, 119, 189, 329], AI = [97, 189, 309, 519, 889];
+    // Credits a month at each slider stop, as prod's catalog grants them on 06.12.2026
+    // (app.gotcha.co.il/api/public/pricing): the plan's base plus that stop's add-on.
+    // Co-Pilot = foundation v5, AI Team = ai_workforce v7, Call Pilot = ai_voice v8
+    // (its chat, ccp, has no base; its voice is cai). The prices above match prod's.
+    const CREDITS = { pcp: [750, 1875, 3750, 7500, 15000], pai: [1250, 4250, 9250, 19250, 39250], ccp: [0, 3000, 8000, 18000, 38000], cai: [4500, 8250, 14500, 27000, 52000] };
+    // The conversation estimate (Omer 06.12.2026): credits per conversation (chat 5,
+    // voice 20) and business days a month (25). Always "about" and rounded down: it
+    // describes the plan, never a limit, and a stop's name (10..200) is not a count.
+    const ESTIMATE = { chat: 5, voice: 20, days: 25 };
+    const kindOf = (k) => (k === 'cai' ? 'voice' : 'chat');
+    const aMonth = (k) => Math.floor(CREDITS[k][ix[k]] / ESTIMATE[kindOf(k)]);
+    const aDay = (k) => Math.floor(CREDITS[k][ix[k]] / ESTIMATE[kindOf(k)] / ESTIMATE.days);
+    const num = (n) => n.toLocaleString('en-US'), iso = (x) => '⁦' + x + '⁩';
+    const estimate = (k) => {
+      const credits = CREDITS[k][ix[k]], voice = kindOf(k) === 'voice', both = k === 'ccp' || k === 'cai';
+      if (credits === 0) return { value: L('אין צ׳אט בבסיס', 'No chat in the base plan'), unit: '', label: '' };
+      return {
+        value: L('בערך ', 'About ') + num(aDay(k)),
+        unit: voice ? L('שיחות טלפון ביום', 'calls a day') : L('שיחות ביום', 'conversations a day'),
+        label: !both ? L(num(credits) + ' קרדיטים בחודש', num(credits) + ' credits a month')
+          : voice ? L(num(credits) + ' קרדיטים לטלפון בחודש', num(credits) + ' voice credits a month')
+          : L(num(credits) + ' קרדיטים לצ׳אט בחודש', num(credits) + ' chat credits a month'),
+      };
+    };
     const CALL = [[229, 341, 486, 745, 1207], [322, 434, 579, 838, 1300], [442, 554, 699, 958, 1420], [647, 759, 904, 1163, 1625], [1017, 1129, 1274, 1533, 1995]];
     const nis = (v) => { const x = v * 3.1; return x < 1000 ? Math.round(x / 10) * 10 - 1 : Math.round(x / 50) * 50 - 1; };
     const money = (v) => { const m = cur === 'ils' ? nis(v) : v; const t = yr ? m * 12 : m; return (cur === 'ils' ? '₪' : '$') + t.toLocaleString('en-US'); };
     const ix = { pcp: s.pcp || 0, pai: s.pai || 0, ccp: s.ccp || 0, cai: s.cai || 0 };
-    const slider = (k, unit, label, dark) => ({ key: k, value: String(TIERS[ix[k]]), unit, label, index: ix[k], accent: dark ? '#E8946E' : '#C4552F', muted: dark ? '#B8B3AA' : '#5B564D',
+    const slider = (k, unit, label, dark) => ({ key: k, ...estimate(k), index: ix[k], accent: dark ? '#E8946E' : '#C4552F', muted: dark ? '#B8B3AA' : '#5B564D',
       set: (e) => this.setState({ [k]: parseInt(e.target.value, 10) }),
       ticks: TIERS.map((t, i) => ({ key: i, t: String(t), c: i === ix[k] ? (dark ? '#FAF8F4' : '#16150F') : (dark ? '#6E6A62' : '#B4AFA5') })) });
     const chat = L('שיחות צ׳אט ביום עסקים', 'chat conversations a business day');
     const vat = L('לא כולל מע״מ 18%', 'excluding 18% VAT');
     const per = yr ? L('לשנה', '/ year') : L('לחודש', '/ month');
-    const gift = L('חודש ראשון מתנה', 'First month free');
-    const offer = this.pageUrl('offer');
+    const gift = '';
+    const offer = L('https://app.gotcha.co.il/he/sign-up', 'https://app.gotcha.co.il/en/sign-up');
     const light = { bg: '#FFFFFF', bd: '#E4DFD4', fg: '#16150F', muted: '#5B564D', rule: '#EFEAE1', dot: '#C4552F', btnBg: '#16150F', btnFg: '#FAF8F4', btnBd: '#16150F', giftBg: '#FBEEE8', giftFg: '#8E3418', shadow: '0 1px 2px rgba(22,21,15,.05),0 30px 60px -36px rgba(22,21,15,.35)' };
     const dark = { bg: '#16150F', bd: '#16150F', fg: '#FAF8F4', muted: '#B8B3AA', rule: '#2A2925', dot: '#E8946E', btnBg: '#C4552F', btnFg: '#FFFFFF', btnBd: '#C4552F', giftBg: '#FAF8F4', giftFg: '#8E3418', shadow: '0 60px 120px -50px rgba(22,21,15,.6)' };
     const feats = (a) => a.map((f, i) => ({ key: i, t: L(f[0], f[1]) }));
@@ -590,13 +614,13 @@ class HomeLogic extends React.Component {
         price: money(CP[ix.pcp]), per, sub: L(TIERS[ix.pcp] + ' משתמשי Co-Pilot', TIERS[ix.pcp] + ' Co-Pilot users') + ' · ' + vat,
         sliders: [slider('pcp', chat, L('משתמשי Co-Pilot', 'Co-Pilot users'), false)], featHead: L('כולל', 'Includes'),
         feats: feats([['תיבה אחת לכל הערוצים והודעות תפוצה', 'Multichannel unified inbox and broadcasts'], ['אוטומציות, ניתוב חכם ומרכז שליטה', 'Automations, AI routing and the command centre'], ['Copilot שמנסח כל תשובה לנציגים', 'Copilot drafting every reply for your agents'], ['סיכומי שיחה ישירות ל־CRM', 'Conversation summaries into your CRM'], ['מאגר ידע ותמונה מלאה של כל לקוח', 'Knowledge base and the full customer picture']]),
-        cta: L('התחילו בחינם', 'Start free'), hasGift: true, gift, href: offer }),
+        cta: L('התחילו בחינם', 'Start free'), hasGift: false, gift, href: offer }),
       Object.assign({}, dark, { key: 'ai', name: 'AI Team', hasBadge: true, badge: L('רוב העסקים', 'Most businesses'),
         who: L('עובדי AI שמטפלים בשירות, בעבודת Copilot ובמשימות של הצוות, מקצה לקצה', 'AI employees that handle service, copilot work and tasks for your team, end to end'),
         price: money(AI[ix.pai]), per, sub: L(TIERS[ix.pai] + ' עובדי AI', TIERS[ix.pai] + ' AI employees') + ' · ' + vat,
         sliders: [slider('pai', chat, L('עובדי AI', 'AI employees'), true)], featHead: L('כל מה שב־Co-Pilot, ועוד', 'Everything in Co-Pilot, plus'),
         feats: feats([['עובדי AI שעונים ופועלים בעצמם', 'AI employees answering and acting on their own'], ['עצמאות לכל פעולה: להציע, לשאול או לבצע', 'Autonomy set per action: suggest, ask, or do it'], ['עבודת בק אופיס שנעשית בשבילכם', 'Back office work done for you, not just replies'], ['פעולות בתוך Shopify, ה־CRM והכלים שלכם', 'Actions inside Shopify, your CRM and your tools'], ['אנליטיקה שמראה את הסיבה, לא רק את הכמות', 'Analytics that name the cause, not just the volume']]),
-        cta: L('התחילו בחינם', 'Start free'), hasGift: true, gift, href: offer }),
+        cta: L('התחילו בחינם', 'Start free'), hasGift: false, gift, href: offer }),
       Object.assign({}, light, { key: 'call', name: 'Call Pilot', hasBadge: false, badge: '',
         who: L('שניהם יחד, כולל טלפון: בוחרים נפח צ׳אט ונפח שיחות קוליות', 'Both together, with the phone included: pick your chat volume and your voice volume'),
         price: money(CALL[ix.ccp][ix.cai]), per, sub: L(TIERS[ix.ccp] + ' משתמשים · ' + TIERS[ix.cai] + ' עובדי AI', TIERS[ix.ccp] + ' users · ' + TIERS[ix.cai] + ' AI employees') + ' · ' + vat,
@@ -622,12 +646,12 @@ class HomeLogic extends React.Component {
       ['איך מחושבת הערכת השיחות?', 'How are conversation estimates calculated?', 'לכל חבילה יש הנחה מסחרית לגבי כמה קרדיטים שיחה ממוצעת צורכת וכמה ימי עסקים יש בחודש. ההערכה מחלקת את מכסת הקרדיטים בהנחה הזו. היא מתארת את הגדרת החבילה, לא מדידה של שימוש של מישהו', 'Each plan is configured with a commercial assumption about how many credits an average conversation uses and how many business days a month contains. The estimate divides the allowance by that assumption. It describes the plan, not anyone\'s measured usage'],
       ['השימוש שלי יתאים להערכה?', 'Will my usage match the estimate?', 'לא בדיוק. הצריכה בפועל משתנה לפי אורך השיחה, הערוץ, פעולות ה־AI, היכולות שהופעלו ומשך השיחות הקוליות. ההערכה נועדה לבחור גודל, לא לחזות חשבון', 'Not exactly. Actual consumption varies by conversation length, channel, AI actions, enabled features and voice duration. The estimate is there to size a plan, not to predict a bill'],
       ['איך עובדת טעינה אוטומטית?', 'How does automatic top up work?', 'אתם בוחרים מתי היא מופעלת, כמה היא קונה ותקרת הוצאה חודשית. כשמגיעים לתקרה לא מחויב שום דבר נוסף, ואתם מקבלים התראה כדי להחליט מה הלאה', 'You choose when it triggers, how much it buys and a monthly spending limit. Once the limit is reached nothing further is charged, and you are notified so you can decide'],
-      ['יש תקופת ניסיון או פיילוט?', 'Do you offer a trial or a pilot?', 'ניסיונות ופיילוטים נקבעים מול הצוות שלנו, כדי שתקציב הקרדיטים והמשך יתאימו למה שאתם רוצים לבדוק. כרגע החודש הראשון מתנה ל־50 העסקים הראשונים', 'Trials and pilots are arranged with our team, so the credit budget and duration match what you want to evaluate. Right now the first month is free for the first 50 businesses'],
+      ['יש תקופת ניסיון או פיילוט?', 'Do you offer a trial or a pilot?', 'ניסיונות ופיילוטים נקבעים מול הצוות שלנו, כדי שתקציב הקרדיטים והמשך יתאימו למה שאתם רוצים לבדוק', 'Trials and pilots are arranged with our team, so the credit budget and duration match what you want to evaluate'],
       ['אפשר לקבל חבילה מותאמת?', 'Can we get a custom plan?', 'כן. בחבילה מותאמת קובעים את היכולות, המגבלות, הקרדיטים ונפחי הצ׳אט והטלפון, בתנאים שסוגרים איתכם', 'Yes. Custom plans set their own capabilities, limits, credit allocation and chat and voice volumes, with terms agreed with you']
     ];
     const fq = s.prFaq == null ? 0 : s.prFaq;
     return {
-      kicker: L('תמחור', 'Pricing'), giftPill: L('חודש ראשון מתנה, ל־50 העסקים הראשונים', 'First month free, for the first 50 businesses'),
+      kicker: L('תמחור', 'Pricing'), giftPill: '',
       h1: L('משלמים לפי הערך שאתם מקבלים', 'You pay for the value you get'),
       sub: L('כל חבילה כוללת תיבה אחת לכל הערוצים, חיבור לחנות ולמערכות וה־AI שמבין את העסק שלכם. הזיזו את הסרגל לגודל של העסק', 'Every plan includes one inbox for every channel, the connection to your store and systems, and the AI that understands your business. Slide each plan to the size of your business'),
       cycLabel: L('תקופת חיוב', 'Billing'), curLabel: L('מטבע', 'Currency'),
@@ -667,8 +691,8 @@ class HomeLogic extends React.Component {
             [['Call Pilot בשיחות טלפון בזמן אמת', 'Call Pilot on live phone calls'], 0, 0, 1],
             [['דקות שיחה מתוך יתרת הקרדיטים', 'Voice minutes drawn from your credit balance'], 0, 0, 1]]],
           [['קרדיטים וחיוב', 'Credits and billing'], [
-            [['קרדיטים מתנה בכל חודש', 'Gift credits every month'], (TIERS[ix.pcp] * 25 * 3).toLocaleString('en-US'), (TIERS[ix.pai] * 200).toLocaleString('en-US'), (TIERS[ix.ccp] * 200 + TIERS[ix.cai] * 250).toLocaleString('en-US')],
-            [['הערכת שיחות בחודש', 'Estimated conversations a month'], L('בערך ', 'About ') + '⁦' + (TIERS[ix.pcp] * 25).toLocaleString('en-US') + '⁩', L('בערך ', 'About ') + '⁦' + (TIERS[ix.pai] * 25).toLocaleString('en-US') + '⁩', L('בערך ', 'About ') + '⁦' + ((TIERS[ix.ccp] + TIERS[ix.cai]) * 25).toLocaleString('en-US') + '⁩'],
+            [['קרדיטים מתנה בכל חודש', 'Gift credits every month'], num(CREDITS.pcp[ix.pcp]), num(CREDITS.pai[ix.pai]), num(CREDITS.ccp[ix.ccp] + CREDITS.cai[ix.cai])],
+            [['הערכת שיחות בחודש', 'Estimated conversations a month'], L('בערך ', 'About ') + iso(num(aMonth('pcp'))), L('בערך ', 'About ') + iso(num(aMonth('pai'))), (CREDITS.ccp[ix.ccp] === 0 ? L('בערך ', 'About ') + iso(num(aMonth('cai'))) + L(' שיחות טלפון', ' calls') : L('בערך ', 'About ') + iso(num(aMonth('ccp'))) + L(' בצ׳אט, ', ' chats, ') + iso(num(aMonth('cai'))) + L(' בטלפון', ' calls'))],
             [['חבילות קרדיטים מראש', 'Prepaid credit packages'], 1, 1, 1],
             [['טעינה אוטומטית עם תקרת הוצאה', 'Automatic top up with a spending limit'], 1, 1, 1],
             [[yr ? 'מחיר לשנה, לא כולל מע״מ' : 'מחיר לחודש, לא כולל מע״מ', yr ? 'Price a year, excluding VAT' : 'Price a month, excluding VAT'], plans[0].price, plans[1].price, plans[2].price]]]
@@ -695,8 +719,8 @@ class HomeLogic extends React.Component {
       cuBullets: [['בחירת יכולות ומגבלות לכל ארגון', 'Feature selection and numeric limits set per organisation'], ['הקצאת קרדיטים ונפחי צ׳אט וקול שסוגרים מראש', 'Credit allocation and chat and voice volumes agreed up front'], ['תנאים חודשיים או שנתיים לתקופה מוגדרת', 'Monthly or annual terms with a defined contract period'], ['מחיר לעסק שלכם, לא לפי מחירון', 'Priced for your business rather than a published tier']].map((b, i) => ({ key: i, t: L(b[0], b[1]) })),
       faqTitle: L('שאלות על התמחור', 'Questions about pricing'),
       faqs: FQ.map((f, i) => ({ key: i, q: L(f[0], f[1]), a: L(f[2], f[3]), open: fq === i, sign: fq === i ? '−' : '+', toggle: () => this.setState({ prFaq: fq === i ? -1 : i }) })),
-      endTitle: L('החודש הראשון עלינו', 'Your first month is on us'),
-      endBody: L('בוחרים Co-Pilot או AI Team, מתחברים איתנו, ומתחילים לשלם רק אחרי חודש. בלי התחייבות ובלי כרטיס אשראי', 'Choose Co-Pilot or AI Team, connect it with us, and start paying only after a month. No commitment and no card'),
+      endTitle: L('14 יום ניסיון', '14-day free trial'),
+      endBody: L('בוחרים Co-Pilot או AI Team, מתחברים איתנו ומתחילים. בלי התחייבות ובלי כרטיס אשראי.', 'Pick Co-Pilot or AI Team, connect with us and start. No commitment, no credit card.'),
       endCta: L('התחילו בחינם', 'Start free'), gift, demo: L('קבעו דמו', 'Book a demo'), offer
     };
   }
@@ -1290,7 +1314,7 @@ class HomeLogic extends React.Component {
     if (kids.length) g.fromTo(kids, { opacity: 0, y: 14 }, { opacity: 1, y: 0, duration: 0.5, stagger: 0.04, delay: 0.25, ease: 'power3.out' });
   }
   offerAuto = () => {
-    if (this.autoOpened || this.state.offerOpen || !consentDecided()) return;
+    return;
     let gone = false; try { gone = localStorage.getItem('gotcha-offer-dismissed') === '1'; } catch (e) {}
     if (gone || this.offerDismissed) { this.autoOpened = true; return; }
     if (window.scrollY > window.innerHeight * 0.45) { this.autoOpened = true; this.setState({ offerOpen: true }); }
@@ -1314,23 +1338,20 @@ class HomeLogic extends React.Component {
     const H = __D.GOTCHA_HOME;
     if (!H) return { pv, bar: { show: false }, nav: { items: [] }, offer: {}, hero: { words: [], bullets: [] }, ch: { halves: [], words: [] }, stats: [], biz: { cards: [], demos: [], stm: [] }, lang: {}, isHome: !this.TALK && !this.SOL && !this.WHY && !this.OFFER && !this.PRICE, isPrice: this.PRICE, pr: this.PRICE ? this.prVals() : this.PR0, isWhy: this.WHY, isOffer: this.OFFER, op: this.OFFER ? this.opVals() : this.OP0, wy: this.WHY ? this.wyVals() : this.WY0, isTalk: this.TALK, isEcom: this.SOL, ec: { w1: [], w2: [], bubbles: [], aw: [], stats: [], cases: [], alone: [], stops: [], qw: [], proof: [], cw: [], howSteps: [], feats: [], soon: [], howLogos: [] }, tk: { w1: [], w2: [], points: [], promise: [], ways: [] }, links: { home: '#top', talk: '#top', offer: '#top', onboarding: '#top', demo: 'https://calendar.app.google/pwKViwkRwQTeibnX9' }, wk: { tabs: [], rows: [], qs: [] }, sc: { moments: [] }, fx: {}, dots: [], night: [], ucTabs: [], uc: { does: [], stats: [] }, faqs: [], cta: {} };
 
-    const NAV = [['Product', 'product'], ['Solutions', 'solutions'], ['Our Company', 'company'], ['Why us'], ['Pricing'], ['First month free!', null, true]];
+    const NAV = [['Product', 'product'], ['Solutions', 'solutions'], ['Our Company', 'company'], ['Why us'], ['Pricing']];
     const mapMenu = (m) => ({ cols: m.cols.map((c, i) => ({ key: i, t: T(c.t), d: T(c.d), icon: c.icon, bg: c.bg, ic: c.ic, items: c.items.map((it, j) => ({ key: j, t: T(it.t), n: T(it.n), icon: it.icon, href: this.pageUrl(it.page) })) })), railKicker: T(m.railKicker), railTitle: T(m.railTitle), railBody: T(m.railBody), railLink: T(m.railLink), railShot: m.railShot });
     const nav = {
       items: NAV.map(([t, key, hot], i) => ({ key: i, t: T(t), hasMenu: !!key, open: s.menu === key && !!key, rot: s.menu === key && key ? '180deg' : '0deg', bg: s.menu === key && key ? 'rgba(22,21,15,.07)' : 'transparent', fg: hot ? '#C4552F' : 'inherit', weight: hot ? '700' : '500',
-        enter: () => { clearTimeout(this.navT); if (key) { if (this.state.menu !== key) this.setState({ menu: key }); } else if (this.state.menu) { this.navT = setTimeout(() => this.setState({ menu: null }), 280); } }, click: () => { if (!key && t === 'Why us') { this.setState({ menu: null }); if (!this.WHY) location.href = this.whyUrl(); return; } const go = { 'Pricing': 'pricing', 'First month free!': 'offer' }[t]; if (!key && go) { location.href = this.pageUrl(go); return; } this.setState({ menu: key && s.menu !== key ? key : null }); } })),
+        enter: () => { clearTimeout(this.navT); if (key) { if (this.state.menu !== key) this.setState({ menu: key }); } else if (this.state.menu) { this.navT = setTimeout(() => this.setState({ menu: null }), 280); } }, click: () => { if (!key && t === 'Why us') { this.setState({ menu: null }); if (!this.WHY) location.href = this.whyUrl(); return; } const go = { 'Pricing': 'pricing' }[t]; if (!key && go) { location.href = this.pageUrl(go); return; } this.setState({ menu: key && s.menu !== key ? key : null }); } })),
       menu: s.menu && H.MENUS[s.menu] ? mapMenu(H.MENUS[s.menu]) : null, hasMenu: !!(s.menu && H.MENUS[s.menu]),
       close: () => { clearTimeout(this.navT); this.navT = setTimeout(() => { if (this.state.menu) this.setState({ menu: null }); }, 320); },
       keep: () => clearTimeout(this.navT),
       login: T('Login'), cta: T('Book a demo'), burgerIcon: s.mnav ? 'x' : 'menu', burger: () => this.setState({ mnav: !s.mnav, menu: null }), mOpen: s.mnav,
       login: T('Log in'),
-      mGroups: [['Product', 'product'], ['Solutions', 'solutions'], ['Our Company', 'company']].map(([t, k]) => { const open = s.mg === k; return { key: k, t: T(t), open, rot: open ? '45deg' : '0deg', sign: '+', fg: '#16150F', tap: () => this.setState({ mg: open ? null : k }), items: [].concat(...H.MENUS[k].cols.map(c => c.items)).map((it, j) => ({ key: j, t: T(it.t), n: T(it.n), icon: it.icon, href: this.pageUrl(it.page) })) }; }).concat([['Why us', 'why'], ['Pricing', 'pricing'], ['First month free!', 'offer']].map(([t, k]) => ({ key: k, t: T(t), open: false, rot: this.EN_ON ? '0deg' : '180deg', sign: '→', fg: k === 'offer' ? '#C4552F' : '#16150F', items: [], tap: () => { if (k === 'why') { this.setState({ mnav: false }); if (!this.WHY) { location.href = this.whyUrl(); return; } if (this.lenis) this.lenis.scrollTo(0); else window.scrollTo(0, 0); return; const el = document.getElementById('scenarios'); setTimeout(() => { if (el && this.lenis) this.lenis.scrollTo(el); else if (el) window.scrollTo(0, el.getBoundingClientRect().top + scrollY); }, 50); return; } location.href = this.pageUrl(k); } })))
+      mGroups: [['Product', 'product'], ['Solutions', 'solutions'], ['Our Company', 'company']].map(([t, k]) => { const open = s.mg === k; return { key: k, t: T(t), open, rot: open ? '45deg' : '0deg', sign: '+', fg: '#16150F', tap: () => this.setState({ mg: open ? null : k }), items: [].concat(...H.MENUS[k].cols.map(c => c.items)).map((it, j) => ({ key: j, t: T(it.t), n: T(it.n), icon: it.icon, href: this.pageUrl(it.page) })) }; }).concat([['Why us', 'why'], ['Pricing', 'pricing']].map(([t, k]) => ({ key: k, t: T(t), open: false, rot: this.EN_ON ? '0deg' : '180deg', sign: '→', fg: k === 'offer' ? '#C4552F' : '#16150F', items: [], tap: () => { if (k === 'why') { this.setState({ mnav: false }); if (!this.WHY) { location.href = this.whyUrl(); return; } if (this.lenis) this.lenis.scrollTo(0); else window.scrollTo(0, 0); return; const el = document.getElementById('scenarios'); setTimeout(() => { if (el && this.lenis) this.lenis.scrollTo(el); else if (el) window.scrollTo(0, el.getBoundingClientRect().top + scrollY); }, 50); return; } location.href = this.pageUrl(k); } })))
     };
     const dismiss = () => { this.offerDismissed = true; localStorage.setItem('gotcha-offer-dismissed', '1'); };
-    const offer = { badge: T('Launch offer'), barText: T('First month free, no commitment! For the first 50 businesses.'), seeMore: T('See more'), tabLabel: T('First month free'), title: T('Your first month free!'), price: T('Free'), priceNote: T('for the first month, no commitment'),
-      items: ['1,000 credits for the month', 'Connection, onboarding and personal guidance from us', 'For the first 50 businesses', 'The free month starts once you are connected'].map((x, i) => ({ key: i, t: T(x) })),
-      closeLabel: T('Close'), terms: T('Offer ends 31 December 2026 or when 50 businesses have joined, whichever comes first. After the first month you continue on the plan and usage you choose, with no commitment. Regular pricing starts at $39 a month, excluding 18% VAT.'),
-      open: s.offerOpen, tabShown: !s.offerOpen, close: () => this.offerClose(), toggle: () => { if (s.offerOpen) { this.offerClose(); return; } this.setState({ offerOpen: true }); } };
+    const offer = { open: false, tabShown: false, close: () => {}, toggle: () => {} };
     const h1 = this.EN_ON ? 'Every customer interaction, end to end' : T('Every customer interaction, end to end').replace(/,\s*/, ' - ');
     const hero = { h1, words: h1.split(' ').map((t, i) => ({ key: i, t })), placeholder: 'הכניסו את כתובת האתר', aria: T('your website address'), button: 'קראו את האתר שלי',
       sub: T('From WhatsApp messages to phone calls, GOTCHA manages every customer interaction in one place,\u00a0 with AI employees tailored to your business, working alongside your team.'),
@@ -1416,7 +1437,7 @@ class HomeLogic extends React.Component {
         qs: cur.qs.map((x, i) => ({ key: s.w6 + '-' + i, q: x[0], ask: () => this.ask(i), bg: i === s.tq ? '#FFFFFF' : 'rgba(255,255,255,.5)', bd: i === s.tq ? '#C4552F' : '#DDD5C7' })),
         empty: !qa, hasQ: !!qa, q: qa ? qa[0] : '', dots: s.tph === 'dots', hasA: !!qa && (s.tph === 'typing' || s.tph === 'done'), a: qa ? qa[1].slice(0, s.tn) : '', done: s.tph === 'done',
         down: this.baDown, move: this.baMove, up: this.baUp, key: this.baKey }; })(),
-      bar: { show: s.bar, hide: () => this.setState({ bar: false }) },
+      bar: { show: s.bar, hide: () => this.setState({ bar: false }), text: this.EN_ON ? '14 days, no commitment, no credit card' : '14 ימים ללא התחייבות וללא כרטיס אשראי', short: this.EN_ON ? '14 days, no commitment' : '14 ימים ללא התחייבות', cta: this.EN_ON ? 'Start now!' : 'התחל עכשיו!', href: this.EN_ON ? 'https://app.gotcha.co.il/en/sign-up' : 'https://app.gotcha.co.il/he/sign-up', closeLabel: this.EN_ON ? 'Close' : 'סגירה' },
       sc: { railLabel: T(b.railLabel), scroll: T('scroll'), moments }, fx: fxv, dots: this.DOTS, night: this.NIGHT
     };
   }

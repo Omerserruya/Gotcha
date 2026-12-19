@@ -232,7 +232,7 @@ class LandingLogic extends React.Component {
     this.setupSpines();
     // the offer panel introduces itself once, after the visitor has started reading
     this.offerScroll = () => {
-      if (this.offerDismissed || this.offerShown) return;
+      return;
       const y = window.scrollY || document.documentElement.scrollTop || document.body.scrollTop || 0;
       if (y < 700) return;
       this.offerShown = true;
@@ -938,7 +938,7 @@ class LandingLogic extends React.Component {
       }
     };
 
-    const NAV = [['Product', 'product'], ['Solutions', 'solutions'], ['Our Company', 'company'], ['Why us', null, 'why'], ['Pricing', null, 'pricing'], ['First month free!', null, 'offer']];
+    const NAV = [['Product', 'product'], ['Solutions', 'solutions'], ['Our Company', 'company'], ['Why us', null, 'why'], ['Pricing', null, 'pricing']];
     const PP = 12;
     const VOL = [
       { t: '10', n: 10, plan: 'Co-Pilot', m: 39, unit: '$0.16', note: 'Co-Pilot at its base volume: 750 credits a month, about 250 conversations, roughly $0.16 each.' },
@@ -3116,6 +3116,9 @@ class LandingLogic extends React.Component {
       },
 
       offerShown: st.offerOpen ? true : null,
+      topBar: st.lang === 'he'
+        ? { text: '14 ימים ללא התחייבות וללא כרטיס אשראי', cta: 'התחל עכשיו!', href: 'https://app.gotcha.co.il/he/sign-up', closeLabel: 'סגירה' }
+        : { text: '14 days, no commitment, no credit card', cta: 'Start now!', href: 'https://app.gotcha.co.il/en/sign-up', closeLabel: 'Close' },
       bars: {
         offerBar: st.barOffer ? 'flex' : 'none',
         // with the bar up the page sits below it; closed, everything rises and only the header keeps notch clearance
@@ -3203,20 +3206,20 @@ class LandingLogic extends React.Component {
       },
       offer: {
         badge: 'Launch offer',
-        barText: 'First month free, no commitment! For the first 50 businesses.',
-        tabLabel: 'First month free',
-        tabDisplay: st.offerOpen ? 'none' : 'flex',   // the drawer carries its own handle when open
-        title: 'Your first month free!',
-        price: 'Free', priceNote: 'for the first month, no commitment',
+        barText: 'First 3 months for $1 in total! For the first 50 businesses.',
+        tabLabel: '$1 for 3 months',
+        tabDisplay: 'none',   // the drawer carries its own handle when open
+        title: 'Your first 3 months for $1!',
+        price: '$1', priceNote: 'in total, for 3 months, one payment',
         items: [
-          '1,000 credits for the month',
+          '1,000 credits every month',
           'Connection, onboarding and personal guidance from us',
           'For the first 50 businesses',
-          'The free month starts once you are connected'
+          'Billing and the three months start once you are connected'
         ],
         bookLabel: 'Book a call', seeMore: 'See more', closeLabel: 'Close',
         termsLabel: 'Offer terms',
-        terms: 'Offer ends 31 December 2026 or when 50 businesses have joined, whichever comes first. After the first month you continue on the plan and usage you choose, with no commitment. Regular pricing starts at $39 a month, excluding 18% VAT.',
+        terms: 'Offer ends 31 October 2026 or when 50 businesses have joined, whichever comes first. After three months you continue on the plan and usage you choose. Regular pricing starts at $39 a month, excluding 18% VAT.',
         hideBar: () => this.setState({ barOffer: false }),
         hideAnn: () => this.setState({ barAnn: false }),
         open: () => this.setState({ offerOpen: true }),

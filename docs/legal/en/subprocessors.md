@@ -13,6 +13,7 @@ We keep this page up to date. When we add or replace a subprocessor, we update t
 | Amazon Web Services (AWS) | Hosting, storage, backups | All platform data | il-central-1 (Israel) |
 | Cloudflare | DNS, TLS, DDoS protection, network tunnel | Traffic metadata; content in transit | Global edge |
 | OpenAI | AI text generation and embeddings | Conversation text, knowledge-base text, business profile text | United States |
+| Deepgram | Transcribing customers' voice messages into text | Audio of voice messages | United States |
 | iCount | Payment processing and invoicing | Billing contact details, payment metadata (tokenized cards) | Israel |
 | Email delivery provider (SMTP; currently Gmail/Google Workspace) | Transactional email | Recipient address, email content | Global (Google) |
 | Deepgram (optional, only if configured for a tenant's voice channel) | Speech-to-text | Call audio | United States |
@@ -20,8 +21,9 @@ We keep this page up to date. When we add or replace a subprocessor, we update t
 
 Notes:
 
-- OpenAI is the only AI provider. Content sent to it is the conversation text needed for the reply or summary, knowledge-base text for embeddings, and business-profile text during onboarding. No audio is sent to OpenAI.
-- Deepgram and Google Cloud Speech are optional: they process call audio only if the voice channel is enabled for a tenant and that specific provider is configured for it. In the default configuration, call audio is sent to no speech-to-text provider.
+- OpenAI is the only provider of AI text generation. Content sent to it is the conversation text needed for the reply or summary, knowledge-base text for embeddings, and business-profile text during onboarding. No audio is sent to OpenAI.
+- Deepgram transcribes the voice messages customers send, and receives only their audio.
+- For calls, Deepgram and Google Cloud Speech are optional: they process call audio only if the voice channel is enabled for a tenant and that specific provider is configured for it. In the default configuration, call audio is sent to no speech-to-text provider.
 - Telegram is used only for GOTCHA's own internal operational alerts about new waitlist signups. Those alerts carry the lead's name and contact details from the public waitlist form. Telegram is not used for customer data processing at the tenant level.
 
 ## Tenant-controlled integrations
@@ -42,4 +44,4 @@ Some components that would often be third-party services are self-hosted on GOTC
 
 Contact: privacy@gotcha.co.il
 
-Effective date: July 18, 2026
+Effective date: November 30, 2026

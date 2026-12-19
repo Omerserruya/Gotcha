@@ -59,6 +59,13 @@ function swapLine(text, re, to, what) {
   return lines.join('\n');
 }
 
+/**
+ * The launch offer's words (Omer, 2026-11-30): the build fails if any is left in
+ * the template, the logic or the data. The last three are pricing's old closing
+ * section, which said the same thing in other words.
+ */
+export const PROMO_WORDS = /ראשון מתנה|חודש מתנה|first month free|month free|החודש הראשון עלינו|first month is on us|לשלם רק אחרי חודש/i;
+
 const rootAssets = (s) => s.replace(/(['"(])assets\//g, `$1${ASSETS}`);
 
 /* ─────────── template ─────────── */
@@ -256,6 +263,61 @@ const HOME_REACT_ATTRS = {
   lazy[0].attrs = lazy[0].attrs.filter((a) => a.name !== 'loading');
 }
 
+/**
+ * Omer (2026-11-30, later the same day): the bar across the top of every page
+ * comes back with the trial's words and a button to the app's sign-up. The
+ * design's own bar, the same black, with its close button; its words and link
+ * are rebound to `bar.text`, `bar.cta`, `bar.href` (set in the logic below);
+ * phones show `bar.short` (the design's data-bar-short), so nothing is cut.
+ * Each rebinding is counted, so a moved node fails the build.
+ */
+{
+  const bars = findAll(main, (x) => x.tagName === 'sc-if' && flagOf(x) === 'bar.show');
+  if (bars.length !== 1) throw new Error(`build-home: top bar: expected 1, found ${bars.length}`);
+  const bar = bars[0];
+  const rebind = (what, nodes, n, fix) => {
+    if (nodes.length !== n) throw new Error(`build-home: top bar ${what}: expected ${n}, found ${nodes.length}`);
+    nodes.forEach(fix);
+  };
+  const texts = (re) => { const out = []; walk(bar, (x) => { if (x.nodeName === '#text' && re.test(x.value)) out.push(x); }); return out; };
+  rebind('text', texts(/^\{\{ offer\.barText \}\}$/), 1, (x) => { x.value = '{{ bar.text }}'; });
+  rebind('short text', findAll(bar, (x) => x.tagName === 'span' && attr(x, 'data-bar-short') !== undefined), 1, (x) => { x.childNodes.forEach((c) => { c.value = '{{ bar.short }}'; }); });
+  rebind('button words', texts(/^\{\{ offer\.seeMore \}\}$/), 1, (x) => { x.value = '{{ bar.cta }}'; });
+  const setAttr = (from, to, name) => (x) => { x.attrs.find((a) => a.name === name && a.value === from).value = to; };
+  rebind('link', findAll(bar, (x) => x.tagName === 'a' && attr(x, 'href') === '{{ links.offer }}'), 1, setAttr('{{ links.offer }}', '{{ bar.href }}', 'href'));
+  rebind('close label', findAll(bar, (x) => x.tagName === 'button' && attr(x, 'aria-label') === '{{ offer.closeLabel }}'), 1, setAttr('{{ offer.closeLabel }}', '{{ bar.closeLabel }}', 'aria-label'));
+}
+
+/**
+ * Omer's decision (2026-11-30): the launch offer ("first month free") is over,
+ * all of it. Cut here, at compile time, so none of its markup ships:
+ *   - the side tab and the drawer it opens;
+ *   - on pricing, the plan badges, the gift line under "Start free", and the
+ *     pill and badge in the closing section;
+ *   - the offer page itself: /offer and /he/offer now say where pricing is
+ *     (src/app/(v8)/offer, src/lib/offer-moved.tsx), and every link to it goes
+ *     to pricing (src/lib/home-links.ts).
+ * The logic and dictionary halves are under "logic" and "data". Each cut is
+ * counted, so a moved node fails the build instead of shipping the offer.
+ */
+export const PROMO_FLAGS = { 'offer.tabShown': 1, 'offer.open': 1, 'pl.hasGift': 1, 'p.hasGift': 1, isOffer: 1 };
+{
+  const cut = (n) => n.parentNode.childNodes.splice(n.parentNode.childNodes.indexOf(n), 1);
+  for (const [flag, n] of Object.entries(PROMO_FLAGS)) {
+    const hits = findAll(main, (x) => x.tagName === 'sc-if' && flagOf(x) === flag);
+    if (hits.length !== n) throw new Error(`build-home: promo cut "${flag}": expected ${n}, found ${hits.length}`);
+    hits.forEach(cut);
+  }
+  // The closing section's pill and the badge inside its button: the only
+  // elements whose whole text is the gift line.
+  const gifts = findAll(main, (x) => x.tagName === 'span' && textOf(x).trim() === '{{ pr.gift }}');
+  if (gifts.length !== 2) throw new Error(`build-home: promo cut "pr.gift": expected 2, found ${gifts.length}`);
+  gifts.forEach(cut);
+  const left = [];
+  walk(main, (x) => { if (x.nodeName === '#text' && PROMO_WORDS.test(x.value)) left.push(x.value.trim()); });
+  if (left.length) throw new Error(`build-home: the offer is still in the template: ${left.join(' | ')}`);
+}
+
 const { emitNode, pseudoRules, warnings } = createEmitter({ assetBase: ASSETS, reactAttrs: HOME_REACT_ATTRS, rootStyleAssets: true, runtimePseudo: true });
 const body = frag.childNodes.map((n) => emitNode(n, new Set(), 2)).filter(Boolean).join('\n');
 
@@ -319,6 +381,9 @@ export const MOTION_SCRIPT = ${JSON.stringify(motion)};
 
 const helmetCss = /<style>([\s\S]*?)<\/style>/.exec(helmet)?.[1];
 if (!helmetCss) throw new Error('build-home: no <style> block in <helmet>');
+// Promotion off (2026-11-30): no bar, so nothing is offset by it. The design
+// does the same at runtime with html[data-nobar]; here the page is served without
+// the gap, before any script runs.
 const { css: designCss, expanded } = expandStyleSelectors(rootAssets(helmetCss.trim()));
 const CSS_OUT = path.join(ROOT, 'src/app/(v8)/v8.css');
 fs.mkdirSync(path.dirname(CSS_OUT), { recursive: true });
@@ -347,7 +412,30 @@ const OFFER_DATE = [
   { file: 'he.js', from: 'ב-31 באוקטובר 2026', to: 'ב-31 בדצמבר 2026', n: 3 },
   { file: 'logic', from: '31 October 2026', to: '31 December 2026', n: 2 },
 ];
-const dataOverride = (f, text) => OFFER_DATE.filter((o) => o.file === f).reduce((t, o) => swap(t, o.from, o.to, o.n), text);
+const dateOverride = (f, text) => OFFER_DATE.filter((o) => o.file === f).reduce((t, o) => swap(t, o.from, o.to, o.n), text);
+
+/**
+ * Promotion off (2026-11-30): the dictionary entries that say "first month
+ * free" go too, so the words are in no file the site serves, drawn or not.
+ * Whole entries only (six, and the offer page's "the first month is on us"), one per line in he.js and one pair in gotcha-en.js;
+ * counted.
+ */
+const PROMO_ENTRY = /^  (["']).*\1,$/;
+function dropPromo(f, text) {
+  if (f === 'he.js') {
+    const lines = text.split('\n');
+    const keep = lines.filter((l) => !(PROMO_WORDS.test(l) && PROMO_ENTRY.test(l)));
+    if (lines.length - keep.length !== 7) throw new Error(`build-home: expected 7 offer entries in he.js, found ${lines.length - keep.length}`);
+    return keep.join('\n');
+  }
+  if (f === 'gotcha-en.js') return swap(text, '"חודש ראשון מתנה, ללא התחייבות":"First month free, no commitment",', '');
+  return text;
+}
+const dataOverride = (f, text) => {
+  const out = dropPromo(f, dateOverride(f, text));
+  if (PROMO_WORDS.test(out)) throw new Error(`build-home: the offer is still in ${f}`);
+  return out;
+};
 
 const dataParts = ['he.js', 'gotcha-home-data.js', 'gotcha-en.js'].map((f) => {
   const text = dataOverride(f, fs.readFileSync(path.join(DESIGN, f), 'utf8'));
@@ -368,7 +456,7 @@ const start = src.indexOf('>', src.indexOf('<script type="text/x-dc"')) + 1;
 let logic = src.slice(start, src.lastIndexOf('</script>'));
 
 logic = swap(logic, 'class Component extends DCLogic {', 'class HomeLogic extends React.Component {');
-logic = dataOverride('logic', logic);
+logic = dateOverride('logic', logic);
 
 /**
  * Omer's decision (2026-10-30): the pricing page keeps the design's layout and
@@ -392,9 +480,15 @@ export const PRICING_OVERRIDES = [
    "'המחירים נקבעים בדולר. המחיר בשקלים מחושב בהמרה ומעוגל, ומוצג להערכה."],
   ["'Prices are set in US dollars. Shekel amounts are a conversion at a 3.1 rate, rounded, and shown as an estimate.",
    "'Prices are set in US dollars. Shekel amounts are a conversion, rounded, and shown as an estimate."],
-  // Included credits as billing grants them: AI Team 200 a tier, Call Pilot 200 chat + 250 voice.
-  ["(TIERS[ix.pai] * 25 * 7)", "(TIERS[ix.pai] * 200)"],
-  ["(TIERS[ix.ccp] * 25 * 7 + TIERS[ix.cai] * 25 * 10)", "(TIERS[ix.ccp] * 200 + TIERS[ix.cai] * 250)"],
+  // Credits and the conversation estimate as prod grants them (Omer 06.12.2026): one
+  // table and one constant, set after TIERS; the sliders and the comparison read them.
+  ["const TIERS = [10, 25, 50, 100, 200], CP = [39, 69, 119, 189, 329], AI = [97, 189, 309, 519, 889];",
+   "const TIERS = [10, 25, 50, 100, 200], CP = [39, 69, 119, 189, 329], AI = [97, 189, 309, 519, 889];\n    // Credits a month at each slider stop, as prod's catalog grants them on 06.12.2026\n    // (app.gotcha.co.il/api/public/pricing): the plan's base plus that stop's add-on.\n    // Co-Pilot = foundation v5, AI Team = ai_workforce v7, Call Pilot = ai_voice v8\n    // (its chat, ccp, has no base; its voice is cai). The prices above match prod's.\n    const CREDITS = { pcp: [750, 1875, 3750, 7500, 15000], pai: [1250, 4250, 9250, 19250, 39250], ccp: [0, 3000, 8000, 18000, 38000], cai: [4500, 8250, 14500, 27000, 52000] };\n    // The conversation estimate (Omer 06.12.2026): credits per conversation (chat 5,\n    // voice 20) and business days a month (25). Always \"about\" and rounded down: it\n    // describes the plan, never a limit, and a stop's name (10..200) is not a count.\n    const ESTIMATE = { chat: 5, voice: 20, days: 25 };\n    const kindOf = (k) => (k === 'cai' ? 'voice' : 'chat');\n    const aMonth = (k) => Math.floor(CREDITS[k][ix[k]] / ESTIMATE[kindOf(k)]);\n    const aDay = (k) => Math.floor(CREDITS[k][ix[k]] / ESTIMATE[kindOf(k)] / ESTIMATE.days);\n    const num = (n) => n.toLocaleString('en-US'), iso = (x) => '⁦' + x + '⁩';\n    const estimate = (k) => {\n      const credits = CREDITS[k][ix[k]], voice = kindOf(k) === 'voice', both = k === 'ccp' || k === 'cai';\n      if (credits === 0) return { value: L('אין צ׳אט בבסיס', 'No chat in the base plan'), unit: '', label: '' };\n      return {\n        value: L('בערך ', 'About ') + num(aDay(k)),\n        unit: voice ? L('שיחות טלפון ביום', 'calls a day') : L('שיחות ביום', 'conversations a day'),\n        label: !both ? L(num(credits) + ' קרדיטים בחודש', num(credits) + ' credits a month')\n          : voice ? L(num(credits) + ' קרדיטים לטלפון בחודש', num(credits) + ' voice credits a month')\n          : L(num(credits) + ' קרדיטים לצ׳אט בחודש', num(credits) + ' chat credits a month'),\n      };\n    };"],
+  ["value: String(TIERS[ix[k]]), unit, label, index: ix[k],", "...estimate(k), index: ix[k],"],
+  ["(TIERS[ix.pcp] * 25 * 3).toLocaleString('en-US'), (TIERS[ix.pai] * 25 * 7).toLocaleString('en-US'), (TIERS[ix.ccp] * 25 * 7 + TIERS[ix.cai] * 25 * 10).toLocaleString('en-US')]",
+   "num(CREDITS.pcp[ix.pcp]), num(CREDITS.pai[ix.pai]), num(CREDITS.ccp[ix.ccp] + CREDITS.cai[ix.cai])]"],
+  ["L('בערך ', 'About ') + '⁦' + (TIERS[ix.pcp] * 25).toLocaleString('en-US') + '⁩', L('בערך ', 'About ') + '⁦' + (TIERS[ix.pai] * 25).toLocaleString('en-US') + '⁩', L('בערך ', 'About ') + '⁦' + ((TIERS[ix.ccp] + TIERS[ix.cai]) * 25).toLocaleString('en-US') + '⁩']",
+   "L('בערך ', 'About ') + iso(num(aMonth('pcp'))), L('בערך ', 'About ') + iso(num(aMonth('pai'))), (CREDITS.ccp[ix.ccp] === 0 ? L('בערך ', 'About ') + iso(num(aMonth('cai'))) + L(' שיחות טלפון', ' calls') : L('בערך ', 'About ') + iso(num(aMonth('ccp'))) + L(' בצ׳אט, ', ' chats, ') + iso(num(aMonth('cai'))) + L(' בטלפון', ' calls'))]"],
 ];
 {
   const start = logic.indexOf('  prVals() {');
@@ -411,10 +505,43 @@ export const PRICING_OVERRIDES = [
 // split words, so all three change together.
 logic = swap(logic, "T('Every customer interaction, end to end').replace(/,\\s*/, ' \u2013 ')", "T('Every customer interaction, end to end').replace(/,\\s*/, ' - ')");
 
-// Omer's decision: on a first visit the offer drawer waits for the cookie card
-// to be answered, so the two never open on top of each other. With a decision
-// already stored, consentDecided() is true and the drawer is the design's.
-logic = swap(logic, '    if (this.autoOpened || this.state.offerOpen) return;\n', '    if (this.autoOpened || this.state.offerOpen || !consentDecided()) return;\n');
+/*
+ * Promotion off (Omer, 2026-11-30): the logic half of the cut above.
+ *   - The drawer never opens on its own (it waited for the cookie card while
+ *     the offer ran; there is no drawer now).
+ *   - The top bar stays (see "Omer, later the same day" above): open on load,
+ *     with the trial's words and a button to sign-up.
+ *   - The navigation's "First month free!" item, on desktop and in the phone menu.
+ *   - The drawer's words, and the pricing page's gift line, badge and pill.
+ *   - The pricing FAQ on trials keeps its answer without the offer's sentence.
+ * Every string is counted, and the logic is checked for the offer's words last.
+ */
+logic = swap(logic, '    if (this.autoOpened || this.state.offerOpen) return;\n', '    return;\n');
+logic = swap(logic, ", ['Pricing'], ['First month free!', null, true]];", ", ['Pricing']];");
+logic = swap(logic, "const go = { 'Pricing': 'pricing', 'First month free!': 'offer' }[t]", "const go = { 'Pricing': 'pricing' }[t]");
+logic = swap(logic, ".concat([['Why us', 'why'], ['Pricing', 'pricing'], ['First month free!', 'offer']].map(", ".concat([['Why us', 'why'], ['Pricing', 'pricing']].map(");
+{
+  const from = "    const offer = { badge: T('Launch offer'),";
+  const to = "this.setState({ offerOpen: true }); } };\n";
+  const a = logic.indexOf(from);
+  const b = logic.indexOf(to, a);
+  if (a < 0 || b < 0 || logic.indexOf(from, a + 1) >= 0) throw new Error('build-home: the drawer\'s offer object moved');
+  logic = logic.slice(0, a) + '    const offer = { open: false, tabShown: false, close: () => {}, toggle: () => {} };\n' + logic.slice(b + to.length);
+}
+logic = swap(logic, "const gift = L('חודש ראשון מתנה', 'First month free');", "const gift = '';");
+logic = swap(logic, 'hasGift: true, gift, href: offer', 'hasGift: false, gift, href: offer', 2);
+logic = swap(logic, "giftPill: L('חודש ראשון מתנה, ל־50 העסקים הראשונים', 'First month free, for the first 50 businesses'),", "giftPill: '',");
+// Omer (2026-11-30): pricing's closing section offers the trial instead, and
+// every "Start free" on pricing (the plan cards, the comparison table and the
+// closing button, all `offer`) opens the app's sign-up in the page's language.
+logic = swap(logic, "endTitle: L('החודש הראשון עלינו', 'Your first month is on us'),", "endTitle: L('14 יום ניסיון', '14-day free trial'),");
+logic = swap(logic, "endBody: L('בוחרים Co-Pilot או AI Team, מתחברים איתנו, ומתחילים לשלם רק אחרי חודש. בלי התחייבות ובלי כרטיס אשראי', 'Choose Co-Pilot or AI Team, connect it with us, and start paying only after a month. No commitment and no card'),",
+  "endBody: L('בוחרים Co-Pilot או AI Team, מתחברים איתנו ומתחילים. בלי התחייבות ובלי כרטיס אשראי.', 'Pick Co-Pilot or AI Team, connect with us and start. No commitment, no credit card.'),");
+logic = swap(logic, 'bar: { show: s.bar, hide: () => this.setState({ bar: false }) },',
+  "bar: { show: s.bar, hide: () => this.setState({ bar: false }), text: this.EN_ON ? '14 days, no commitment, no credit card' : '14 ימים ללא התחייבות וללא כרטיס אשראי', short: this.EN_ON ? '14 days, no commitment' : '14 ימים ללא התחייבות', cta: this.EN_ON ? 'Start now!' : 'התחל עכשיו!', href: this.EN_ON ? 'https://app.gotcha.co.il/en/sign-up' : 'https://app.gotcha.co.il/he/sign-up', closeLabel: this.EN_ON ? 'Close' : 'סגירה' },");
+logic = swap(logic, "const offer = this.pageUrl('offer');", "const offer = L('https://app.gotcha.co.il/he/sign-up', 'https://app.gotcha.co.il/en/sign-up');");
+logic = swap(logic, "כדי שתקציב הקרדיטים והמשך יתאימו למה שאתם רוצים לבדוק. כרגע החודש הראשון מתנה ל־50 העסקים הראשונים'", "כדי שתקציב הקרדיטים והמשך יתאימו למה שאתם רוצים לבדוק'");
+logic = swap(logic, "so the credit budget and duration match what you want to evaluate. Right now the first month is free for the first 50 businesses'", "so the credit budget and duration match what you want to evaluate'");
 
 // The data is imported, so it is ready at the first render on the server too.
 logic = swap(logic, 'ready: !!(window.GOTCHA_HE && window.GOTCHA_HOME)', 'ready: true');
@@ -459,6 +586,10 @@ logic = swap(logic, "this.load('https://cdn.jsdelivr.net/npm/lenis@1.1.13/dist/l
 logic = swap(logic, 'window.lucide', 'getLucide()', 1);
 
 logic = rootAssets(logic);
+{
+  const left = logic.split('\n').filter((l) => PROMO_WORDS.test(l)).map((l) => l.trim().slice(0, 90));
+  if (left.length) throw new Error(`build-home: the offer is still in the logic: ${left.join(' | ')}`);
+}
 
 const last = logic.lastIndexOf('}');
 logic = logic.slice(0, last) + `

@@ -1,4 +1,5 @@
-import { v8Metadata, v8Page } from '@/lib/v8-route';
+import { offerMovedMetadata, offerMovedPage } from '@/lib/offer-moved';
 
-export const metadata = v8Metadata('offer', 'en');
-export default v8Page('offer', 'en');
+// The launch offer is over: this address sends the reader to pricing.
+export const metadata = offerMovedMetadata('en');
+export default offerMovedPage('en');

@@ -12,167 +12,24 @@ export default function Template({ v: $v }) {
       {"\n\n  "}
       <div style={$st(`height:${$A($v?.bars?.padTop)};flex:none`)}></div>
       {"\n\n  "}
-      <div style={$st(`display:${$A($v?.bars?.offerBar)};position:fixed;top:0;left:0;right:0;z-index:92;background:#8E3418;color:#FFFFFF;height:38px;box-sizing:content-box;padding-top:var(--safe-top);align-items:center;justify-content:center;gap:16px;padding-inline:24px 46px;flex-wrap:nowrap;overflow:hidden`)}>
+      <div style={$st(`display:${$A($v?.bars?.offerBar)};position:fixed;top:0;left:0;right:0;z-index:92;background:#2A2823;color:#FFFFFF;height:38px;box-sizing:content-box;padding-top:var(--safe-top);align-items:center;justify-content:center;gap:16px;padding-inline:24px 46px;flex-wrap:nowrap;overflow:hidden`)}>
         {"\n    "}
-        <span className="m-hide" style={$st("font:500 9.5px 'IBM Plex Mono',monospace;letter-spacing:.18em;text-transform:uppercase;background:rgba(22,21,15,.24);border-radius:5px;padding:4px 8px;white-space:nowrap")}>
-          {$I($v?.offer?.badge)}
-        </span>
         {"\n    "}
         <span style={$st("font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis")}>
-          {$I($v?.offer?.barText)}
+          {$I($v?.topBar?.text)}
         </span>
         {"\n    "}
-        <div className="scp0" onClick={$v?.goOffer} style={$st("font-size:12.5px;font-weight:600;color:#FFFFFF;background:rgba(22,21,15,.3);border:1px solid rgba(255,255,255,.42);border-radius:8px;padding:5px 12px;white-space:nowrap;flex:none;cursor:pointer;transition:background .2s ease")}>
-          {$I($v?.offer?.seeMore)}
-        </div>
+        <a className="scp0" href={$v?.topBar?.href} style={$st("font-size:12.5px;font-weight:600;color:#FFFFFF;background:rgba(22,21,15,.3);border:1px solid rgba(255,255,255,.42);border-radius:8px;padding:5px 12px;white-space:nowrap;flex:none;cursor:pointer;transition:background .2s ease")}>
+          {$I($v?.topBar?.cta)}
+        </a>
         {"\n    \n    "}
-        <span className="scp1" onClick={$v?.offer?.hideBar} title="Close" style={$st("position:absolute;right:14px;color:#FFFFFF;opacity:.75;display:flex;cursor:pointer;padding:4px;transition:opacity .2s ease")}>
+        <span className="scp1" onClick={$v?.offer?.hideBar} title={$v?.topBar?.closeLabel} style={$st("position:absolute;inset-inline-end:14px;color:#FFFFFF;opacity:.75;display:flex;cursor:pointer;padding:4px;transition:opacity .2s ease")}>
           <i data-lucide="x" width="14" height="14" stroke-width="2.4"></i>
         </span>
         {"\n  "}
       </div>
       {"\n\n  "}
-      <div className="offer-tab" onClick={$v?.offer?.toggle} style={$st(`display:${$A($v?.offer?.tabDisplay)};position:fixed;top:50%;right:0;transform:translateY(-50%);z-index:89;width:38px;box-sizing:border-box;background:#8E3418;color:#FFFFFF;border-radius:12px 0 0 12px;padding:16px 0;cursor:pointer;box-shadow:-6px 0 22px rgba(22,21,15,.22);flex-direction:column;align-items:center;gap:9px`)}>
-        {"\n    "}
-        <span style={$st("display:flex")}>
-          <i data-lucide="gift" width="16" height="16" stroke-width="2.2"></i>
-        </span>
-        {"\n    "}
-        <span style={$st("font:600 11px 'IBM Plex Mono',monospace;letter-spacing:.18em;writing-mode:vertical-rl;text-orientation:mixed;white-space:nowrap")}>
-          {$I($v?.offer?.tabLabel)}
-        </span>
-        {"\n  "}
-      </div>
       {"\n\n  "}
-      {$v?.offerShown ? (
-        <>
-        {"\n    "}
-        <div className="m-only" onClick={$v?.offer?.close} style={$st("position:fixed;top:0;left:0;right:0;bottom:0;z-index:94;background:rgba(22,21,15,.55)")}></div>
-        {"\n    "}
-        <div className="offer-drawer" style={$st("position:fixed;top:50%;right:0;transform:translateY(-50%);z-index:95;width:798px;max-width:100vw")}>
-          {"\n      "}
-          <div style={$st("display:flex;align-items:stretch;background:#FFFFFF;border:1px solid #E4DFD4;border-inline-end:0;border-radius:12px 0 0 12px;box-shadow:-16px 22px 60px rgba(22,21,15,.26);overflow:hidden;animation:gpull .5s cubic-bezier(.22,.85,.2,1) both")}>
-            {"\n        "}
-            <div className="m-only" style={$st("flex:1 1 100%;background:#8E3418;color:#FFFFFF;align-items:center;gap:10px;padding:13px 14px 13px 18px")}>
-              {"\n          "}
-              <span style={$st("display:flex;flex:none")}>
-                <i data-lucide="gift" width="16" height="16" stroke-width="2.2"></i>
-              </span>
-              {"\n          "}
-              <span style={$st("font:600 11px 'IBM Plex Mono',monospace;letter-spacing:.16em;text-transform:uppercase;white-space:nowrap")}>
-                {$I($v?.offer?.tabLabel)}
-              </span>
-              {"\n          "}
-              <span onClick={$v?.offer?.close} style={$st("margin-inline-start:auto;display:flex;align-items:center;justify-content:center;gap:7px;background:rgba(255,255,255,.16);border-radius:11px;padding:0 14px;min-height:44px;min-width:44px;cursor:pointer;flex:none")}>
-                {"\n            "}
-                <span style={$st("font-size:12.5px;font-weight:600;white-space:nowrap")}>
-                  {$I($v?.offer?.closeLabel)}
-                </span>
-                {"\n            "}
-                <span style={$st("display:flex")}>
-                  <i data-lucide="x" width="14" height="14" stroke-width="2.6"></i>
-                </span>
-                {"\n          "}
-              </span>
-              {"\n        "}
-            </div>
-            {"\n        "}
-            <div onClick={$v?.offer?.close} style={$st("flex:0 0 38px;background:#8E3418;color:#FFFFFF;cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:9px;padding:16px 0")}>
-              {"\n          "}
-              <span style={$st("display:flex")}>
-                <i data-lucide="gift" width="16" height="16" stroke-width="2.2"></i>
-              </span>
-              {"\n          "}
-              <span style={$st("font:600 11px 'IBM Plex Mono',monospace;letter-spacing:.18em;writing-mode:vertical-rl;text-orientation:mixed;white-space:nowrap")}>
-                {$I($v?.offer?.tabLabel)}
-              </span>
-              {"\n        "}
-            </div>
-            {"\n        "}
-            <div style={$st("flex:0 0 246px;background:#16150F;color:#F7F5F1;padding:22px 24px;display:flex;flex-direction:column;gap:10px")}>
-              {"\n          "}
-              <div style={$st("display:flex;align-items:center;gap:9px")}>
-                {"\n            "}
-                <span style={$st("width:26px;height:26px;border-radius:8px;background:#8E3418;display:flex;align-items:center;justify-content:center;flex:none")}>
-                  <i data-lucide="gift" width="14" height="14" stroke-width="2.2"></i>
-                </span>
-                {"\n            "}
-                <span style={$st("font:500 9.5px 'IBM Plex Mono',monospace;letter-spacing:.18em;text-transform:uppercase;color:#E8B9A4")}>
-                  {$I($v?.offer?.badge)}
-                </span>
-                {"\n          "}
-              </div>
-              {"\n          "}
-              <div style={$st("font-size:17px;font-weight:600;letter-spacing:-0.018em;line-height:1.25")}>
-                {$I($v?.offer?.title)}
-              </div>
-              {"\n          "}
-              <div style={$st("margin-top:auto;display:flex;align-items:baseline;gap:7px")}>
-                {"\n            "}
-                <span style={$st("font-size:44px;font-weight:600;letter-spacing:-0.042em;line-height:1")}>
-                  {$I($v?.offer?.price)}
-                </span>
-                {"\n          "}
-              </div>
-              {"\n          "}
-              <div style={$st("font-size:12px;color:#A8A39A;line-height:1.5")}>
-                {$I($v?.offer?.priceNote)}
-              </div>
-              {"\n        "}
-            </div>
-            {"\n\n        "}
-            <div style={$st("flex:1;min-width:0;padding:22px 24px;display:flex;flex-direction:column")}>
-              {"\n          "}
-              <div style={$st("display:flex;align-items:flex-start;gap:14px")}>
-                {"\n            "}
-                <div style={$st("flex:1;min-width:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 18px")}>
-                  {"\n              "}
-                  {$L($v?.offer?.items).map((oi, $index) => (
-                    <React.Fragment key={$index}>
-                      {"\n                "}
-                      <div style={$st("display:flex;align-items:flex-start;gap:9px")}>
-                        {"\n                  "}
-                        <span style={$st("color:#2E7D5B;display:flex;flex:none;margin-top:2px")}>
-                          <i data-lucide="check" width="13" height="13" stroke-width="2.6"></i>
-                        </span>
-                        {"\n                  "}
-                        <span style={$st("font-size:13px;line-height:1.45;color:#3A3833")}>
-                          {$I(oi)}
-                        </span>
-                        {"\n                "}
-                      </div>
-                      {"\n              "}
-                    </React.Fragment>
-                  ))}
-                  {"\n            "}
-                </div>
-                {"\n            "}
-                <span className="offer-x scp2" onClick={$v?.offer?.close} title="Close" style={$st("color:#8E887C;background:#F5F2EC;border-radius:8px;padding:5px;display:flex;cursor:pointer;flex:none;transition:color .2s ease,background .2s ease")}>
-                  <i data-lucide="x" width="15" height="15" stroke-width="2.4"></i>
-                </span>
-                {"\n          "}
-              </div>
-              {"\n          "}
-              <div style={$st("display:flex;align-items:center;gap:14px;margin-top:16px;padding-top:14px;border-top:1px solid #F0EDE7;flex-wrap:wrap")}>
-                {"\n            "}
-                <div className="scp3" onClick={$v?.goOffer} style={$st("font-size:14px;font-weight:500;background:#16150F;color:#FAF8F4;border-radius:11px;padding:12px 22px;white-space:nowrap;cursor:pointer;transition:background .2s ease")}>
-                  {$I($v?.offer?.seeMore)}
-                </div>
-                {"\n            "}
-                <div style={$st("flex:1;min-width:220px;font-size:11.5px;line-height:1.55;color:#8E887C")}>
-                  {$I($v?.offer?.terms)}
-                </div>
-                {"\n          "}
-              </div>
-              {"\n        "}
-            </div>
-            {"\n      "}
-          </div>
-          {"\n    "}
-        </div>
-        {"\n  "}
-        </>
-      ) : null}
       {"\n\n  \n  "}
       {$v?.mnavOpen ? (
         <>
@@ -205,7 +62,7 @@ export default function Template({ v: $v }) {
                   {$L(g?.items).map((it, $index) => (
                     <React.Fragment key={$index}>
                       {"\n              "}
-                      <div className="scp4" onClick={it?.go} style={$st("display:flex;align-items:center;gap:12px;padding:12px 10px;margin:0 -10px;border-radius:11px;min-height:44px;cursor:pointer")}>
+                      <div className="scp2" onClick={it?.go} style={$st("display:flex;align-items:center;gap:12px;padding:12px 10px;margin:0 -10px;border-radius:11px;min-height:44px;cursor:pointer")}>
                         {"\n                "}
                         <span style={$st("width:18px;flex:none;color:#A29B8E;display:flex")}>
                           <i data-lucide={it?.icon} width="16" height="16" stroke-width="1.9"></i>
@@ -263,7 +120,7 @@ export default function Template({ v: $v }) {
                 {$L($v?.navItems).map((n, $index) => (
                   <React.Fragment key={$index}>
                     {"\n          "}
-                    <div className="scp4" onClick={n?.click} onMouseEnter={n?.enter} data-nav-item="" style={$st(`display:flex;flex-direction:${$A($v?.navDir)};align-items:center;gap:6px;padding:8px 13px;border-radius:11px;cursor:pointer;flex:none;background:${$A(n?.bg)};color:${$A(n?.fg)}`)}>
+                    <div className="scp2" onClick={n?.click} onMouseEnter={n?.enter} data-nav-item="" style={$st(`display:flex;flex-direction:${$A($v?.navDir)};align-items:center;gap:6px;padding:8px 13px;border-radius:11px;cursor:pointer;flex:none;background:${$A(n?.bg)};color:${$A(n?.fg)}`)}>
                       {"\n            "}
                       <span data-nav-label="" style={$st("font-size:14px;font-weight:500;white-space:nowrap")}>
                         {$I(n?.t)}
@@ -294,7 +151,7 @@ export default function Template({ v: $v }) {
                   <i data-lucide={$v?.mnavIcon} width="19" height="19" stroke-width="2.2"></i>
                 </div>
                 {"\n          "}
-                <a className="nav-cta scp5" href="#cta" data-nav-secondary="" style={$st("font-size:13.5px;font-weight:500;background:#16150F;color:#FAF8F4;border:1px solid #16150F;border-radius:11px;padding:10px 16px;white-space:nowrap;transition:background .2s ease,border-color .2s ease")}>
+                <a className="nav-cta scp3" href="#cta" data-nav-secondary="" style={$st("font-size:13.5px;font-weight:500;background:#16150F;color:#FAF8F4;border:1px solid #16150F;border-radius:11px;padding:10px 16px;white-space:nowrap;transition:background .2s ease,border-color .2s ease")}>
                   {"Book a demo"}
                 </a>
                 {"\n          \n        "}
@@ -335,7 +192,7 @@ export default function Template({ v: $v }) {
                           {$L(col?.items).map((it, $index) => (
                             <React.Fragment key={$index}>
                               {"\n                    "}
-                              <div className="scp6" onClick={it?.go} style={$st("display:flex;align-items:center;gap:10px;padding:8px 9px;margin:0 -9px;border-radius:9px;min-height:32px;cursor:pointer;overflow:hidden")}>
+                              <div className="scp4" onClick={it?.go} style={$st("display:flex;align-items:center;gap:10px;padding:8px 9px;margin:0 -9px;border-radius:9px;min-height:32px;cursor:pointer;overflow:hidden")}>
                                 {"\n                      "}
                                 <span style={$st("width:17px;flex:none;color:#A29B8E;display:flex")}>
                                   <i data-lucide={it?.icon} width="15" height="15" stroke-width="1.9"></i>
@@ -746,13 +603,13 @@ export default function Template({ v: $v }) {
                     {"Get a demo on your own business"}
                   </div>
                   {"\n            "}
-                  <input className="scp7" name="name" type="text" placeholder="Your name *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                  <input className="scp5" name="name" type="text" placeholder="Your name *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                   {"\n            "}
-                  <input className="scp7" name="phone" type="text" placeholder="Phone *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                  <input className="scp5" name="phone" type="text" placeholder="Phone *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                   {"\n            "}
-                  <input className="scp7" name="site" type="text" placeholder="Website address *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                  <input className="scp5" name="site" type="text" placeholder="Website address *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                   {"\n            "}
-                  <input className="scp7" name="mail" type="text" placeholder="Email (optional)" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                  <input className="scp5" name="mail" type="text" placeholder="Email (optional)" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                   {"\n            "}
                   {$v?.leadPort?.c0?.err ? (
                     <>
@@ -761,11 +618,11 @@ export default function Template({ v: $v }) {
                     </div>
                     </>
                   ) : null}
-                  <div className="scp8" style={$st("text-align:center;font-size:14px;font-weight:500;background:#16150F;color:#F7F5F1;border-radius:11px;padding:13px;cursor:pointer;transition:background .2s ease")} role="button" tabIndex="0" onClick={$v?.leadPort?.c0?.submit} onKeyDown={$v?.leadPort?.c0?.key}>
+                  <div className="scp6" style={$st("text-align:center;font-size:14px;font-weight:500;background:#16150F;color:#F7F5F1;border-radius:11px;padding:13px;cursor:pointer;transition:background .2s ease")} role="button" tabIndex="0" onClick={$v?.leadPort?.c0?.submit} onKeyDown={$v?.leadPort?.c0?.key}>
                     {"Leave your details"}
                   </div>
                   {"\n            "}
-                  <a className="scp9" href="https://calendar.app.google/Fv9DCtUycjqSV3a77" target="_blank" rel="noopener" style={$st("text-align:center;font-size:13.5px;font-weight:500;color:#16150F;border:1px solid #D8D2C6;border-radius:11px;padding:12px;transition:border-color .2s ease")}>
+                  <a className="scp7" href="https://calendar.app.google/Fv9DCtUycjqSV3a77" target="_blank" rel="noopener" style={$st("text-align:center;font-size:13.5px;font-weight:500;color:#16150F;border:1px solid #D8D2C6;border-radius:11px;padding:12px;transition:border-color .2s ease")}>
                     {"Or book a demo call"}
                   </a>
                   {"\n            "}
@@ -792,7 +649,7 @@ export default function Template({ v: $v }) {
                       {$I($v?.leadPort?.c0?.okBody)}
                     </div>
                     {"\n              "}
-                    <a className="scpa" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("margin-top:6px;display:flex;align-items:center;gap:10px;min-height:56px;padding:0 26px;border-radius:16px;background:#16150F;color:#FAF8F4;font-size:16px;font-weight:600")}>
+                    <a className="scp8" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("margin-top:6px;display:flex;align-items:center;gap:10px;min-height:56px;padding:0 26px;border-radius:16px;background:#16150F;color:#FAF8F4;font-size:16px;font-weight:600")}>
                       {$I($v?.leadPort?.c0?.pick)}
                       <span>
                         {"←"}
@@ -857,11 +714,11 @@ export default function Template({ v: $v }) {
               {"\n          "}
               <div style={$st(`display:flex;align-items:center;gap:12px;margin-top:28px;justify-content:${$A($v?.feat?.heroJustify)}`)}>
                 {"\n            "}
-                <a className="scpb" href="#cta" style={$st(`font-size:15px;font-weight:500;background:${$A($v?.feat?.ctaBg)};color:${$A($v?.feat?.ctaFg)};border:1px solid ${$A($v?.feat?.ctaBg)};border-radius:12px;padding:14px 22px;transition:transform .2s cubic-bezier(.2,.7,.2,1)`)}>
+                <a className="scp9" href="#cta" style={$st(`font-size:15px;font-weight:500;background:${$A($v?.feat?.ctaBg)};color:${$A($v?.feat?.ctaFg)};border:1px solid ${$A($v?.feat?.ctaBg)};border-radius:12px;padding:14px 22px;transition:transform .2s cubic-bezier(.2,.7,.2,1)`)}>
                   {"Start free"}
                 </a>
                 {"\n            "}
-                <a className="scpb" href="#cta" style={$st(`font-size:15px;font-weight:500;color:${$A($v?.feat?.heroFg)};border:1px solid ${$A($v?.feat?.cta2Bd)};border-radius:12px;padding:14px 22px;transition:transform .2s cubic-bezier(.2,.7,.2,1)`)}>
+                <a className="scp9" href="#cta" style={$st(`font-size:15px;font-weight:500;color:${$A($v?.feat?.heroFg)};border:1px solid ${$A($v?.feat?.cta2Bd)};border-radius:12px;padding:14px 22px;transition:transform .2s cubic-bezier(.2,.7,.2,1)`)}>
                   {"Book a demo"}
                 </a>
                 {"\n          "}
@@ -1194,7 +1051,7 @@ export default function Template({ v: $v }) {
                       {$L($v?.feat?.tw?.qs).map((q, $index) => (
                         <React.Fragment key={$index}>
                           {"\n                    "}
-                          <div className="scpc" onClick={q?.pick} style={$st(`cursor:pointer;font-size:12.5px;line-height:1.4;background:${$A(q?.bg)};border:1px solid ${$A(q?.bd)};color:${$A(q?.fg)};border-radius:10px;padding:9px 11px;transition:border-color .2s ease,background .2s ease`)}>
+                          <div className="scpa" onClick={q?.pick} style={$st(`cursor:pointer;font-size:12.5px;line-height:1.4;background:${$A(q?.bg)};border:1px solid ${$A(q?.bd)};color:${$A(q?.fg)};border-radius:10px;padding:9px 11px;transition:border-color .2s ease,background .2s ease`)}>
                             {$I(q?.t)}
                           </div>
                           {"\n                  "}
@@ -2078,7 +1935,7 @@ export default function Template({ v: $v }) {
                   {"\n\n              "}
                   <div style={$st("margin-top:auto;padding:0 15px 14px")}>
                     {"\n                "}
-                    <span className="scpd" onClick={$v?.feat?.tr?.replay} style={$st("display:flex;align-items:center;justify-content:center;gap:8px;cursor:pointer;font-size:12px;font-weight:500;color:#D8D3CA;border:1px solid #2F2D28;border-radius:10px;padding:10px 0;transition:border-color .2s ease,color .2s ease")}>
+                    <span className="scpb" onClick={$v?.feat?.tr?.replay} style={$st("display:flex;align-items:center;justify-content:center;gap:8px;cursor:pointer;font-size:12px;font-weight:500;color:#D8D3CA;border:1px solid #2F2D28;border-radius:10px;padding:10px 0;transition:border-color .2s ease,color .2s ease")}>
                       <i data-lucide="rotate-ccw" width="13" height="13" stroke-width="2"></i>
                       {$I($v?.feat?.tr?.replayLabel)}
                     </span>
@@ -2848,7 +2705,7 @@ export default function Template({ v: $v }) {
                     {$L($v?.feat?.dir?.cats).map((ct, $index) => (
                       <React.Fragment key={$index}>
                         {"\n                  "}
-                        <div className="scp4" onClick={ct?.pick} style={$st(`display:flex;align-items:center;gap:11px;cursor:pointer;border-radius:9px;padding:8px 10px;background:${$A(ct?.bg)};transition:background .18s ease`)}>
+                        <div className="scp2" onClick={ct?.pick} style={$st(`display:flex;align-items:center;gap:11px;cursor:pointer;border-radius:9px;padding:8px 10px;background:${$A(ct?.bg)};transition:background .18s ease`)}>
                           {"\n                    "}
                           <span style={$st(`color:${$A(ct?.ic)};display:flex;flex:none`)}>
                             <i data-lucide={ct?.icon} width="15" height="15" stroke-width="2"></i>
@@ -2906,7 +2763,7 @@ export default function Template({ v: $v }) {
                     {$L($v?.feat?.dir?.apps).map((ap, $index) => (
                       <React.Fragment key={$index}>
                         {"\n                  "}
-                        <div className="scpe" style={$st("position:relative;overflow:hidden;background:#FFFFFF;border:1px solid #E8E3D9;border-radius:16px;padding:20px 22px;display:flex;flex-direction:column;gap:12px;transition:border-color .2s ease,box-shadow .2s ease,transform .2s cubic-bezier(.2,.75,.2,1),background .3s ease")}>
+                        <div className="scpc" style={$st("position:relative;overflow:hidden;background:#FFFFFF;border:1px solid #E8E3D9;border-radius:16px;padding:20px 22px;display:flex;flex-direction:column;gap:12px;transition:border-color .2s ease,box-shadow .2s ease,transform .2s cubic-bezier(.2,.75,.2,1),background .3s ease")}>
                           {"\n                    "}
                           <div style={$st("display:flex;align-items:center;gap:12px")}>
                             {"\n                      "}
@@ -3004,7 +2861,7 @@ export default function Template({ v: $v }) {
               {$L($v?.feat?.others).map((o, $index) => (
                 <React.Fragment key={$index}>
                   {"\n            "}
-                  <div className="scpf" onClick={o?.go} style={$st("border-bottom:1px solid #E8E3D9;padding:15px 2px;display:flex;align-items:center;gap:13px;cursor:pointer;transition:padding .22s cubic-bezier(.2,.75,.2,1)")}>
+                  <div className="scpd" onClick={o?.go} style={$st("border-bottom:1px solid #E8E3D9;padding:15px 2px;display:flex;align-items:center;gap:13px;cursor:pointer;transition:padding .22s cubic-bezier(.2,.75,.2,1)")}>
                     {"\n              "}
                     <span style={$st(`color:${$A(o?.ic)};display:flex;flex:none`)}>
                       <i data-lucide={o?.icon} width="17" height="17" stroke-width="1.9"></i>
@@ -3014,7 +2871,7 @@ export default function Template({ v: $v }) {
                       {$I(o?.t)}
                     </span>
                     {"\n              "}
-                    <span className="scpg" style={$st(`margin-left:${$A($v?.mlAuto)};margin-right:${$A($v?.mrAuto)};color:#B5AFA4;display:flex;flex:none;transition:transform .22s cubic-bezier(.2,.75,.2,1),color .22s ease`)}>
+                    <span className="scpe" style={$st(`margin-left:${$A($v?.mlAuto)};margin-right:${$A($v?.mrAuto)};color:#B5AFA4;display:flex;flex:none;transition:transform .22s cubic-bezier(.2,.75,.2,1),color .22s ease`)}>
                       <i data-lucide="arrow-up-right" width="16" height="16" stroke-width="2"></i>
                     </span>
                     {"\n            "}
@@ -3053,13 +2910,13 @@ export default function Template({ v: $v }) {
                     {"Get a demo on your own business"}
                   </div>
                   {"\n            "}
-                  <input className="scp7" name="name" type="text" placeholder="Your name *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                  <input className="scp5" name="name" type="text" placeholder="Your name *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                   {"\n            "}
-                  <input className="scp7" name="phone" type="text" placeholder="Phone *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                  <input className="scp5" name="phone" type="text" placeholder="Phone *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                   {"\n            "}
-                  <input className="scp7" name="site" type="text" placeholder="Website address *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                  <input className="scp5" name="site" type="text" placeholder="Website address *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                   {"\n            "}
-                  <input className="scp7" name="mail" type="text" placeholder="Email (optional)" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                  <input className="scp5" name="mail" type="text" placeholder="Email (optional)" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                   {"\n            "}
                   {$v?.leadPort?.c1?.err ? (
                     <>
@@ -3068,11 +2925,11 @@ export default function Template({ v: $v }) {
                     </div>
                     </>
                   ) : null}
-                  <div className="scp8" style={$st("text-align:center;font-size:14px;font-weight:500;background:#16150F;color:#F7F5F1;border-radius:11px;padding:13px;cursor:pointer;transition:background .2s ease")} role="button" tabIndex="0" onClick={$v?.leadPort?.c1?.submit} onKeyDown={$v?.leadPort?.c1?.key}>
+                  <div className="scp6" style={$st("text-align:center;font-size:14px;font-weight:500;background:#16150F;color:#F7F5F1;border-radius:11px;padding:13px;cursor:pointer;transition:background .2s ease")} role="button" tabIndex="0" onClick={$v?.leadPort?.c1?.submit} onKeyDown={$v?.leadPort?.c1?.key}>
                     {"Leave your details"}
                   </div>
                   {"\n            "}
-                  <a className="scp9" href="https://calendar.app.google/Fv9DCtUycjqSV3a77" target="_blank" rel="noopener" style={$st("text-align:center;font-size:13.5px;font-weight:500;color:#16150F;border:1px solid #D8D2C6;border-radius:11px;padding:12px;transition:border-color .2s ease")}>
+                  <a className="scp7" href="https://calendar.app.google/Fv9DCtUycjqSV3a77" target="_blank" rel="noopener" style={$st("text-align:center;font-size:13.5px;font-weight:500;color:#16150F;border:1px solid #D8D2C6;border-radius:11px;padding:12px;transition:border-color .2s ease")}>
                     {"Or book a demo call"}
                   </a>
                   {"\n            "}
@@ -3099,7 +2956,7 @@ export default function Template({ v: $v }) {
                       {$I($v?.leadPort?.c1?.okBody)}
                     </div>
                     {"\n              "}
-                    <a className="scpa" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("margin-top:6px;display:flex;align-items:center;gap:10px;min-height:56px;padding:0 26px;border-radius:16px;background:#16150F;color:#FAF8F4;font-size:16px;font-weight:600")}>
+                    <a className="scp8" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("margin-top:6px;display:flex;align-items:center;gap:10px;min-height:56px;padding:0 26px;border-radius:16px;background:#16150F;color:#FAF8F4;font-size:16px;font-weight:600")}>
                       {$I($v?.leadPort?.c1?.pick)}
                       <span>
                         {"←"}
@@ -3149,11 +3006,11 @@ export default function Template({ v: $v }) {
                 {"\n            "}
                 <div style={$st("display:flex;align-items:center;justify-content:center;gap:12px;margin-top:30px")}>
                   {"\n              "}
-                  <a className="scpb" href="#cta" style={$st("font-size:15px;font-weight:500;background:#16150F;color:#FAF8F4;border-radius:12px;padding:15px 26px;transition:transform .2s cubic-bezier(.2,.7,.2,1)")}>
+                  <a className="scp9" href="#cta" style={$st("font-size:15px;font-weight:500;background:#16150F;color:#FAF8F4;border-radius:12px;padding:15px 26px;transition:transform .2s cubic-bezier(.2,.7,.2,1)")}>
                     {"Replay my last month"}
                   </a>
                   {"\n              "}
-                  <a className="scpb" href="#compare" style={$st("font-size:15px;font-weight:500;color:#16150F;border:1px solid #D8D2C6;border-radius:12px;padding:15px 22px;transition:transform .2s cubic-bezier(.2,.7,.2,1)")}>
+                  <a className="scp9" href="#compare" style={$st("font-size:15px;font-weight:500;color:#16150F;border:1px solid #D8D2C6;border-radius:12px;padding:15px 22px;transition:transform .2s cubic-bezier(.2,.7,.2,1)")}>
                     {"See the comparison"}
                   </a>
                   {"\n            "}
@@ -3844,13 +3701,13 @@ export default function Template({ v: $v }) {
                     {"Get a demo on your own business"}
                   </div>
                   {"\n            "}
-                  <input className="scp7" name="name" type="text" placeholder="Your name *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                  <input className="scp5" name="name" type="text" placeholder="Your name *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                   {"\n            "}
-                  <input className="scp7" name="phone" type="text" placeholder="Phone *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                  <input className="scp5" name="phone" type="text" placeholder="Phone *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                   {"\n            "}
-                  <input className="scp7" name="site" type="text" placeholder="Website address *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                  <input className="scp5" name="site" type="text" placeholder="Website address *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                   {"\n            "}
-                  <input className="scp7" name="mail" type="text" placeholder="Email (optional)" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                  <input className="scp5" name="mail" type="text" placeholder="Email (optional)" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                   {"\n            "}
                   {$v?.leadPort?.c2?.err ? (
                     <>
@@ -3859,11 +3716,11 @@ export default function Template({ v: $v }) {
                     </div>
                     </>
                   ) : null}
-                  <div className="scp8" style={$st("text-align:center;font-size:14px;font-weight:500;background:#16150F;color:#F7F5F1;border-radius:11px;padding:13px;cursor:pointer;transition:background .2s ease")} role="button" tabIndex="0" onClick={$v?.leadPort?.c2?.submit} onKeyDown={$v?.leadPort?.c2?.key}>
+                  <div className="scp6" style={$st("text-align:center;font-size:14px;font-weight:500;background:#16150F;color:#F7F5F1;border-radius:11px;padding:13px;cursor:pointer;transition:background .2s ease")} role="button" tabIndex="0" onClick={$v?.leadPort?.c2?.submit} onKeyDown={$v?.leadPort?.c2?.key}>
                     {"Leave your details"}
                   </div>
                   {"\n            "}
-                  <a className="scp9" href="https://calendar.app.google/Fv9DCtUycjqSV3a77" target="_blank" rel="noopener" style={$st("text-align:center;font-size:13.5px;font-weight:500;color:#16150F;border:1px solid #D8D2C6;border-radius:11px;padding:12px;transition:border-color .2s ease")}>
+                  <a className="scp7" href="https://calendar.app.google/Fv9DCtUycjqSV3a77" target="_blank" rel="noopener" style={$st("text-align:center;font-size:13.5px;font-weight:500;color:#16150F;border:1px solid #D8D2C6;border-radius:11px;padding:12px;transition:border-color .2s ease")}>
                     {"Or book a demo call"}
                   </a>
                   {"\n            "}
@@ -3890,7 +3747,7 @@ export default function Template({ v: $v }) {
                       {$I($v?.leadPort?.c2?.okBody)}
                     </div>
                     {"\n              "}
-                    <a className="scpa" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("margin-top:6px;display:flex;align-items:center;gap:10px;min-height:56px;padding:0 26px;border-radius:16px;background:#16150F;color:#FAF8F4;font-size:16px;font-weight:600")}>
+                    <a className="scp8" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("margin-top:6px;display:flex;align-items:center;gap:10px;min-height:56px;padding:0 26px;border-radius:16px;background:#16150F;color:#FAF8F4;font-size:16px;font-weight:600")}>
                       {$I($v?.leadPort?.c2?.pick)}
                       <span>
                         {"←"}
@@ -3999,7 +3856,7 @@ export default function Template({ v: $v }) {
                         {$L(c?.items).map((it, $index) => (
                           <React.Fragment key={$index}>
                             {"\n                    "}
-                            <div className="scp6" style={$st("padding:8px 9px;margin:0 -9px;border-radius:9px;font-size:13px;color:#16150F;cursor:pointer;display:flex;align-items:center;gap:9px")}>
+                            <div className="scp4" style={$st("padding:8px 9px;margin:0 -9px;border-radius:9px;font-size:13px;color:#16150F;cursor:pointer;display:flex;align-items:center;gap:9px")}>
                               {"\n                      "}
                               <span style={$st("color:#C4552F;font-size:11px")}>
                                 {"→"}
@@ -4048,7 +3905,7 @@ export default function Template({ v: $v }) {
                 {$L($v?.help?.pop).map((p, $index) => (
                   <React.Fragment key={$index}>
                     {"\n              "}
-                    <div className="scph" style={$st("padding:15px 26px;border-bottom:1px solid #F7F5F1;display:flex;align-items:center;gap:16px;cursor:pointer")}>
+                    <div className="scpf" style={$st("padding:15px 26px;border-bottom:1px solid #F7F5F1;display:flex;align-items:center;gap:16px;cursor:pointer")}>
                       {"\n                "}
                       <span style={$st("font-size:14px;flex:1;line-height:1.4")}>
                         {$I(p?.t)}
@@ -4262,7 +4119,7 @@ export default function Template({ v: $v }) {
                 {"\n            \n          "}
               </div>
               {"\n\n          "}
-              <div className="scpi" onClick={$v?.blog?.featured?.open} style={$st("margin-top:44px;background:#FFFFFF;border:1px solid #E8E3D9;border-radius:22px;overflow:hidden;display:flex;cursor:pointer;transition:border-color .2s ease,box-shadow .2s ease")}>
+              <div className="scpg" onClick={$v?.blog?.featured?.open} style={$st("margin-top:44px;background:#FFFFFF;border:1px solid #E8E3D9;border-radius:22px;overflow:hidden;display:flex;cursor:pointer;transition:border-color .2s ease,box-shadow .2s ease")}>
                 {"\n            "}
                 <div style={$st("width:44%;flex:none;position:relative;background:#16150F;min-height:340px;overflow:hidden")}>
                   {"\n              "}
@@ -4323,7 +4180,7 @@ export default function Template({ v: $v }) {
                 {$L($v?.blog?.rest).map((p, $index) => (
                   <React.Fragment key={$index}>
                     {"\n              "}
-                    <div className="scpj" onClick={p?.open} style={$st("background:#FFFFFF;border:1px solid #E8E3D9;border-radius:18px;padding:24px;display:flex;flex-direction:column;gap:11px;cursor:pointer;transition:transform .2s cubic-bezier(.2,.75,.2,1),border-color .2s ease,box-shadow .2s ease")}>
+                    <div className="scph" onClick={p?.open} style={$st("background:#FFFFFF;border:1px solid #E8E3D9;border-radius:18px;padding:24px;display:flex;flex-direction:column;gap:11px;cursor:pointer;transition:transform .2s cubic-bezier(.2,.75,.2,1),border-color .2s ease,box-shadow .2s ease")}>
                       {"\n                "}
                       <div style={$st("font:500 10px 'IBM Plex Mono',monospace;letter-spacing:.18em;text-transform:uppercase;color:#A29B8E")}>
                         {$I(p?.tag)}
@@ -4660,13 +4517,13 @@ export default function Template({ v: $v }) {
                     {"Get a demo on your own business"}
                   </div>
                   {"\n            "}
-                  <input className="scp7" name="name" type="text" placeholder="Your name *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                  <input className="scp5" name="name" type="text" placeholder="Your name *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                   {"\n            "}
-                  <input className="scp7" name="phone" type="text" placeholder="Phone *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                  <input className="scp5" name="phone" type="text" placeholder="Phone *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                   {"\n            "}
-                  <input className="scp7" name="site" type="text" placeholder="Website address *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                  <input className="scp5" name="site" type="text" placeholder="Website address *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                   {"\n            "}
-                  <input className="scp7" name="mail" type="text" placeholder="Email (optional)" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                  <input className="scp5" name="mail" type="text" placeholder="Email (optional)" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                   {"\n            "}
                   {$v?.leadPort?.c3?.err ? (
                     <>
@@ -4675,11 +4532,11 @@ export default function Template({ v: $v }) {
                     </div>
                     </>
                   ) : null}
-                  <div className="scp8" style={$st("text-align:center;font-size:14px;font-weight:500;background:#16150F;color:#F7F5F1;border-radius:11px;padding:13px;cursor:pointer;transition:background .2s ease")} role="button" tabIndex="0" onClick={$v?.leadPort?.c3?.submit} onKeyDown={$v?.leadPort?.c3?.key}>
+                  <div className="scp6" style={$st("text-align:center;font-size:14px;font-weight:500;background:#16150F;color:#F7F5F1;border-radius:11px;padding:13px;cursor:pointer;transition:background .2s ease")} role="button" tabIndex="0" onClick={$v?.leadPort?.c3?.submit} onKeyDown={$v?.leadPort?.c3?.key}>
                     {"Leave your details"}
                   </div>
                   {"\n            "}
-                  <a className="scp9" href="https://calendar.app.google/Fv9DCtUycjqSV3a77" target="_blank" rel="noopener" style={$st("text-align:center;font-size:13.5px;font-weight:500;color:#16150F;border:1px solid #D8D2C6;border-radius:11px;padding:12px;transition:border-color .2s ease")}>
+                  <a className="scp7" href="https://calendar.app.google/Fv9DCtUycjqSV3a77" target="_blank" rel="noopener" style={$st("text-align:center;font-size:13.5px;font-weight:500;color:#16150F;border:1px solid #D8D2C6;border-radius:11px;padding:12px;transition:border-color .2s ease")}>
                     {"Or book a demo call"}
                   </a>
                   {"\n            "}
@@ -4706,7 +4563,7 @@ export default function Template({ v: $v }) {
                       {$I($v?.leadPort?.c3?.okBody)}
                     </div>
                     {"\n              "}
-                    <a className="scpa" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("margin-top:6px;display:flex;align-items:center;gap:10px;min-height:56px;padding:0 26px;border-radius:16px;background:#16150F;color:#FAF8F4;font-size:16px;font-weight:600")}>
+                    <a className="scp8" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("margin-top:6px;display:flex;align-items:center;gap:10px;min-height:56px;padding:0 26px;border-radius:16px;background:#16150F;color:#FAF8F4;font-size:16px;font-weight:600")}>
                       {$I($v?.leadPort?.c3?.pick)}
                       <span>
                         {"←"}
@@ -4829,7 +4686,7 @@ export default function Template({ v: $v }) {
                 {"\n            "}
                 <div style={$st("display:flex;align-items:center;gap:14px;margin-top:18px;flex-wrap:wrap")}>
                   {"\n              "}
-                  <div className="scpk" style={$st("font-size:14px;font-weight:500;background:#16150F;color:#FAF8F4;border-radius:11px;padding:13px 22px;cursor:pointer;transition:background .2s ease,transform .2s cubic-bezier(.2,.7,.2,1)")}>
+                  <div className="scpi" style={$st("font-size:14px;font-weight:500;background:#16150F;color:#FAF8F4;border-radius:11px;padding:13px 22px;cursor:pointer;transition:background .2s ease,transform .2s cubic-bezier(.2,.7,.2,1)")}>
                     {"Send it over"}
                   </div>
                   {"\n              "}
@@ -4899,13 +4756,13 @@ export default function Template({ v: $v }) {
                     {"Send it to careers@gotcha.co.il"}
                   </div>
                   {"\n            "}
-                  <input className="scp7" name="name" type="text" placeholder="Your name *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                  <input className="scp5" name="name" type="text" placeholder="Your name *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                   {"\n            "}
-                  <input className="scp7" name="phone" type="text" placeholder="Phone *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                  <input className="scp5" name="phone" type="text" placeholder="Phone *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                   {"\n            "}
-                  <input className="scp7" name="site" type="text" placeholder="Website address *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                  <input className="scp5" name="site" type="text" placeholder="Website address *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                   {"\n            "}
-                  <input className="scp7" name="mail" type="text" placeholder="Email (optional)" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                  <input className="scp5" name="mail" type="text" placeholder="Email (optional)" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                   {"\n            "}
                   {$v?.leadPort?.c4?.err ? (
                     <>
@@ -4914,11 +4771,11 @@ export default function Template({ v: $v }) {
                     </div>
                     </>
                   ) : null}
-                  <div className="scp8" style={$st("text-align:center;font-size:14px;font-weight:500;background:#16150F;color:#F7F5F1;border-radius:11px;padding:13px;cursor:pointer;transition:background .2s ease")} role="button" tabIndex="0" onClick={$v?.leadPort?.c4?.submit} onKeyDown={$v?.leadPort?.c4?.key}>
+                  <div className="scp6" style={$st("text-align:center;font-size:14px;font-weight:500;background:#16150F;color:#F7F5F1;border-radius:11px;padding:13px;cursor:pointer;transition:background .2s ease")} role="button" tabIndex="0" onClick={$v?.leadPort?.c4?.submit} onKeyDown={$v?.leadPort?.c4?.key}>
                     {"Leave your details"}
                   </div>
                   {"\n            "}
-                  <a className="scp9" href="https://calendar.app.google/Fv9DCtUycjqSV3a77" target="_blank" rel="noopener" style={$st("text-align:center;font-size:13.5px;font-weight:500;color:#16150F;border:1px solid #D8D2C6;border-radius:11px;padding:12px;transition:border-color .2s ease")}>
+                  <a className="scp7" href="https://calendar.app.google/Fv9DCtUycjqSV3a77" target="_blank" rel="noopener" style={$st("text-align:center;font-size:13.5px;font-weight:500;color:#16150F;border:1px solid #D8D2C6;border-radius:11px;padding:12px;transition:border-color .2s ease")}>
                     {"Or book a demo call"}
                   </a>
                   {"\n            "}
@@ -4945,7 +4802,7 @@ export default function Template({ v: $v }) {
                       {$I($v?.leadPort?.c4?.okBody)}
                     </div>
                     {"\n              "}
-                    <a className="scpa" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("margin-top:6px;display:flex;align-items:center;gap:10px;min-height:56px;padding:0 26px;border-radius:16px;background:#16150F;color:#FAF8F4;font-size:16px;font-weight:600")}>
+                    <a className="scp8" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("margin-top:6px;display:flex;align-items:center;gap:10px;min-height:56px;padding:0 26px;border-radius:16px;background:#16150F;color:#FAF8F4;font-size:16px;font-weight:600")}>
                       {$I($v?.leadPort?.c4?.pick)}
                       <span>
                         {"←"}
@@ -5273,13 +5130,13 @@ export default function Template({ v: $v }) {
                         {$I($v?.op?.formLead)}
                       </div>
                       {"\n              "}
-                      <input className="scp7" name="name" type="text" placeholder="Your name *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                      <input className="scp5" name="name" type="text" placeholder="Your name *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                       {"\n              "}
-                      <input className="scp7" name="phone" type="text" placeholder="Phone *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                      <input className="scp5" name="phone" type="text" placeholder="Phone *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                       {"\n              "}
-                      <input className="scp7" name="site" type="text" placeholder="Website address *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                      <input className="scp5" name="site" type="text" placeholder="Website address *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                       {"\n              "}
-                      <input className="scp7" name="mail" type="text" placeholder="Email (optional)" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                      <input className="scp5" name="mail" type="text" placeholder="Email (optional)" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                       {"\n              "}
                       {$v?.leadPort?.c5?.err ? (
                         <>
@@ -5288,7 +5145,7 @@ export default function Template({ v: $v }) {
                         </div>
                         </>
                       ) : null}
-                      <div className="scpl" style={$st("text-align:center;font-size:15px;font-weight:600;background:#C4552F;color:#FFFFFF;border-radius:11px;padding:14px;cursor:pointer;transition:background .2s ease")} role="button" tabIndex="0" onClick={$v?.leadPort?.c5?.submit} onKeyDown={$v?.leadPort?.c5?.key}>
+                      <div className="scpj" style={$st("text-align:center;font-size:15px;font-weight:600;background:#C4552F;color:#FFFFFF;border-radius:11px;padding:14px;cursor:pointer;transition:background .2s ease")} role="button" tabIndex="0" onClick={$v?.leadPort?.c5?.submit} onKeyDown={$v?.leadPort?.c5?.key}>
                         {$I($v?.op?.submit)}
                       </div>
                       {"\n              "}
@@ -5315,7 +5172,7 @@ export default function Template({ v: $v }) {
                           {$I($v?.leadPort?.c5?.okBody)}
                         </div>
                         {"\n              "}
-                        <a className="scpa" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("margin-top:6px;display:flex;align-items:center;gap:10px;min-height:56px;padding:0 26px;border-radius:16px;background:#16150F;color:#FAF8F4;font-size:16px;font-weight:600")}>
+                        <a className="scp8" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("margin-top:6px;display:flex;align-items:center;gap:10px;min-height:56px;padding:0 26px;border-radius:16px;background:#16150F;color:#FAF8F4;font-size:16px;font-weight:600")}>
                           {$I($v?.leadPort?.c5?.pick)}
                           <span>
                             {"←"}
@@ -5581,11 +5438,11 @@ export default function Template({ v: $v }) {
                     </div>
                     </>
                   ) : null}
-                  <div className="scpl" style={$st("text-align:center;font-size:14.5px;font-weight:500;background:#16150F;color:#F7F5F1;border-radius:11px;padding:14px;cursor:pointer;transition:background .2s ease")} role="button" tabIndex="0" onClick={$v?.leadPort?.c6?.submit} onKeyDown={$v?.leadPort?.c6?.key}>
+                  <div className="scpj" style={$st("text-align:center;font-size:14.5px;font-weight:500;background:#16150F;color:#F7F5F1;border-radius:11px;padding:14px;cursor:pointer;transition:background .2s ease")} role="button" tabIndex="0" onClick={$v?.leadPort?.c6?.submit} onKeyDown={$v?.leadPort?.c6?.key}>
                     {$I($v?.op?.submit)}
                   </div>
                   {"\n            "}
-                  <a className="scp9" href="https://calendar.app.google/Fv9DCtUycjqSV3a77" target="_blank" rel="noopener" style={$st("text-align:center;font-size:13.5px;font-weight:500;color:#16150F;border:1px solid #D8D2C6;border-radius:11px;padding:12px;transition:border-color .2s ease")}>
+                  <a className="scp7" href="https://calendar.app.google/Fv9DCtUycjqSV3a77" target="_blank" rel="noopener" style={$st("text-align:center;font-size:13.5px;font-weight:500;color:#16150F;border:1px solid #D8D2C6;border-radius:11px;padding:12px;transition:border-color .2s ease")}>
                     {"Or book a demo call"}
                   </a>
                   {"\n            "}
@@ -5612,7 +5469,7 @@ export default function Template({ v: $v }) {
                       {$I($v?.leadPort?.c6?.okBody)}
                     </div>
                     {"\n              "}
-                    <a className="scpa" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("margin-top:6px;display:flex;align-items:center;gap:10px;min-height:56px;padding:0 26px;border-radius:16px;background:#16150F;color:#FAF8F4;font-size:16px;font-weight:600")}>
+                    <a className="scp8" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("margin-top:6px;display:flex;align-items:center;gap:10px;min-height:56px;padding:0 26px;border-radius:16px;background:#16150F;color:#FAF8F4;font-size:16px;font-weight:600")}>
                       {$I($v?.leadPort?.c6?.pick)}
                       <span>
                         {"←"}
@@ -5697,13 +5554,13 @@ export default function Template({ v: $v }) {
                     {$I($v?.chat?.formNote)}
                   </div>
                   {"\n            "}
-                  <input className="scp7" name="name" type="text" placeholder="Your name *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                  <input className="scp5" name="name" type="text" placeholder="Your name *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                   {"\n            "}
-                  <input className="scp7" name="phone" type="text" placeholder="Phone *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                  <input className="scp5" name="phone" type="text" placeholder="Phone *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                   {"\n            "}
-                  <input className="scp7" name="site" type="text" placeholder="Website address *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                  <input className="scp5" name="site" type="text" placeholder="Website address *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                   {"\n            "}
-                  <input className="scp7" name="mail" type="text" placeholder="Email (optional)" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                  <input className="scp5" name="mail" type="text" placeholder="Email (optional)" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                   {"\n            "}
                   {$v?.leadPort?.c7?.err ? (
                     <>
@@ -5712,11 +5569,11 @@ export default function Template({ v: $v }) {
                     </div>
                     </>
                   ) : null}
-                  <div className="scpl" style={$st("text-align:center;font-size:15px;font-weight:600;background:#C4552F;color:#FFFFFF;border-radius:11px;padding:14px;cursor:pointer;transition:background .2s ease")} role="button" tabIndex="0" onClick={$v?.leadPort?.c7?.submit} onKeyDown={$v?.leadPort?.c7?.key}>
+                  <div className="scpj" style={$st("text-align:center;font-size:15px;font-weight:600;background:#C4552F;color:#FFFFFF;border-radius:11px;padding:14px;cursor:pointer;transition:background .2s ease")} role="button" tabIndex="0" onClick={$v?.leadPort?.c7?.submit} onKeyDown={$v?.leadPort?.c7?.key}>
                     {$I($v?.chat?.submit)}
                   </div>
                   {"\n            "}
-                  <a className="scp9" href="https://calendar.app.google/Fv9DCtUycjqSV3a77" target="_blank" rel="noopener" style={$st("text-align:center;font-size:13.5px;font-weight:500;color:#16150F;border:1px solid #D8D2C6;border-radius:11px;padding:12px;transition:border-color .2s ease")}>
+                  <a className="scp7" href="https://calendar.app.google/Fv9DCtUycjqSV3a77" target="_blank" rel="noopener" style={$st("text-align:center;font-size:13.5px;font-weight:500;color:#16150F;border:1px solid #D8D2C6;border-radius:11px;padding:12px;transition:border-color .2s ease")}>
                     {"Or book a demo call"}
                   </a>
                   {"\n            "}
@@ -5743,7 +5600,7 @@ export default function Template({ v: $v }) {
                       {$I($v?.leadPort?.c7?.okBody)}
                     </div>
                     {"\n              "}
-                    <a className="scpa" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("margin-top:6px;display:flex;align-items:center;gap:10px;min-height:56px;padding:0 26px;border-radius:16px;background:#16150F;color:#FAF8F4;font-size:16px;font-weight:600")}>
+                    <a className="scp8" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("margin-top:6px;display:flex;align-items:center;gap:10px;min-height:56px;padding:0 26px;border-radius:16px;background:#16150F;color:#FAF8F4;font-size:16px;font-weight:600")}>
                       {$I($v?.leadPort?.c7?.pick)}
                       <span>
                         {"←"}
@@ -5791,7 +5648,7 @@ export default function Template({ v: $v }) {
                         {$I(w?.n)}
                       </div>
                       {"\n                "}
-                      <a className="scp8" href={w?.href} target="_blank" rel="noopener" style={$st("margin-top:8px;text-align:center;font-size:14px;font-weight:500;background:#16150F;color:#F7F5F1;border-radius:11px;padding:12px;cursor:pointer;transition:background .2s ease")}>
+                      <a className="scp6" href={w?.href} target="_blank" rel="noopener" style={$st("margin-top:8px;text-align:center;font-size:14px;font-weight:500;background:#16150F;color:#F7F5F1;border-radius:11px;padding:12px;cursor:pointer;transition:background .2s ease")}>
                         {$I(w?.cta)}
                       </a>
                       {"\n              "}
@@ -5826,13 +5683,13 @@ export default function Template({ v: $v }) {
                     {"\n            "}
                   </div>
                   {"\n            "}
-                  <input className="scp7" name="name" type="text" placeholder="Your name *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                  <input className="scp5" name="name" type="text" placeholder="Your name *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                   {"\n            "}
-                  <input className="scp7" name="phone" type="text" placeholder="Phone *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                  <input className="scp5" name="phone" type="text" placeholder="Phone *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                   {"\n            "}
-                  <input className="scp7" name="site" type="text" placeholder="Website address *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                  <input className="scp5" name="site" type="text" placeholder="Website address *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                   {"\n            "}
-                  <input className="scp7" name="mail" type="text" placeholder="Email (optional)" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                  <input className="scp5" name="mail" type="text" placeholder="Email (optional)" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                   {"\n            "}
                   {$v?.leadPort?.c8?.err ? (
                     <>
@@ -5841,11 +5698,11 @@ export default function Template({ v: $v }) {
                     </div>
                     </>
                   ) : null}
-                  <div className="scpl" style={$st("text-align:center;font-size:15px;font-weight:600;background:#C4552F;color:#FFFFFF;border-radius:11px;padding:14px;cursor:pointer;transition:background .2s ease")} role="button" tabIndex="0" onClick={$v?.leadPort?.c8?.submit} onKeyDown={$v?.leadPort?.c8?.key}>
+                  <div className="scpj" style={$st("text-align:center;font-size:15px;font-weight:600;background:#C4552F;color:#FFFFFF;border-radius:11px;padding:14px;cursor:pointer;transition:background .2s ease")} role="button" tabIndex="0" onClick={$v?.leadPort?.c8?.submit} onKeyDown={$v?.leadPort?.c8?.key}>
                     {$I($v?.chat?.submit)}
                   </div>
                   {"\n            "}
-                  <a className="scp9" href="https://calendar.app.google/Fv9DCtUycjqSV3a77" target="_blank" rel="noopener" style={$st("text-align:center;font-size:13.5px;font-weight:500;color:#16150F;border:1px solid #D8D2C6;border-radius:11px;padding:12px;transition:border-color .2s ease")}>
+                  <a className="scp7" href="https://calendar.app.google/Fv9DCtUycjqSV3a77" target="_blank" rel="noopener" style={$st("text-align:center;font-size:13.5px;font-weight:500;color:#16150F;border:1px solid #D8D2C6;border-radius:11px;padding:12px;transition:border-color .2s ease")}>
                     {"Or book a demo call"}
                   </a>
                   {"\n            "}
@@ -5872,7 +5729,7 @@ export default function Template({ v: $v }) {
                       {$I($v?.leadPort?.c8?.okBody)}
                     </div>
                     {"\n              "}
-                    <a className="scpa" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("margin-top:6px;display:flex;align-items:center;gap:10px;min-height:56px;padding:0 26px;border-radius:16px;background:#16150F;color:#FAF8F4;font-size:16px;font-weight:600")}>
+                    <a className="scp8" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("margin-top:6px;display:flex;align-items:center;gap:10px;min-height:56px;padding:0 26px;border-radius:16px;background:#16150F;color:#FAF8F4;font-size:16px;font-weight:600")}>
                       {$I($v?.leadPort?.c8?.pick)}
                       <span>
                         {"←"}
@@ -5985,13 +5842,13 @@ export default function Template({ v: $v }) {
                     {"Get a demo on your own business"}
                   </div>
                   {"\n            "}
-                  <input className="scp7" name="name" type="text" placeholder="Your name *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                  <input className="scp5" name="name" type="text" placeholder="Your name *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                   {"\n            "}
-                  <input className="scp7" name="phone" type="text" placeholder="Phone *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                  <input className="scp5" name="phone" type="text" placeholder="Phone *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                   {"\n            "}
-                  <input className="scp7" name="site" type="text" placeholder="Website address *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                  <input className="scp5" name="site" type="text" placeholder="Website address *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                   {"\n            "}
-                  <input className="scp7" name="mail" type="text" placeholder="Email (optional)" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                  <input className="scp5" name="mail" type="text" placeholder="Email (optional)" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                   {"\n            "}
                   {$v?.leadPort?.c9?.err ? (
                     <>
@@ -6000,11 +5857,11 @@ export default function Template({ v: $v }) {
                     </div>
                     </>
                   ) : null}
-                  <div className="scp8" style={$st("text-align:center;font-size:14px;font-weight:500;background:#16150F;color:#F7F5F1;border-radius:11px;padding:13px;cursor:pointer;transition:background .2s ease")} role="button" tabIndex="0" onClick={$v?.leadPort?.c9?.submit} onKeyDown={$v?.leadPort?.c9?.key}>
+                  <div className="scp6" style={$st("text-align:center;font-size:14px;font-weight:500;background:#16150F;color:#F7F5F1;border-radius:11px;padding:13px;cursor:pointer;transition:background .2s ease")} role="button" tabIndex="0" onClick={$v?.leadPort?.c9?.submit} onKeyDown={$v?.leadPort?.c9?.key}>
                     {"Leave your details"}
                   </div>
                   {"\n            "}
-                  <a className="scp9" href="https://calendar.app.google/Fv9DCtUycjqSV3a77" target="_blank" rel="noopener" style={$st("text-align:center;font-size:13.5px;font-weight:500;color:#16150F;border:1px solid #D8D2C6;border-radius:11px;padding:12px;transition:border-color .2s ease")}>
+                  <a className="scp7" href="https://calendar.app.google/Fv9DCtUycjqSV3a77" target="_blank" rel="noopener" style={$st("text-align:center;font-size:13.5px;font-weight:500;color:#16150F;border:1px solid #D8D2C6;border-radius:11px;padding:12px;transition:border-color .2s ease")}>
                     {"Or book a demo call"}
                   </a>
                   {"\n            "}
@@ -6031,7 +5888,7 @@ export default function Template({ v: $v }) {
                       {$I($v?.leadPort?.c9?.okBody)}
                     </div>
                     {"\n              "}
-                    <a className="scpa" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("margin-top:6px;display:flex;align-items:center;gap:10px;min-height:56px;padding:0 26px;border-radius:16px;background:#16150F;color:#FAF8F4;font-size:16px;font-weight:600")}>
+                    <a className="scp8" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("margin-top:6px;display:flex;align-items:center;gap:10px;min-height:56px;padding:0 26px;border-radius:16px;background:#16150F;color:#FAF8F4;font-size:16px;font-weight:600")}>
                       {$I($v?.leadPort?.c9?.pick)}
                       <span>
                         {"←"}
@@ -6435,7 +6292,7 @@ export default function Template({ v: $v }) {
                   {"If your volumes, channels, limits or contract terms do not fit these plans, we will configure one that does. A custom plan sets its own capabilities, numeric limits, credit allocation and chat and voice volumes, on commercial terms agreed with you."}
                 </div>
                 {"\n            "}
-                <div className="scpb" onClick={$v?.goChat} style={$st("margin-top:26px;font-size:14.5px;font-weight:500;background:#F7F5F1;color:#16150F;border-radius:12px;padding:14px 24px;width:max-content;cursor:pointer;transition:transform .2s cubic-bezier(.2,.7,.2,1)")}>
+                <div className="scp9" onClick={$v?.goChat} style={$st("margin-top:26px;font-size:14.5px;font-weight:500;background:#F7F5F1;color:#16150F;border-radius:12px;padding:14px 24px;width:max-content;cursor:pointer;transition:transform .2s cubic-bezier(.2,.7,.2,1)")}>
                   {"Contact sales"}
                 </div>
                 {"\n          "}
@@ -6543,13 +6400,13 @@ export default function Template({ v: $v }) {
                     {"Get a demo on your own business"}
                   </div>
                   {"\n            "}
-                  <input className="scp7" name="name" type="text" placeholder="Your name *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                  <input className="scp5" name="name" type="text" placeholder="Your name *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                   {"\n            "}
-                  <input className="scp7" name="phone" type="text" placeholder="Phone *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                  <input className="scp5" name="phone" type="text" placeholder="Phone *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                   {"\n            "}
-                  <input className="scp7" name="site" type="text" placeholder="Website address *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                  <input className="scp5" name="site" type="text" placeholder="Website address *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                   {"\n            "}
-                  <input className="scp7" name="mail" type="text" placeholder="Email (optional)" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                  <input className="scp5" name="mail" type="text" placeholder="Email (optional)" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                   {"\n            "}
                   {$v?.leadPort?.c10?.err ? (
                     <>
@@ -6558,11 +6415,11 @@ export default function Template({ v: $v }) {
                     </div>
                     </>
                   ) : null}
-                  <div className="scp8" style={$st("text-align:center;font-size:14px;font-weight:500;background:#16150F;color:#F7F5F1;border-radius:11px;padding:13px;cursor:pointer;transition:background .2s ease")} role="button" tabIndex="0" onClick={$v?.leadPort?.c10?.submit} onKeyDown={$v?.leadPort?.c10?.key}>
+                  <div className="scp6" style={$st("text-align:center;font-size:14px;font-weight:500;background:#16150F;color:#F7F5F1;border-radius:11px;padding:13px;cursor:pointer;transition:background .2s ease")} role="button" tabIndex="0" onClick={$v?.leadPort?.c10?.submit} onKeyDown={$v?.leadPort?.c10?.key}>
                     {"Leave your details"}
                   </div>
                   {"\n            "}
-                  <a className="scp9" href="https://calendar.app.google/Fv9DCtUycjqSV3a77" target="_blank" rel="noopener" style={$st("text-align:center;font-size:13.5px;font-weight:500;color:#16150F;border:1px solid #D8D2C6;border-radius:11px;padding:12px;transition:border-color .2s ease")}>
+                  <a className="scp7" href="https://calendar.app.google/Fv9DCtUycjqSV3a77" target="_blank" rel="noopener" style={$st("text-align:center;font-size:13.5px;font-weight:500;color:#16150F;border:1px solid #D8D2C6;border-radius:11px;padding:12px;transition:border-color .2s ease")}>
                     {"Or book a demo call"}
                   </a>
                   {"\n            "}
@@ -6589,7 +6446,7 @@ export default function Template({ v: $v }) {
                       {$I($v?.leadPort?.c10?.okBody)}
                     </div>
                     {"\n              "}
-                    <a className="scpa" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("margin-top:6px;display:flex;align-items:center;gap:10px;min-height:56px;padding:0 26px;border-radius:16px;background:#16150F;color:#FAF8F4;font-size:16px;font-weight:600")}>
+                    <a className="scp8" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("margin-top:6px;display:flex;align-items:center;gap:10px;min-height:56px;padding:0 26px;border-radius:16px;background:#16150F;color:#FAF8F4;font-size:16px;font-weight:600")}>
                       {$I($v?.leadPort?.c10?.pick)}
                       <span>
                         {"←"}
@@ -6651,11 +6508,11 @@ export default function Template({ v: $v }) {
                 {"\n          "}
                 <div style={$st("display:flex;align-items:center;gap:12px;margin-top:30px;pointer-events:auto")}>
                   {"\n            "}
-                  <a className="scpm" href="#cta" style={$st("font-size:15px;font-weight:500;background:#FFFFFF;color:#16150F;border-radius:12px;padding:15px 26px;white-space:nowrap;transition:transform .2s cubic-bezier(.2,.7,.2,1),background .2s ease,box-shadow .2s ease")}>
+                  <a className="scpk" href="#cta" style={$st("font-size:15px;font-weight:500;background:#FFFFFF;color:#16150F;border-radius:12px;padding:15px 26px;white-space:nowrap;transition:transform .2s cubic-bezier(.2,.7,.2,1),background .2s ease,box-shadow .2s ease")}>
                     {"Start free"}
                   </a>
                   {"\n            "}
-                  <a className="scpn" href="#screens" style={$st("font-size:15px;font-weight:500;color:#FFFFFF;border:1px solid rgba(255,255,255,.4);border-radius:12px;padding:15px 24px;white-space:nowrap;transition:transform .2s cubic-bezier(.2,.7,.2,1),background .2s ease")}>
+                  <a className="scpl" href="#screens" style={$st("font-size:15px;font-weight:500;color:#FFFFFF;border:1px solid rgba(255,255,255,.4);border-radius:12px;padding:15px 24px;white-space:nowrap;transition:transform .2s cubic-bezier(.2,.7,.2,1),background .2s ease")}>
                     {"See the product"}
                   </a>
                   {"\n            \n          "}
@@ -6965,7 +6822,7 @@ export default function Template({ v: $v }) {
               {$L($v?.bizCards).map((bc, $index) => (
                 <React.Fragment key={$index}>
                   {"\n          "}
-                  <div className="scpc" onClick={bc?.pick} role="button" tabIndex="0" style={$st(`position:relative;cursor:pointer;background:${$A(bc?.bg)};border:1px solid ${$A(bc?.bd)};border-radius:16px;padding:22px 24px;display:flex;gap:16px;align-items:flex-start;box-shadow:${$A(bc?.shadow)};transition:background .25s ease,border-color .2s ease,box-shadow .25s ease`)}>
+                  <div className="scpa" onClick={bc?.pick} role="button" tabIndex="0" style={$st(`position:relative;cursor:pointer;background:${$A(bc?.bg)};border:1px solid ${$A(bc?.bd)};border-radius:16px;padding:22px 24px;display:flex;gap:16px;align-items:flex-start;box-shadow:${$A(bc?.shadow)};transition:background .25s ease,border-color .2s ease,box-shadow .25s ease`)}>
                     {"\n            "}
                     <span style={$st(`width:18px;height:18px;border-radius:50%;border:1.5px solid ${$A(bc?.radioBd)};background:${$A(bc?.radioBg)};display:flex;align-items:center;justify-content:center;flex:none;margin-top:3px;transition:background .2s ease,border-color .2s ease`)}>
                       {"\n              "}
@@ -7617,7 +7474,7 @@ export default function Template({ v: $v }) {
                 {$L($v?.ucTabs).map((tb, $index) => (
                   <React.Fragment key={$index}>
                     {"\n            "}
-                    <div className="scpo" onClick={tb?.pick} style={$st(`font-size:13.5px;font-weight:500;border-radius:11px;padding:10px 18px;cursor:pointer;white-space:nowrap;background:${$A(tb?.bg)};color:${$A(tb?.fg)};box-shadow:${$A(tb?.shadow)};transition:background .25s ease,color .25s ease,box-shadow .25s ease`)}>
+                    <div className="scpm" onClick={tb?.pick} style={$st(`font-size:13.5px;font-weight:500;border-radius:11px;padding:10px 18px;cursor:pointer;white-space:nowrap;background:${$A(tb?.bg)};color:${$A(tb?.fg)};box-shadow:${$A(tb?.shadow)};transition:background .25s ease,color .25s ease,box-shadow .25s ease`)}>
                       {$I(tb?.t)}
                     </div>
                     {"\n          "}
@@ -7717,7 +7574,7 @@ export default function Template({ v: $v }) {
                   {"\n          "}
                 </div>
                 {"\n          "}
-                <a className="scpp" href="#cta" style={$st("margin-top:auto;align-self:flex-start;background:#FFFFFF;color:#16150F;border-radius:13px;padding:15px 24px;font-size:14.5px;font-weight:500;display:flex;align-items:center;gap:9px;margin-top:30px;transition:transform .2s cubic-bezier(.2,.7,.2,1),box-shadow .2s ease")}>
+                <a className="scpn" href="#cta" style={$st("margin-top:auto;align-self:flex-start;background:#FFFFFF;color:#16150F;border-radius:13px;padding:15px 24px;font-size:14.5px;font-weight:500;display:flex;align-items:center;gap:9px;margin-top:30px;transition:transform .2s cubic-bezier(.2,.7,.2,1),box-shadow .2s ease")}>
                   {"Read the full story "}
                   <span dir="ltr" style={$st("display:inline-block")}>
                     {$I($v?.arrowFwd)}
@@ -7991,7 +7848,7 @@ export default function Template({ v: $v }) {
               {"\n        "}
               <div data-step="" style={$st("display:flex;align-items:center;gap:16px;margin-top:28px;flex-wrap:wrap")}>
                 {"\n          "}
-                <div className="scpq" onClick={$v?.goIntegrations} style={$st("font-size:14.5px;font-weight:500;background:#16150F;color:#FAF8F4;border-radius:12px;padding:14px 22px;display:flex;align-items:center;gap:9px;cursor:pointer;white-space:nowrap;transition:background .2s ease,transform .2s cubic-bezier(.2,.7,.2,1)")}>
+                <div className="scpo" onClick={$v?.goIntegrations} style={$st("font-size:14.5px;font-weight:500;background:#16150F;color:#FAF8F4;border-radius:12px;padding:14px 22px;display:flex;align-items:center;gap:9px;cursor:pointer;white-space:nowrap;transition:background .2s ease,transform .2s cubic-bezier(.2,.7,.2,1)")}>
                   {"Explore all integrations "}
                   <span dir="ltr" style={$st("display:inline-block")}>
                     {$I($v?.arrowFwd)}
@@ -8102,13 +7959,13 @@ export default function Template({ v: $v }) {
                   {"Get a demo on your own business"}
                 </div>
                 {"\n        "}
-                <input className="scp7" name="name" type="text" placeholder="Your name *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                <input className="scp5" name="name" type="text" placeholder="Your name *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                 {"\n        "}
-                <input className="scp7" name="phone" type="text" placeholder="Phone *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                <input className="scp5" name="phone" type="text" placeholder="Phone *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                 {"\n        "}
-                <input className="scp7" name="site" type="text" placeholder="Website address *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                <input className="scp5" name="site" type="text" placeholder="Website address *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                 {"\n        "}
-                <input className="scp7" name="mail" type="text" placeholder="Email" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
+                <input className="scp5" name="mail" type="text" placeholder="Email" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:12px 14px;font-size:14px;font-family:Archivo,sans-serif;color:#16150F;outline:none;width:100%;box-sizing:border-box")} />
                 {"\n        "}
                 {$v?.leadPort?.c11?.err ? (
                   <>
@@ -8117,11 +7974,11 @@ export default function Template({ v: $v }) {
                   </div>
                   </>
                 ) : null}
-                <div className="scp8" style={$st("text-align:center;font-size:14px;font-weight:500;background:#16150F;color:#F7F5F1;border-radius:11px;padding:13px;cursor:pointer;transition:background .2s ease")} role="button" tabIndex="0" onClick={$v?.leadPort?.c11?.submit} onKeyDown={$v?.leadPort?.c11?.key}>
+                <div className="scp6" style={$st("text-align:center;font-size:14px;font-weight:500;background:#16150F;color:#F7F5F1;border-radius:11px;padding:13px;cursor:pointer;transition:background .2s ease")} role="button" tabIndex="0" onClick={$v?.leadPort?.c11?.submit} onKeyDown={$v?.leadPort?.c11?.key}>
                   {"Leave your details"}
                 </div>
                 {"\n        "}
-                <a className="scp9" href="https://calendar.app.google/Fv9DCtUycjqSV3a77" target="_blank" rel="noopener" style={$st("text-align:center;font-size:13.5px;font-weight:500;color:#16150F;border:1px solid #D8D2C6;border-radius:11px;padding:12px;transition:border-color .2s ease")}>
+                <a className="scp7" href="https://calendar.app.google/Fv9DCtUycjqSV3a77" target="_blank" rel="noopener" style={$st("text-align:center;font-size:13.5px;font-weight:500;color:#16150F;border:1px solid #D8D2C6;border-radius:11px;padding:12px;transition:border-color .2s ease")}>
                   {"Or book a demo call"}
                 </a>
                 {"\n        \n        "}
@@ -8160,7 +8017,7 @@ export default function Template({ v: $v }) {
                     {$I($v?.leadPort?.c11?.okBody)}
                   </div>
                   {"\n              "}
-                  <a className="scpa" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("margin-top:6px;display:flex;align-items:center;gap:10px;min-height:56px;padding:0 26px;border-radius:16px;background:#16150F;color:#FAF8F4;font-size:16px;font-weight:600")}>
+                  <a className="scp8" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("margin-top:6px;display:flex;align-items:center;gap:10px;min-height:56px;padding:0 26px;border-radius:16px;background:#16150F;color:#FAF8F4;font-size:16px;font-weight:600")}>
                     {$I($v?.leadPort?.c11?.pick)}
                     <span>
                       {"←"}
@@ -8199,7 +8056,7 @@ export default function Template({ v: $v }) {
             {"\n        "}
             <div style={$st("display:flex;gap:10px;flex:none")}>
               {"\n          "}
-              <a className="scpr" href="#cta" style={$st("font-size:14px;font-weight:500;background:#F7F5F1;color:#16150F;border-radius:12px;padding:13px 22px;white-space:nowrap")}>
+              <a className="scpp" href="#cta" style={$st("font-size:14px;font-weight:500;background:#F7F5F1;color:#16150F;border-radius:12px;padding:13px 22px;white-space:nowrap")}>
                 {"Start free"}
               </a>
               {"\n        "}
@@ -8232,7 +8089,7 @@ export default function Template({ v: $v }) {
                 {$L($v?.social).map((so, $index) => (
                   <React.Fragment key={$index}>
                     {"\n              "}
-                    <a className="scps" href={so?.href} target="_blank" rel="noopener" title={so?.t} style={$st("width:36px;height:36px;border:1px solid #262521;border-radius:10px;display:flex;align-items:center;justify-content:center;color:#B9B4AC;transition:background .2s ease,color .2s ease,border-color .2s ease")}>
+                    <a className="scpq" href={so?.href} target="_blank" rel="noopener" title={so?.t} style={$st("width:36px;height:36px;border:1px solid #262521;border-radius:10px;display:flex;align-items:center;justify-content:center;color:#B9B4AC;transition:background .2s ease,color .2s ease,border-color .2s ease")}>
                       <i data-lucide={so?.icon} width="17" height="17" stroke-width="2"></i>
                     </a>
                     {"\n            "}
@@ -8271,7 +8128,7 @@ export default function Template({ v: $v }) {
                       {$L(col?.items).map((li, $index) => (
                         <React.Fragment key={$index}>
                           {"\n                  "}
-                          <div className="scpt" onClick={li?.click} style={$st("font-size:13px;color:#B9B4AC;line-height:1.35;cursor:pointer;transition:color .2s ease")}>
+                          <div className="scpr" onClick={li?.click} style={$st("font-size:13px;color:#B9B4AC;line-height:1.35;cursor:pointer;transition:color .2s ease")}>
                             {$I(li?.t)}
                           </div>
                           {"\n                "}
@@ -8291,7 +8148,7 @@ export default function Template({ v: $v }) {
           {"\n\n      "}
           <div className="m-foot-talk" onClick={$v?.goChat} style={$st("padding:0 0 34px;display:flex;align-items:center;justify-content:flex-end;gap:18px;cursor:pointer;flex-wrap:wrap")}>
             {"\n        "}
-            <div className="scpu" style={$st("display:flex;align-items:center;justify-content:center;gap:14px;background:#F7F5F1;color:#16150F;border-radius:16px;padding:20px 36px;font-size:26px;font-weight:600;letter-spacing:-0.028em;transition:background .2s ease,color .2s ease,transform .2s cubic-bezier(.2,.75,.2,1)")}>
+            <div className="scps" style={$st("display:flex;align-items:center;justify-content:center;gap:14px;background:#F7F5F1;color:#16150F;border-radius:16px;padding:20px 36px;font-size:26px;font-weight:600;letter-spacing:-0.028em;transition:background .2s ease,color .2s ease,transform .2s cubic-bezier(.2,.75,.2,1)")}>
               {"\n          "}
               <span>
                 {"Let's talk"}
@@ -8341,19 +8198,19 @@ export default function Template({ v: $v }) {
               {"Ramat Gan"}
             </span>
             {"\n        "}
-            <a className="scpv" href="/legal" style={$st("font-size:12px;color:#9A958D")}>
+            <a className="scpt" href="/legal" style={$st("font-size:12px;color:#9A958D")}>
               {"Trust Center"}
             </a>
             {"\n        "}
-            <a className="scpv" href="/legal/privacy-policy" style={$st("font-size:12px;color:#9A958D")}>
+            <a className="scpt" href="/legal/privacy-policy" style={$st("font-size:12px;color:#9A958D")}>
               {"Privacy"}
             </a>
             {"\n        "}
-            <a className="scpv" href="/legal/terms-of-service" style={$st("font-size:12px;color:#9A958D")}>
+            <a className="scpt" href="/legal/terms-of-service" style={$st("font-size:12px;color:#9A958D")}>
               {"Terms"}
             </a>
             {"\n        "}
-            <a className="scpv" href="/legal/dpa" style={$st("font-size:12px;color:#9A958D")}>
+            <a className="scpt" href="/legal/dpa" style={$st("font-size:12px;color:#9A958D")}>
               {"DPA"}
             </a>
             {"\n        "}

@@ -308,18 +308,17 @@ html[data-lang="en"] [data-rail] span[style*="right:6px"]{ right: auto !importan
 .scp4:hover{background:#A8441F !important;color:#FFFFFF !important}
 .scp5:hover{background:#F1ECE3 !important;color:#16150F !important}
 .scp6:hover{background:#8E3418 !important;color:#FFFFFF !important}
-.scp7:hover{background:#8E3418 !important;color:#FAF8F4 !important}
-.scp8:hover{background:#8E3418 !important}
-.scp9:hover{border-color:#16150F !important}
-.scpa:hover{background:#C4552F !important;color:#FFFFFF !important}
-.scpb:focus{border-color:#C4552F !important}
-.scpc:hover{background:#C4552F !important}
-.scpd:hover{border-color:#C4552F !important;color:#8E3418 !important}
-.scpe:hover{background:#16150F !important;color:#FAF8F4 !important}
-.scpf:hover{color:#16150F !important;box-shadow:0 60px 110px -50px rgba(22,21,15,.5) !important}
-.scpg:hover{color:#8E3418 !important;border-color:#8E3418 !important}
+.scp7:hover{background:#8E3418 !important}
+.scp8:hover{border-color:#16150F !important}
+.scp9:hover{background:#C4552F !important;color:#FFFFFF !important}
+.scpa:focus{border-color:#C4552F !important}
+.scpb:hover{background:#C4552F !important}
+.scpc:hover{border-color:#C4552F !important;color:#8E3418 !important}
+.scpd:hover{background:#16150F !important;color:#FAF8F4 !important}
+.scpe:hover{color:#16150F !important;box-shadow:0 60px 110px -50px rgba(22,21,15,.5) !important}
+.scpf:hover{color:#8E3418 !important;border-color:#8E3418 !important}
+.scpg:hover{opacity:.88 !important}
 .scph:hover{background:#FAF8F4 !important;color:#16150F !important}
-.scpi:hover{opacity:.88 !important}
-.scpj:hover{background:#F7F5F1 !important;color:#16150F !important;border-color:#F7F5F1 !important}
-.scpk:hover{color:#FFFFFF !important}
-.scpl:hover{color:#B9B4AC !important}
+.scpi:hover{background:#F7F5F1 !important;color:#16150F !important;border-color:#F7F5F1 !important}
+.scpj:hover{color:#FFFFFF !important}
+.scpk:hover{color:#B9B4AC !important}

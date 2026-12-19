@@ -22,6 +22,8 @@ export const NO_PAGE = new Set(['feat-broadcast', 'feat-cart']);
  * writes it (its pageUrl() answers '#top' for the page it is on).
  */
 export function homeHref(page: string | null | undefined, lang: Lang, current: string = 'home'): string {
+  // The launch offer is over (Omer, 2026-11-30): every link to it goes to pricing.
+  if (page === 'offer') page = 'pricing';
   if (!page || NO_PAGE.has(page)) return '#top';
   if (V8_PAGE_BY_KEY[page] === (current || 'home')) return '#top';
   if (page === 'home') return pathFor('home', lang);
