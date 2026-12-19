@@ -44,7 +44,9 @@
         "ai_failed": "the AI could not produce a reply",
         "message_limit": "the AI reached its message limit for this conversation"
       },
-      "moved_to_whatsapp": "The conversation moved to WhatsApp"
+      "moved_to_whatsapp": "The conversation moved to WhatsApp",
+      "team_question": "An open question for the team: {teamQuestion}",
+      "team_question_bare": "An open question for the team"
     },
     "reaction": {
       "removedBy": {

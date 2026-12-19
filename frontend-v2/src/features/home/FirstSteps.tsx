@@ -284,8 +284,16 @@ function StepAction({
 /** "After you hire your first AI employee." - a sentence per blocker. */
 function afterStep(id: string, t: Translate): string {
   const key = stepCopyKey(id);
-  return key ? t(`step.${key}.after`) : t('blockedBy', { step: id });
+  if (key && !NO_AFTER.has(key)) return t(`step.${key}.after`);
+  // A step with no "after" line of its own is named by its title, never its id.
+  return t('blockedBy', { step: key ? t(`step.${key}.title`) : id });
 }
+
+/**
+ * Steps that never hold another back, so they have no "After you..." line:
+ * complete_business_details never gates anything (Backend ea46cc593).
+ */
+const NO_AFTER: ReadonlySet<string> = new Set(['complete_business_details']);
 
 function stepTitle(id: string, t: Translate): string {
   const key = stepCopyKey(id);

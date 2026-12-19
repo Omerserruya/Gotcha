@@ -6,7 +6,7 @@ import { TenantGateNotice } from '@/features/tenant-gate/TenantGateNotice';
 import { ActivityCard } from './ActivityCard';
 import { CommandSurface } from './CommandSurface';
 import { HomeConversation } from './HomeConversation';
-import { QuotaAlerts } from './QuotaAlerts';
+import { SystemAlerts } from './SystemAlerts';
 import { loadAnswerWords } from './load-answer-words';
 import { FirstSteps } from './FirstSteps';
 import { homeFace } from './first-steps';
@@ -39,10 +39,13 @@ import { WorthKnowing } from './WorthKnowing';
 export async function HomeScreen({
   ask = '',
   setupCallUrl = null,
+  canFixSystems = true,
 }: {
   readonly ask?: string;
   /** `SETUP_CALL_URL`, read by the page; null when unset. */
   readonly setupCallUrl?: string | null;
+  /** integrations:connections:connect, read by the page; true when unknown. */
+  readonly canFixSystems?: boolean;
 } = {}) {
   const t = await getTranslations('home');
   const format = await getFormatter();
@@ -66,7 +69,7 @@ export async function HomeScreen({
     presence,
     gate,
     open,
-    quotaPaused,
+    systemAlerts,
   } = await loadHomeData();
   /*
    * ★ ONE PERSON (Omer, 2026-11-15): the strip, the backlog sentence and the
@@ -116,7 +119,7 @@ export async function HomeScreen({
           }
         />
 
-        <QuotaAlerts paused={quotaPaused} />
+        <SystemAlerts alerts={systemAlerts} canFix={canFixSystems} />
 
         <header className={styles.greeting}>
           <Text role="serifInline" tone="subtle" as="p">

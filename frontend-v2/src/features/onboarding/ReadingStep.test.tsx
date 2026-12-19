@@ -12,6 +12,9 @@ const { scan, router } = vi.hoisted(() => ({
   router: { push: vi.fn(), replace: vi.fn() },
 }));
 vi.mock('./scan-actions', () => scan);
+/* PARTIAL's form writes through /learned. Mocked: nothing is written. */
+const learned = vi.hoisted(() => ({ addPolicy: vi.fn(), editLearned: vi.fn() }));
+vi.mock('./learned-actions', () => learned);
 const stepSave = vi.hoisted(() => ({ saveStep: vi.fn(async () => true) }));
 vi.mock('./step-actions', () => stepSave);
 vi.mock('@/i18n/navigation', () => ({
@@ -282,5 +285,69 @@ describe('★★ reading the site, as it really goes', () => {
     const a = event(1, 'job.started', { domain: 'https://a.co' });
     const b = event(2, 'sitemap.reading');
     expect(mergeEvents([a] as never, [a, b] as never).map((e) => e.seq)).toEqual([1, 2]);
+  });
+});
+
+describe('★★ PARTIAL: finished, with what it could not read', () => {
+  const partial = (gaps: unknown = [{ field: 'policies', reason: 'site_blocked' }]) =>
+    job({ status: 'PARTIAL', stage: null, gaps, found: { platform: 'shopify', blocked: true } });
+
+  it('★★ stops polling and never moves on by itself', async () => {
+    show(partial());
+    await tick(POLL_MS * 5 + ADVANCE_MS);
+    expect(scan.readScan).not.toHaveBeenCalled();
+    expect(router.push).not.toHaveBeenCalled();
+    expect(stepSave.saveStep).not.toHaveBeenCalled();
+  });
+
+  it('★★ was polling: the read that says PARTIAL is the last one', async () => {
+    scan.readScan.mockResolvedValue({ ok: true, job: partial() });
+    show(job());
+    await tick();
+    expect(scan.readScan).toHaveBeenCalledTimes(1);
+    await tick(POLL_MS * 5);
+    expect(scan.readScan).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('fill-missing')).toBeInTheDocument();
+  });
+
+  it('past tense, the partial line, the form; the blocked note once, in the form', () => {
+    show(partial());
+    expect(screen.getByTestId('reading-title')).toHaveTextContent(/^We read avivco\.il/);
+    expect(screen.getByTestId('reading-stage')).toHaveTextContent(
+      'Almost done. A few details are missing',
+    );
+    expect(screen.getByTestId('fill-gap-policies')).toHaveTextContent(
+      /blocked our automatic reading/,
+    );
+    expect(screen.queryByTestId('reading-blocked')).toBeNull();
+    expect(screen.queryByTestId('reading-stopped')).toBeNull();
+  });
+
+  it('★ Skip goes on to systems, saved; Try reading again resumes the job', async () => {
+    scan.retryScan.mockResolvedValue(true);
+    show(partial());
+    expect(screen.getByTestId('fill-skip')).toHaveAttribute('href', String(nextStep(false)));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('reading-retry'));
+    });
+    expect(scan.retryScan).toHaveBeenCalledTimes(1);
+  });
+
+  it('★ saved: the step is saved, then systems', async () => {
+    learned.addPolicy.mockResolvedValue({ ok: true, learned: {} });
+    show(partial());
+    fireEvent.change(screen.getByTestId('fill-returns'), { target: { value: '30 days' } });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('fill-save'));
+    });
+    await tick(0);
+    expect(stepSave.saveStep).toHaveBeenCalledWith('systems');
+    expect(router.push).toHaveBeenCalledWith(nextStep(false));
+  });
+
+  it('PARTIAL with no gap this build can name: the way on, never an empty panel', () => {
+    show(partial([{ field: 'hours', reason: 'not_found' }]));
+    expect(screen.queryByTestId('fill-missing')).toBeNull();
+    expect(screen.getByTestId('reading-next')).toBeInTheDocument();
   });
 });

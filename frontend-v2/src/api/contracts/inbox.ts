@@ -924,6 +924,12 @@ export const messageSchema = z.object({
        */
       noPersonAlert: z.string().optional().catch(undefined),
       /**
+       * `team_question`: the one question GOTCHA could not answer and put to
+       * the team (Backend 4c7519c16, the AI's own words). Read through
+       * `teamQuestionOf`.
+       */
+      teamQuestion: z.string().optional().catch(undefined),
+      /**
        * Why a send failed (Backend 47e376a4): `{ channel, phase, type,
        * message, retryable, at }`, written by the outgoing worker and the flow
        * executor. `type` (`TEMPLATE_REQUIRED`, `REPLY_WINDOW_CLOSED`) and, on
@@ -1289,6 +1295,12 @@ export const SYSTEM_EVENTS = [
    * reported a damaged item, nobody takes it, the AI keeps answering. Its kind is `noPersonAlert`.
    */
   'handover_unavailable',
+  /*
+   * GOTCHA asked the team one question it could not answer (Backend 4c7519c16,
+   * team-question-alert.ts). It never assigns and never hands over: the AI
+   * keeps answering. The question is `teamQuestion`.
+   */
+  'team_question',
 ] as const;
 export type SystemEvent = (typeof SYSTEM_EVENTS)[number];
 
@@ -1366,6 +1378,12 @@ export function noPersonAlertOf(message: InboxMessage): NoPersonAlert | null {
   return kind && (NO_PERSON_ALERTS as readonly string[]).includes(kind)
     ? (kind as NoPersonAlert)
     : null;
+}
+
+/** `team_question`'s question, trimmed, or null when it carries none. */
+export function teamQuestionOf(message: InboxMessage): string | null {
+  const question = message.metadata?.teamQuestion?.trim();
+  return question ? question : null;
 }
 
 /* ── Reactions, inbound only, because outbound does not exist ────────────── */

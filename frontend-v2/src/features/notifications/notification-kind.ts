@@ -11,6 +11,7 @@ const DECISION = new Set(['tool.approval_required', 'conversation.escalated']);
 const BROKEN = new Set([
   'tool.action_failed',
   'integration.check_failed',
+  'integration.alert',
   'payment.failed',
   'credit.exhausted',
   'credit.auto_purchase_failed',

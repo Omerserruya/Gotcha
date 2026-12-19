@@ -36,6 +36,11 @@ const DESTINATIONS: Record<string, string | null> = {
   approval_limits: '/studio/capabilities',
   test_conversation: null,
   invite_team: '/settings/people',
+  /*
+   * After a PARTIAL scan, admins only, never gates Go live (Backend
+   * ea46cc593): the same form the scan showed, on Knowledge.
+   */
+  complete_business_details: '/studio/knowledge?fill=business',
 };
 
 /** Steps with their own wording. An unrecognised id is shown, never hidden. */

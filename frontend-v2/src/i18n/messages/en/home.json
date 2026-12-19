@@ -383,6 +383,11 @@
         "body": "The people who will take over when GOTCHA hands a conversation across.",
         "action": "Invite",
         "after": "After you invite your team."
+      },
+      "complete_business_details": {
+        "title": "Add your policies and contact details",
+        "body": "GOTCHA couldn't find them on your site, and without them it can't answer about returns, shipping or how to reach you.",
+        "action": "Add them"
       }
     },
     "noScreen": "No screen sets this yet.",

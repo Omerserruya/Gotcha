@@ -31,6 +31,20 @@ export const ACTION_KINDS = [
   'order_action',
   'lookup',
   'tool',
+  /*
+   * Proposed to Backend 2026-12-15 (Supervisor routes it), built ahead on
+   * fixtures: until the route sends them, none of these arrive and nothing
+   * changes on screen.
+   * - team_question: the system row GOTCHA wrote (4c7519c16); detail.question.
+   * - tag_added: from conversation_tags / contact_tags (Backend, 2026-12-15);
+   *   detail.tag, and detail.byName when a person added it. Always done.
+   * - card_sent: GOTCHA's OUTBOUND card message (messageType = the card
+   *   type). Always done.
+   * `handover` also gains rows from the handover table: detail.handoverTo, detail.toName.
+   */
+  'team_question',
+  'tag_added',
+  'card_sent',
 ] as const;
 export type ActionKind = (typeof ACTION_KINDS)[number];
 
@@ -46,6 +60,21 @@ export type ActionStatus = (typeof ACTION_STATUSES)[number];
 
 export const SUMMARY_STATUSES = ['running', 'done', 'failed'] as const;
 export type SummaryStatus = (typeof SUMMARY_STATUSES)[number];
+
+/** Backend's handler values (handover table `toHandler`). */
+export const HANDOVER_TARGETS = ['human', 'ai_agent', 'flow'] as const;
+
+const EMPTY_DETAIL = {
+  title: null,
+  dueAt: null,
+  scheduledAt: null,
+  statusTo: null,
+  question: null,
+  tag: null,
+  byName: null,
+  handoverTo: null,
+  toName: null,
+};
 
 const isoOrNull = z.string().min(1).nullable().catch(null).default(null);
 
@@ -85,9 +114,22 @@ export const conversationActionSchema = z.object({
       dueAt: isoOrNull,
       scheduledAt: isoOrNull,
       statusTo: z.string().nullable().catch(null).default(null),
+      /** team_question: the AI's question, in its own words. */
+      question: z.string().nullable().catch(null).default(null),
+      /** tag_added: the tag's name as the workspace wrote it. */
+      tag: z.string().nullable().catch(null).default(null),
+      /**
+       * tag_added: the team member who added it (conversation_tags /
+       * contact_tags `added_by`, resolved to a name). `null` when GOTCHA added it.
+       */
+      byName: z.string().nullable().catch(null).default(null),
+      /** handover: who it went to. Unknown → null, drawn as the bare "Handed over". */
+      handoverTo: z.enum(HANDOVER_TARGETS).nullable().catch(null).default(null),
+      /** handover to a person: that person's name. */
+      toName: z.string().nullable().catch(null).default(null),
     })
-    .catch({ fields: [], title: null, dueAt: null, scheduledAt: null, statusTo: null })
-    .default({ fields: [], title: null, dueAt: null, scheduledAt: null, statusTo: null }),
+    .catch(() => ({ ...EMPTY_DETAIL, fields: [] }))
+    .default(() => ({ ...EMPTY_DETAIL, fields: [] })),
   /** A machine code for skipped, failed or awaiting rows. Rendered through a lookup, never verbatim. */
   reason: z.string().nullable().catch(null).default(null),
   /**
@@ -96,6 +138,11 @@ export const conversationActionSchema = z.object({
    * carries none.
    */
   approvalId: z.string().min(1).nullable().catch(null).default(null),
+  /**
+   * Proposed (2026-12-15): who approved or rejected it. A decided request's
+   * row already turns done/running/denied; this only names the person.
+   */
+  decidedByName: z.string().min(1).nullable().catch(null).default(null),
   at: z.string().min(1),
 });
 export type ConversationAction = z.infer<typeof conversationActionSchema>;

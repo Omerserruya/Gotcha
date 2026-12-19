@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import customers from '@/i18n/messages/en/customers.json';
+import common from '@/i18n/messages/en/common.json';
 import inbox from '@/i18n/messages/en/inbox.json';
 import heCustomers from '@/i18n/messages/he/customers.json';
 
@@ -50,6 +51,10 @@ const activityT = createTranslator({
 const words: AfterWords = {
   t: (key, values) => (afterT as (k: string, v?: unknown) => string)(key, values),
   activity: (key) => (activityT as (k: string) => string)(key),
+  approval: (key, values) => customers.card.approval[key].replace('{name}', values.name),
+  returnedToAi: inbox.stream.system.returned_to_ai,
+  handedOver: customers.card.handover,
+  fix: common.integrationAlert.fix,
   format: createFormatter({ locale: 'en', timeZone: 'UTC' }),
 };
 
@@ -281,11 +286,272 @@ describe('★★ what happened after a conversation', () => {
       Object.keys(customers.card.after.status).sort(),
     );
     expect(Object.keys(after.kind).sort()).toEqual(Object.keys(customers.card.after.kind).sort());
-    // Every past-tense line has its not-done form, in both languages.
-    expect(Object.keys(after.intent).sort()).toEqual(Object.keys(after.kind).sort());
-    expect(Object.keys(customers.card.after.intent).sort()).toEqual(Object.keys(after.kind).sort());
+    /*
+     * Every past-tense line has its not-done form, in both languages - except
+     * these, named one by one: a question, a hand-over and a sent card only
+     * ever arrive done, and a tag that is not done reads as the live step.
+     */
+    const doneOnly = new Set([
+      'team_question',
+      'team_question_bare',
+      'handoverTo',
+      'tag_added',
+      'tag_addedBy',
+      'card_sent',
+    ]);
+    const needsIntent = Object.keys(after.kind)
+      .filter((k) => !doneOnly.has(k))
+      .sort();
+    expect(Object.keys(after.intent).sort()).toEqual(needsIntent);
+    expect(Object.keys(customers.card.after.intent).sort()).toEqual(needsIntent);
     const dash = new RegExp(`[${String.fromCharCode(0x2013, 0x2014)}]| - `);
     expect(JSON.stringify(after)).not.toMatch(dash);
     expect(JSON.stringify(customers.card.after)).not.toMatch(dash);
+  });
+});
+
+/* Built ahead of Backend (2026-12-15), on fixtures in the shape proposed to them. */
+describe('★★ the team and GOTCHA after the conversation: questions, hand-overs, tags, cards', () => {
+  const FSI = String.fromCharCode(0x2068);
+  const PDI = String.fromCharCode(0x2069);
+  const text = (id: string) =>
+    screen.getByTestId(`after-action-${id}`).querySelector('[class*="afterText"]')?.textContent;
+
+  it('a team question reads with its question, isolated; without one, the line alone', async () => {
+    await draw({
+      summary: null,
+      actions: [
+        action({
+          id: 'q',
+          phase: 'live',
+          kind: 'team_question',
+          labelKey: null,
+          detail: { question: '  Does it come in 44?  ' },
+        }),
+        action({
+          id: 'bare',
+          phase: 'live',
+          kind: 'team_question',
+          labelKey: null,
+          detail: { question: '   ' },
+        }),
+      ],
+    });
+    expect(text('q')).toBe(`An open question for the team: ${FSI}Does it come in 44?${PDI}`);
+    expect(text('bare')).toBe('An open question for the team');
+  });
+
+  it.each([
+    [{ handoverTo: 'human', toName: 'Dana' }, `Handed to ${FSI}Dana${PDI}`],
+    [{ handoverTo: 'human', toName: '  ' }, 'Handed over to the team'],
+    [{ handoverTo: 'ai_agent' }, 'Handed back to the AI'],
+    [{ handoverTo: 'flow' }, 'Handed over'],
+    [{ handoverTo: 'somewhere_new' }, 'Handed over to the team'],
+    [{}, 'Handed over to the team'],
+  ])('a hand-over to %o reads "%s", never a raw handler', async (detail, words) => {
+    await draw({
+      summary: null,
+      actions: [action({ id: 'h', phase: 'live', kind: 'handover', labelKey: null, detail })],
+    });
+    expect(text('h')).toBe(words);
+  });
+
+  it('a tag: by GOTCHA, by a person, and a tag that failed never reads "Tagged"', async () => {
+    await draw({
+      summary: null,
+      actions: [
+        action({ id: 'ai', kind: 'tag_added', labelKey: null, detail: { tag: 'VIP' } }),
+        action({
+          id: 'person',
+          kind: 'tag_added',
+          labelKey: null,
+          detail: { tag: 'VIP', byName: 'Dana' },
+        }),
+        action({
+          id: 'failed',
+          kind: 'tag_added',
+          status: 'failed',
+          labelKey: 'tagging_customer',
+          detail: { tag: 'VIP' },
+        }),
+      ],
+    });
+    expect(text('ai')).toBe(`Tagged: ${FSI}VIP${PDI}`);
+    expect(text('person')).toBe(`Tagged by ${FSI}Dana${PDI}: ${FSI}VIP${PDI}`);
+    expect(text('failed')).not.toMatch(/^Tagged/);
+    expect(text('failed')).toBe(activityT('tagging_customer' as never));
+  });
+
+  it('a product card sent', async () => {
+    await draw({
+      summary: null,
+      actions: [action({ id: 'card', phase: 'live', kind: 'card_sent', labelKey: null })],
+    });
+    expect(text('card')).toBe('Product card sent');
+  });
+
+  it('★ who decided: approved and rejected by name; a pending one shows only its link', async () => {
+    await draw({
+      summary: null,
+      actions: [
+        action({
+          id: 'ok',
+          phase: 'live',
+          kind: 'order_action',
+          labelKey: 'processing_refund',
+          status: 'done',
+          decidedByName: 'Dana',
+        }),
+        action({
+          id: 'run',
+          phase: 'live',
+          kind: 'order_action',
+          labelKey: 'processing_refund',
+          status: 'running',
+          decidedByName: 'Dana',
+        }),
+        action({
+          id: 'no',
+          phase: 'live',
+          kind: 'order_action',
+          labelKey: 'cancelling_order',
+          status: 'denied',
+          reason: 'denied',
+          decidedByName: 'Avi',
+        }),
+        action({
+          id: 'wait',
+          phase: 'live',
+          kind: 'order_action',
+          labelKey: 'processing_refund',
+          status: 'awaiting_approval',
+          approvalId: 'ap1',
+          decidedByName: 'Dana',
+        }),
+        action({
+          id: 'plain',
+          phase: 'live',
+          kind: 'order_action',
+          labelKey: 'processing_refund',
+          status: 'done',
+        }),
+      ],
+    });
+    const chip = (id: string) =>
+      within(screen.getByTestId(`after-action-${id}`)).queryByTestId('after-decided');
+    expect(chip('ok')).toHaveTextContent(/^Approved by Dana$/);
+    expect(chip('run')).toHaveTextContent(/^Approved by Dana$/);
+    expect(chip('no')).toHaveTextContent(/^Rejected by Avi$/);
+    expect(chip('wait')).toBeNull();
+    expect(
+      within(screen.getByTestId('after-action-wait')).getByTestId('after-approval'),
+    ).toHaveAttribute('href', '/approvals?id=ap1');
+    expect(chip('plain')).toBeNull();
+  });
+
+  it('★★ never a dead end: a line a person can fix links to that system; any other failure does not', async () => {
+    await draw({
+      summary: null,
+      actions: [
+        action({
+          id: 'auth',
+          kind: 'crm_update',
+          status: 'failed',
+          reason: 'crm_auth_failed',
+          integration: 'monday',
+        }),
+        action({
+          id: 'none',
+          kind: 'task',
+          status: 'skipped',
+          reason: 'no_crm_connected',
+          integration: 'internal',
+        }),
+        action({
+          id: 'rate',
+          kind: 'crm_update',
+          status: 'failed',
+          reason: 'rate_limited',
+          integration: 'hubspot',
+        }),
+        action({
+          id: 'other',
+          kind: 'crm_update',
+          status: 'failed',
+          reason: 'no_contact',
+          integration: 'hubspot',
+        }),
+        action({
+          id: 'done',
+          kind: 'crm_update',
+          status: 'done',
+          reason: 'crm_auth_failed',
+          integration: 'hubspot',
+        }),
+      ],
+    });
+    const fix = (id: string) =>
+      within(screen.getByTestId(`after-action-${id}`)).queryByTestId('after-fix');
+    expect(fix('auth')).toHaveAttribute('href', '/studio/capabilities?system=monday');
+    expect(fix('auth')).toHaveTextContent(/^Fix it$/);
+    expect(fix('none')).toHaveAttribute('href', '/studio/capabilities?');
+    expect(fix('rate')).toHaveAttribute('href', '/studio/capabilities?system=hubspot');
+    expect(fix('other')).toBeNull();
+    expect(fix('done')).toBeNull();
+  });
+
+  it('★ a viewer who may not reconnect systems: the reason, no link', async () => {
+    const { container } = render(
+      <ConversationAfter
+        conversationId="c1"
+        after={parse({
+          summary: null,
+          actions: [
+            action({
+              id: 'auth',
+              kind: 'crm_update',
+              status: 'failed',
+              reason: 'crm_auth_failed',
+              integration: 'monday',
+            }),
+          ],
+        })}
+        words={{ ...words, fix: null }}
+      />,
+    );
+    expect(within(container).queryByTestId('after-fix')).toBeNull();
+    expect(container.textContent).toContain(customers.card.after.reason.crm_auth_failed);
+  });
+
+  it('a row from before these fields parses as it did', () => {
+    const parsed = parse({
+      summary: null,
+      actions: [action({ id: 'old', kind: 'handover', labelKey: 'handing_to_team' })],
+    });
+    expect(parsed.actions[0]).toMatchObject({
+      kind: 'handover',
+      decidedByName: null,
+      detail: {
+        question: null,
+        tag: null,
+        byName: null,
+        handoverTo: null,
+        toName: null,
+        fields: [],
+      },
+    });
+  });
+
+  it('the Hebrew reads as Omer approved it (2026-12-15)', () => {
+    const kind = heCustomers.card.after.kind as Record<string, string>;
+    expect(kind.handoverTo).toBe('הועבר אל {name}');
+    expect(kind.tag_added).toBe('תויג: {tag}');
+    expect(kind.card_sent).toBe('נשלח כרטיס מוצר');
+    // The inbox's approved line, under its own key here.
+    expect(kind.team_question).toBe('שאלה פתוחה לצוות: {question}');
+    expect(kind.team_question_bare).toBe('שאלה פתוחה לצוות');
+    // tag_addedBy: a PLACEHOLDER until Omer answers; it only has to exist in both.
+    expect(typeof kind.tag_addedBy).toBe('string');
+    expect(typeof (customers.card.after.kind as Record<string, string>).tag_addedBy).toBe('string');
   });
 });

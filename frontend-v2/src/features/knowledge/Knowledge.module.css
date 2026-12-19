@@ -22,6 +22,21 @@
 
   /* The body's column; the bottom row takes what is left of the frame. */
   /* 13f by topic: the topics an import found, waiting - one line that opens them. */
+  /* Home's to-do after a PARTIAL scan, at the top of the screen (2026-12-15). */
+  .fillBusiness {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    max-inline-size: 720px;
+  }
+
+  .fillBusinessTitle {
+    margin: 0;
+    font-size: 16px;
+    font-weight: var(--font-weight-semibold);
+    color: var(--text-primary);
+  }
+
   .importReview {
     align-self: flex-start;
     font-size: var(--font-size-meta);

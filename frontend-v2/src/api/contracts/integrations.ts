@@ -284,6 +284,46 @@ export function isQuotaExceeded(
   );
 }
 
+/**
+ * `GET /api/integrations/health` (Backend, 2026-12-15) - `{ data: { items } }`.
+ *
+ *   auth     the connection is ERROR: credentials refused.
+ *   quota    the provider's plan limit (`[QUOTA_EXCEEDED]`), until a success.
+ *   failing  5+ errored calls in the window, at least half of its calls.
+ *
+ * Worst first, one item per connection, never a DISCONNECTED one. `key` is
+ * the identity (`integration:<id>`): two connections of one provider share a
+ * slug, so nothing merges by slug.
+ *
+ * ★ An item the screen cannot read is dropped ALONE. A kind added later, or one
+ *   bad row, must not take every other alert down with it - which is what a
+ *   strict array would do, and a missed alert is the failure this exists for.
+ */
+export const HEALTH_KINDS = ['auth', 'quota', 'failing'] as const;
+export type HealthKind = (typeof HEALTH_KINDS)[number];
+
+const healthItemSchema = z.looseObject({
+  key: z.string().min(1),
+  slug: z.string().min(1),
+  name: z.string().catch(''),
+  kind: z.enum(HEALTH_KINDS),
+  failures: z.number().int().nonnegative().catch(0),
+  windowHours: z.number().positive().catch(6),
+});
+
+export const integrationHealthSchema = z.looseObject({
+  items: z
+    .array(z.unknown())
+    .catch([])
+    .transform((items) =>
+      items.flatMap((item) => {
+        const parsed = healthItemSchema.safeParse(item);
+        return parsed.success ? [parsed.data] : [];
+      }),
+    ),
+});
+export type IntegrationHealthItem = z.infer<typeof healthItemSchema>;
+
 // ── Tool policy, which is a second read and the authoritative one ────
 
 /**

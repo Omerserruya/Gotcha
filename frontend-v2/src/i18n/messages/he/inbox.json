@@ -44,7 +44,9 @@
         "ai_failed": "ה‑AI לא הצליח לענות",
         "message_limit": "ה‑AI הגיע למגבלת ההודעות בשיחה הזו"
       },
-      "moved_to_whatsapp": "השיחה עברה ל‑WhatsApp"
+      "moved_to_whatsapp": "השיחה עברה ל‑WhatsApp",
+      "team_question": "שאלה פתוחה לצוות: {teamQuestion}",
+      "team_question_bare": "שאלה פתוחה לצוות"
     },
     "reaction": {
       "removedBy": {

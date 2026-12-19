@@ -997,6 +997,34 @@
     white-space: pre-line;
   }
 
+  /* A PARTIAL scan's missing details, given in place under the feed (2026-12-15). */
+  .fill {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 16px;
+    border: 1px solid var(--border-default);
+    border-radius: 12px;
+    background-color: var(--panel-base);
+  }
+
+  .fillWhy {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: 14px;
+    color: var(--text-primary);
+  }
+
+  .fillContact {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+    gap: 12px;
+  }
+
   /* The add-from-what-you-have form, at the end of the policies card. */
   .addMissing {
     display: flex;

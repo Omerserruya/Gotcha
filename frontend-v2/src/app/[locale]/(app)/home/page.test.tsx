@@ -10,6 +10,11 @@ vi.mock('@/features/notifications/NotificationsPanel', () => ({ NotificationsPan
 vi.mock('server-only', () => ({}));
 const env = vi.hoisted(() => ({ SETUP_CALL_URL: undefined as string | undefined }));
 vi.mock('@/config/env.server', () => ({ serverEnv: () => env }));
+type Perms = { permissions: string[]; roleKey?: string; status: string };
+const perms = vi.hoisted(() => ({
+  value: { permissions: ['integrations:connections:connect'], status: 'loaded' } as Perms,
+}));
+vi.mock('@/shell/load-permissions', () => ({ loadPermissions: async () => perms.value }));
 
 function find<P>(node: ReactNode, type: unknown): P | null {
   if (Array.isArray(node)) {
@@ -75,5 +80,29 @@ describe('★ 01c - "Book a setup call" comes from SETUP_CALL_URL, server side',
     env.SETUP_CALL_URL = undefined;
     const unset = await Page({ searchParams: Promise.resolve({}) });
     expect(JSON.stringify(unset)).not.toContain('cal.example');
+  });
+});
+
+describe('★★ integration alerts go to whoever can fix them (12-15)', () => {
+  const canFix = async (value: Perms) => {
+    perms.value = value;
+    return find<{ canFixSystems: boolean }>(await page(), HomeScreen)?.canFixSystems;
+  };
+
+  it('★★ connect held: shown; not held: hidden', async () => {
+    expect(
+      await canFix({ permissions: ['integrations:connections:connect'], status: 'loaded' }),
+    ).toBe(true);
+    expect(await canFix({ permissions: ['integrations:connections:read'], status: 'loaded' })).toBe(
+      false,
+    );
+  });
+
+  it('★ a system admin holds it', async () => {
+    expect(await canFix({ permissions: [], roleKey: 'system_admin', status: 'loaded' })).toBe(true);
+  });
+
+  it('★★ unknown permissions: shown, never silently hidden', async () => {
+    expect(await canFix({ permissions: [], status: 'unavailable' })).toBe(true);
   });
 });

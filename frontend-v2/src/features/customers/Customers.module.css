@@ -2669,6 +2669,20 @@
     text-decoration: none;
   }
 
+  /* A failed line's way to the system's page: the card's own "open" link, smaller. */
+  .afterFix {
+    flex: none;
+    font-size: 11px;
+    color: var(--text-primary);
+    text-decoration: none;
+    border-block-end: 1px solid var(--border-emphasis);
+  }
+
+  .afterFix:focus-visible {
+    outline: var(--border-width-thick) solid var(--border-focus);
+    outline-offset: 2px;
+  }
+
   .afterMore > summary {
     inline-size: fit-content;
     font-size: 11px;

@@ -7,6 +7,7 @@ import {
   senderLabel,
   renderableType,
   systemEventOf,
+  teamQuestionOf,
   unsupportedType,
   type InboxMessage,
   deliveryOf,
@@ -612,6 +613,13 @@ function systemDivider(
           reason: t(`stream.system.reason.${reason}`),
         })
       : t('stream.system.ai_bot_escalation');
+  }
+  if (event === 'team_question') {
+    const question = teamQuestionOf(message);
+    // Isolated: the AI's question may be in either language, inside our sentence.
+    return question
+      ? t('stream.system.team_question', { teamQuestion: `\u2068${question}\u2069` })
+      : t('stream.system.team_question_bare');
   }
   if (event === 'handover_unavailable') {
     const kind = noPersonAlertOf(message);

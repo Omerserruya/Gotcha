@@ -912,7 +912,7 @@ export const onboardingEndpoints = {
    * reading, systems, channels, live, done.
    */
   step: () => endpoint('/api/onboarding/step'),
-  /** POST - resumes a FAILED or STALLED job; 409 JOB_COMPLETE. */
+  /** POST - resumes a FAILED, STALLED or PARTIAL job; 409 JOB_COMPLETE. */
   discoverRetry: () => endpoint('/api/onboarding/discover/retry'),
   /** GET → what was learned; PATCH `{ section, id?, value? | remove }` → the same, updated. 404 NOT_LEARNED. */
   learned: () => endpoint('/api/onboarding/learned'),
@@ -1057,6 +1057,11 @@ export type ConnectFlow = (typeof CONNECT_FLOWS)[number];
 
 export const integrationEndpoints = {
   list: () => endpoint('/api/integrations'),
+  /**
+   * The connections that need someone (Backend, 2026-12-15): auth, quota or
+   * failing, worst first, one per connection. `{ data: { items } }`.
+   */
+  health: () => endpoint('/api/integrations/health'),
   detail: (slug: string) => endpoint('/api/integrations/{slug}', { slug }),
   tools: (slug: string) => endpoint('/api/integrations/{slug}/tools', { slug }),
   /**

@@ -428,7 +428,13 @@
         "followup_scheduledAt": "תוזמנה הודעת המשך ליום {date} בשעה {time}",
         "status_change": "סטטוס הליד עודכן",
         "status_changeTo": "סטטוס הליד עודכן: {status}",
-        "handover": "השיחה הועברה לצוות"
+        "handover": "השיחה הועברה לצוות",
+        "team_question": "שאלה פתוחה לצוות: {question}",
+        "team_question_bare": "שאלה פתוחה לצוות",
+        "handoverTo": "הועבר אל {name}",
+        "tag_added": "תויג: {tag}",
+        "card_sent": "נשלח כרטיס מוצר",
+        "tag_addedBy": "תויג על ידי {name}: {tag}"
       },
       "intent": {
         "crm_update": "עדכון הליד",
