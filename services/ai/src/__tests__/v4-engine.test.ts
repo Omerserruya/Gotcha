@@ -11,7 +11,11 @@ vi.mock("@chatcenter/shared", async (orig) => ({
   prisma: {
     conversation: { findFirst: vi.fn(async () => ({ id: "c1", tenantId: "t1", channel: "WHATSAPP", customerExternalId: "972500000000", aiAgentId: "a1", channelAccountId: "ch1", ...H.conv })) },
     aIAgent: { findUnique: vi.fn(async () => ({ id: "a1", tenantId: "t1", name: "Noa", role: "sales", model: null, status: "ACTIVE", ...H.agent })) },
-    message: { findMany: vi.fn(async () => H.history.filter((m) => m.direction === "INBOUND").slice(-1)) },
+    message: { findMany: vi.fn(async (a: any) => {
+      if (a?.where?.id?.in) return H.history.filter((m) => a.where.id.in.includes(m.id));
+      const lte = a?.where?.createdAt?.lte ? new Date(a.where.createdAt.lte).getTime() : Infinity;
+      return H.history.filter((m) => new Date(m.createdAt).getTime() <= lte).slice().reverse();
+    }) },
     tenantIntegration: { findMany: vi.fn(async () => []) },
     contact: { findFirst: vi.fn(async () => ({ id: "ct1", name: "Dana" })) },
     businessPolicy: { findUnique: vi.fn(async () => null) },
@@ -27,7 +31,7 @@ vi.mock("../services/reply-engine/skills", async (orig) => ({ ...((await orig())
 vi.mock("../services/business-language", () => ({ businessLanguage: async () => "he" }));
 vi.mock("../services/connectors/integration-framework", () => ({ executeAdapterTool: vi.fn(), registerAdapter: vi.fn() }));
 
-import { runV4Turn, resultCount } from "../services/reply-engine/v4/engine";
+import { runV4Turn, resultCount, cutAt } from "../services/reply-engine/v4/engine";
 import { runV4Shadow } from "../services/reply-engine/v4/route";
 import { FAILURE_LINE, SAFE_LINE } from "../services/reply-engine/v4/copy";
 
@@ -52,8 +56,9 @@ function deps(gen: any[], extra: any = {}) {
 }
 const turn = (d: any, mode: "shadow" | "on" = "shadow") => runV4Turn({ tenantId: "t1", conversationId: "c1", inboundIds: ["m1"], turnId: "tu1", mode }, d);
 
+const T0 = Date.parse("2026-12-17T08:56:00Z");
 beforeEach(() => {
-  H.history = [{ id: "m1", direction: "INBOUND", body: "כמה עולה מגבת חוף?", messageType: "text", metadata: {} }];
+  H.history = [{ id: "m1", direction: "INBOUND", body: "כמה עולה מגבת חוף?", messageType: "text", metadata: {}, createdAt: new Date(T0) }];
   H.agent = {}; H.conv = {}; H.audits = [];
 });
 
@@ -74,7 +79,7 @@ describe("v4 engine", () => {
   });
 
   it("a damaged item the model answered is handed over (rewritten by the model, details kept)", async () => {
-    H.history = [{ id: "m1", direction: "INBOUND", body: "ההזמנה הגיעה שבורה", messageType: "text", metadata: {} }];
+    H.history = [{ id: "m1", direction: "INBOUND", body: "ההזמנה הגיעה שבורה", messageType: "text", metadata: {}, createdAt: new Date(T0) }];
     const d = deps([respond({ reply: "אוי, מצטערים!", status: "resolved" }), respond({ reply: "מצטערים מאוד! מעבירה לצוות, יחזרו אלייך היום.", status: "handoff", handoff_reason: "damage", handoff_details: "הזמנה הגיעה שבורה" }, "r2")]);
     const r = await turn(d);
     expect(r.status).toBe("handoff");
@@ -101,7 +106,7 @@ describe("v4 engine", () => {
 
   it("a paused employee sends nothing and calls no model", async () => {
     H.agent = { status: "PAUSED" };
-    H.history = [{ id: "m1", direction: "INBOUND", body: "❤️", messageType: "text", metadata: {} }];
+    H.history = [{ id: "m1", direction: "INBOUND", body: "❤️", messageType: "text", metadata: {}, createdAt: new Date(T0) }];
     const d = deps([]);
     const r = await turn(d);
     expect(r.trace).toMatchObject({ outcome: "silent", silentReason: "agent_paused" });
@@ -122,14 +127,14 @@ describe("v4 engine", () => {
 
   it("one model failure is retried and the turn answers", async () => {
     const d = deps([new Error("timeout"), respond({ reply: "היי! במה אפשר לעזור?" })]);
-    H.history = [{ id: "m1", direction: "INBOUND", body: "היי", messageType: "text", metadata: {} }];
+    H.history = [{ id: "m1", direction: "INBOUND", body: "היי", messageType: "text", metadata: {}, createdAt: new Date(T0) }];
     const r = await turn(d);
     expect(r.trace.outcome).toBe("answered");
     expect((r.trace as any).modelRetry).toContain("timeout");
   });
 
   it("search first: an owner question with no search is sent back once", async () => {
-    H.history = [{ id: "m1", direction: "INBOUND", body: "המוצר כשר?", messageType: "text", metadata: {} }];
+    H.history = [{ id: "m1", direction: "INBOUND", body: "המוצר כשר?", messageType: "text", metadata: {}, createdAt: new Date(T0) }];
     const d = deps([
       respond({ reply: "אבדוק", owner_question: "כשר?" }),
       toolCall("search_knowledge", { query: "כשרות" }, "t2"),
@@ -142,7 +147,7 @@ describe("v4 engine", () => {
   });
 
   it("thanks never hands over and never waits", async () => {
-    H.history = [{ id: "m1", direction: "INBOUND", body: "תודה רבה!", messageType: "text", metadata: {} }];
+    H.history = [{ id: "m1", direction: "INBOUND", body: "תודה רבה!", messageType: "text", metadata: {}, createdAt: new Date(T0) }];
     const d = deps([respond({ reply: "בשמחה!", status: "handoff", awaiting_customer: true })]);
     const r = await turn(d);
     expect(r.status).not.toBe("handoff");
@@ -158,7 +163,7 @@ describe("v4 engine", () => {
   });
 
   it("a failed search is retried once, and its \"not carried\" fails the guard", async () => {
-    H.history = [{ id: "m1", direction: "INBOUND", body: "יש מסכת שנורקל?", messageType: "text", metadata: {} }];
+    H.history = [{ id: "m1", direction: "INBOUND", body: "יש מסכת שנורקל?", messageType: "text", metadata: {}, createdAt: new Date(T0) }];
     const d = deps([toolCall("woocommerce.list_products", { query: "מסכת שנורקל" }), respond({ reply: "אין לנו מסכות שנורקל", claims: [{ kind: "not_carried", value: "אין לנו", sourceId: "tool:1" }] }), respond({ reply: "לא הצלחתי לבדוק כרגע, אבדוק ואחזור.", owner_question: "יש מסכת שנורקל?", commitments: [{ kind: "follow_up", text: "אבדוק ואחזור", dueAt: null, backedBy: "owner_question" }] }, "r3")], { toolFail: true });
     const r = await turn(d);
     expect(d.runTools).toHaveBeenCalledTimes(2);
@@ -173,6 +178,29 @@ describe("v4 engine", () => {
     await runV4Shadow({ tenantId: "t1", conversationId: "c1", inboundIds: ["m1"], turnId: "tu1", v3: null }, d);
     expect(d.generate).not.toHaveBeenCalled();
     expect(d.audit).not.toHaveBeenCalled();
+  });
+
+  it("the shadow never sees v3's reply or a later message: history is cut at the turn's inbound", async () => {
+    H.history = [
+      { id: "m0", direction: "OUTBOUND", body: "היי! איך אפשר לעזור?", messageType: "text", metadata: {}, createdAt: new Date(T0 - 60_000) },
+      { id: "m1", direction: "INBOUND", body: "יש מגבות חוף?", messageType: "text", metadata: {}, createdAt: new Date(T0) },
+      { id: "m2", direction: "OUTBOUND", body: "V3 REPLY: כן, יש!", messageType: "text", metadata: {}, createdAt: new Date(T0 + 5_000) },
+      { id: "m3", direction: "INBOUND", body: "LATER: ובכחול?", messageType: "text", metadata: {}, createdAt: new Date(T0 + 30_000) },
+    ];
+    const d = deps([respond({ reply: "בודקת!" })]);
+    await turn(d);
+    const msgs: any[] = d.generate.mock.calls[0][0].messages;
+    const all = JSON.stringify(msgs);
+    expect(msgs.at(-1)).toEqual({ role: "user", content: "יש מגבות חוף?" });
+    expect(all).not.toContain("V3 REPLY");
+    expect(all).not.toContain("LATER");
+    expect(all).toContain("היי! איך אפשר לעזור?");
+  });
+
+  it("cutAt keeps rows up to the cut, same instant by id", () => {
+    const t = new Date(T0);
+    const rows = [{ id: "b", createdAt: t }, { id: "a", createdAt: t }, { id: "c", createdAt: t }, { id: "z", createdAt: new Date(T0 - 1) }];
+    expect(cutAt(rows, { id: "b", createdAt: t }).map((r) => r.id)).toEqual(["z", "a", "b"]);
   });
 
   it("counts search results", () => {

@@ -7,7 +7,10 @@ import type { V4Mode } from "./contract";
  */
 export function v4Mode(tenantId: string, env: NodeJS.ProcessEnv = process.env): V4Mode {
   const raw = String(env.ENGINE_V4 ?? "").trim().toLowerCase();
-  const mode: V4Mode = raw === "shadow" ? "shadow" : raw === "on" ? "on" : "off";
+  // "on" needs a second, deliberate switch in this build (ENGINE_V4_ALLOW_ON=1): a typo never makes v4 answer
+  // customers before the eval gate and Omer's word. Without it, "on" is off.
+  const allowOn = String(env.ENGINE_V4_ALLOW_ON ?? "").trim() === "1";
+  const mode: V4Mode = raw === "shadow" ? "shadow" : raw === "on" && allowOn ? "on" : "off";
   if (mode === "off") return "off";
   const list = String(env.ENGINE_V4_TENANTS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
   if (!list.length) return "off";

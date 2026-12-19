@@ -125,6 +125,27 @@ export class ModelFailure extends Error {
   constructor(message: string, public attempts: number, public locale: "he" | "en", public incoming: string) { super(message); this.name = "ModelFailure"; }
 }
 
+/**
+ * The conversation up to and including the turn's newest inbound row (createdAt, then id), oldest first, at most 30.
+ * Nothing after it: not v3's reply to the same turn, not a later customer message.
+ */
+export async function historyUpTo(tenantId: string, conversationId: string, cut: { id: string; createdAt: Date | string }): Promise<any[]> {
+  const at = new Date(cut.createdAt);
+  const rows: any[] = await prisma.message.findMany({
+    where: { tenantId, conversationId, createdAt: { lte: at } },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 40,
+  });
+  return withDeletedRedacted(cutAt(rows, cut)).slice(-30);
+}
+
+/** Rows at or before the cut (same createdAt: an id after the cut's is later), oldest first. */
+export function cutAt<T extends { id: string; createdAt: Date | string }>(rows: T[], cut: { id: string; createdAt: Date | string }): T[] {
+  const t = new Date(cut.createdAt).getTime();
+  return rows
+    .filter((m) => { const mt = new Date(m.createdAt).getTime(); return mt < t || (mt === t && String(m.id) <= String(cut.id)); })
+    .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime() || String(a.id).localeCompare(String(b.id)));
+}
+
 class V4Aborted extends Error { constructor() { super("v4 turn aborted"); this.name = "AbortError"; } }
 
 export async function runV4Turn(input: V4TurnInput, depsIn: Partial<V4Deps> = {}): Promise<V4TurnResult> {
@@ -198,15 +219,18 @@ async function runTurn(input: V4TurnInput, d: V4Deps, trace: V4Trace, lane: Stat
     trace.silentReason = config.status === "PAUSED" ? "agent_paused" : `agent_${String(config.status).toLowerCase()}`;
     return;
   }
-  const [state, history, company, policyRow, contact, picked, hours, handover, stores] = await Promise.all([
+  // The turn's own inbound rows first: the history is cut at the newest of them (Supervisor 12-19, the shadow
+  // blocker): the shadow starts after v3 answered, and v3's reply or a later message must never be in v4's prompt.
+  const picked: any[] = input.inboundIds.length
+    ? await prisma.message.findMany({ where: { tenantId: input.tenantId, conversationId: input.conversationId, id: { in: input.inboundIds } }, orderBy: [{ createdAt: "asc" }, { id: "asc" }], select: { id: true, direction: true, body: true, messageType: true, mediaUrl: true, metadata: true, createdAt: true } }).then((r: any[]) => withDeletedRedacted(r))
+    : [];
+  const cut = picked.length ? picked[picked.length - 1] : null;
+  const [state, history, company, policyRow, contact, hours, handover, stores] = await Promise.all([
     loadState(input.tenantId, input.conversationId, lane).catch(() => null as any),
-    loadRecentHistory<any>(input.tenantId, input.conversationId, 30),
+    cut ? historyUpTo(input.tenantId, input.conversationId, cut) : loadRecentHistory<any>(input.tenantId, input.conversationId, 30),
     getCompanyContext(input.tenantId).catch(() => null),
     Promise.resolve((prisma as any).businessPolicy?.findUnique?.({ where: { tenantId: input.tenantId }, select: { data: true } })).catch(() => null),
     prisma.contact.findFirst({ where: { tenantId: input.tenantId, channel: conversation.channel, externalId: conversation.customerExternalId }, select: { id: true, name: true } as any }).catch(() => null),
-    input.inboundIds.length
-      ? prisma.message.findMany({ where: { tenantId: input.tenantId, conversationId: input.conversationId, id: { in: input.inboundIds } }, orderBy: { createdAt: "asc" }, select: { id: true, direction: true, body: true, messageType: true, mediaUrl: true, metadata: true } }).then((r: any[]) => withDeletedRedacted(r))
-      : Promise.resolve([] as any[]),
     d.hours(input.tenantId).catch(() => null),
     d.handoverMode(input.tenantId, conversation.channelAccountId ?? null).catch(() => null),
     prisma.tenantIntegration.findMany({ where: { tenantId: input.tenantId, status: "CONNECTED", integration: { slug: { in: ["shopify", "woocommerce"] } } }, select: { integration: { select: { slug: true } } } }).catch(() => [] as any[]),
@@ -276,8 +300,9 @@ async function runTurn(input: V4TurnInput, d: V4Deps, trace: V4Trace, lane: Stat
     docs,
     edgeNote: smallTalk ? `# This message\nThe customer's message is ${smallTalk === "thanks" ? "a thanks" : smallTalk === "emoji" ? "only emoji" : smallTalk === "story_mention" ? "a story mention" : "a greeting"}${bye ? " / a goodbye" : ""}: answer briefly and warmly; never hand over.` : null,
   });
-  const chat = historyToChat(history as any[]).slice(-12);
-  if (chat.at(-1)?.role === "user") chat.pop();
+  // The turn's own rows go in once, as the last user message (incoming); the history before them is the chat.
+  const turnIds = new Set(rows.map((m) => String(m.id)));
+  const chat = historyToChat((history as any[]).filter((m) => !turnIds.has(String(m.id)))).slice(-12);
   const messages: any[] = [{ role: "system", content: system }, ...chat, { role: "system", content: context }, { role: "user", content: incoming || "(no text)" }];
   const tools = [...surface.tools.filter((t: any) => !["respond", "read_skill"].includes(t?.function?.name)), V4_RESPOND_TOOL];
 

@@ -16,7 +16,8 @@ describe("v4 switch", () => {
     expect(v4Mode("t1", { ENGINE_V4: "shadow" })).toBe("off");
     expect(v4Mode("t1", { ENGINE_V4: "shadow", ENGINE_V4_TENANTS: "t2" })).toBe("off");
     expect(v4Mode("t1", { ENGINE_V4: "shadow", ENGINE_V4_TENANTS: "t2, t1" })).toBe("shadow");
-    expect(v4Mode("t1", { ENGINE_V4: "on", ENGINE_V4_TENANTS: "*" })).toBe("on");
+    expect(v4Mode("t1", { ENGINE_V4: "on", ENGINE_V4_TENANTS: "*" })).toBe("off");
+    expect(v4Mode("t1", { ENGINE_V4: "on", ENGINE_V4_TENANTS: "*", ENGINE_V4_ALLOW_ON: "1" })).toBe("on");
     expect(v4Mode("t1", { ENGINE_V4: "true", ENGINE_V4_TENANTS: "*" })).toBe("off");
     expect(v4Mode("t1", { ENGINE_V4: "off", ENGINE_V4_TENANTS: "*" })).toBe("off");
   });
